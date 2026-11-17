@@ -4,26 +4,26 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && node -e \"if (require('fs').existsSync('public/version.txt')) require('fs').copyFileSync('public/version.txt', 'out/version.txt');\"",
     "start": "next start",
+    "deploy:storefront": "npm run build && node prepare_storefront.js && firebase deploy --only hosting:storefront",
+    "deploy:admin": "npm run build && node prepare_storefront.js && firebase deploy --only hosting:admin",
+    "deploy:all": "npm run build && node prepare_storefront.js && firebase deploy --only hosting",
     "lint": "eslint"
   },
   "dependencies": {
-    "@google/generative-ai": "^0.24.1",
     "@heroicons/react": "^2.2.0",
     "@supabase/supabase-js": "^2.110.8",
-    "browser-image-compression": "^2.0.2",
     "chart.js": "^4.5.1",
-    "cloudinary": "^2.10.0",
-    "firebase": "^12.16.0",
     "framer-motion": "^12.42.2",
+    "html-to-image": "^1.11.13",
     "lucide-react": "^1.25.0",
-    "next": "16.2.10",
+    "next": "^16.4.6",
+    "openai": "^7.57.0",
     "react": "19.2.4",
     "react-chartjs-2": "^5.3.1",
     "react-dom": "19.2.4",
-    "sweetalert2": "^11.26.25",
-    "sweetalert2-react-content": "^5.1.2"
+    "sweetalert2": "^11.26.25"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
@@ -31,7 +31,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.2.10",
+    "eslint-config-next": "^16.4.6",
     "tailwindcss": "^4",
     "typescript": "^5"
   }
