@@ -1,8 +1,35 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { supabase } from '@/app/lib/supabase';
+import {
+  getCurrentShopSlug,
+  filterNotesForCurrentShop,
+  isSystemInternalNote,
+  safeInsertWithShop,
+  stripShopMarker,
+} from '@/app/lib/shopFilter';
+import { copyToClipboard } from '@/app/lib/clipboard';
 import Swal from 'sweetalert2';
+import { BaseModal } from './BaseModal';
+import { Reorder, motion, AnimatePresence } from 'framer-motion';
+import {
+  Plus,
+  ArrowUpDown,
+  Search,
+  X,
+  Copy,
+  Check,
+  Pencil,
+  Trash2,
+  MessageSquareText,
+  ChevronLeft,
+  ChevronRight,
+  GripVertical,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpToLine,
+} from 'lucide-react';
 
 interface Note {
   id: string;
@@ -11,47 +38,104 @@ interface Note {
   created_at: string;
 }
 
-export default function OrderNotes() {
+export default function OrderNotes({ isActive = true }: { isActive?: boolean } = {}) {
   const [notes, setNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Modal state
+  // Modal & form state
   const [showModal, setShowModal] = useState(false);
+  const [viewNote, setViewNote] = useState<Note | null>(null);
   const [editId, setEditId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [saving, setSaving] = useState(false);
+  const [showReorderModal, setShowReorderModal] = useState(false);
+  const reorderTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const touchStartRef = useRef<number | null>(null);
 
-  // Toast state
+  // Search & copy state
+  const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  useEffect(() => {
-    const fetchNotes = async () => {
-      const { data, error } = await supabase
-        .from('notes')
-        .select('*')
-        .neq('title', '___SYSTEM_SETTINGS___')
-        .order('created_at', { ascending: false });
-      
-      if (!error && data) {
-        setNotes(data as Note[]);
-      }
-      setLoading(false);
-    };
+  const filteredNotes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return notes;
+    return notes.filter((n) => {
+      const hay = `${n.title || ''} ${stripShopMarker(n.content)}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [notes, searchQuery]);
 
-    fetchNotes();
+  const currentViewIndex = viewNote ? notes.findIndex((n) => n.id === viewNote.id) : -1;
+  const totalViewNotes = notes.length;
+  const hasPrevNote = currentViewIndex > 0;
+  const hasNextNote = currentViewIndex !== -1 && currentViewIndex < totalViewNotes - 1;
+
+  const goToPrevNote = () => {
+    if (hasPrevNote && currentViewIndex > 0) {
+      setViewNote(notes[currentViewIndex - 1]);
+    }
+  };
+
+  const goToNextNote = () => {
+    if (hasNextNote && currentViewIndex < totalViewNotes - 1) {
+      setViewNote(notes[currentViewIndex + 1]);
+    }
+  };
+
+  useEffect(() => {
+    if (!viewNote) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft') goToPrevNote();
+      else if (e.key === 'ArrowRight') goToNextNote();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [viewNote, currentViewIndex, hasPrevNote, hasNextNote]);
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartRef.current = e.touches[0].clientX;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartRef.current === null) return;
+    const deltaX = e.changedTouches[0].clientX - touchStartRef.current;
+    if (deltaX < -45 && hasNextNote) goToNextNote();
+    else if (deltaX > 45 && hasPrevNote) goToPrevNote();
+    touchStartRef.current = null;
+  };
+
+  const refreshNotes = useCallback(async () => {
+    const { data, error } = await supabase
+      .from('notes')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (!error && data) {
+      setNotes(filterNotesForCurrentShop(data) as Note[]);
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    if (!isActive) return;
+    refreshNotes();
 
     const channel = supabase
       .channel('notes_changes')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'notes' }, () => {
-        fetchNotes();
+        refreshNotes();
       })
       .subscribe();
 
     return () => {
+      if (reorderTimeoutRef.current) {
+        clearTimeout(reorderTimeoutRef.current);
+        reorderTimeoutRef.current = null;
+      }
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [isActive, refreshNotes]);
 
   const openAddModal = () => {
     setEditId(null);
@@ -63,27 +147,40 @@ export default function OrderNotes() {
   const openEditModal = (note: Note) => {
     setEditId(note.id);
     setTitle(note.title);
-    setContent(note.content);
+    setContent(stripShopMarker(note.content));
     setShowModal(true);
   };
 
   const handleSave = async () => {
-    if (!title.trim() || !content.trim()) return;
+    const cleanContentText = stripShopMarker(content).trim();
+    const cleanTitle = title.trim();
+    if (!cleanTitle || !cleanContentText || isSystemInternalNote({ title: cleanTitle })) return;
     setSaving(true);
     try {
+      const currentShop = getCurrentShopSlug();
+      const contentToSave =
+        currentShop === 'namfon'
+          ? cleanContentText
+          : `${cleanContentText} [SHOP:${currentShop}]`;
+
       if (editId) {
-        await supabase
+        const { error } = await supabase
           .from('notes')
-          .update({ title, content })
+          .update({ title: cleanTitle, content: contentToSave })
           .eq('id', editId);
+        if (error) throw error;
       } else {
-        await supabase
-          .from('notes')
-          .insert([{ title, content }]);
+        const { error } = await safeInsertWithShop(supabase, 'notes', [
+          {
+            title: cleanTitle,
+            content: contentToSave,
+            shop_id: currentShop,
+          },
+        ]);
+        if (error) throw error;
       }
       setShowModal(false);
-      const { data } = await supabase.from('notes').select('*').order('created_at', { ascending: false });
-      if (data) setNotes(data as Note[]);
+      await refreshNotes();
     } catch (e) {
       console.error('Error saving note:', e);
       Swal.fire({
@@ -92,14 +189,122 @@ export default function OrderNotes() {
         icon: 'error',
         confirmButtonColor: '#ef4444',
         background: '#1e293b',
-        color: '#f1f5f9'
+        color: '#f1f5f9',
       });
     } finally {
       setSaving(false);
     }
   };
 
+  const handleMoveToTop = async (noteId: string) => {
+    const idx = notes.findIndex((n) => n.id === noteId);
+    if (idx <= 0) return;
+
+    const targetNote = notes[idx];
+    const maxTime =
+      notes.length > 0
+        ? Math.max(...notes.map((n) => new Date(n.created_at || Date.now()).getTime()))
+        : Date.now();
+    const newTimestamp = new Date(Math.max(Date.now(), maxTime + 1000)).toISOString();
+
+    const remaining = notes.filter((n) => n.id !== noteId);
+    const updated = [{ ...targetNote, created_at: newTimestamp }, ...remaining];
+    setNotes(updated);
+
+    try {
+      const { error } = await supabase.from('notes').update({ created_at: newTimestamp }).eq('id', noteId);
+      if (error) throw error;
+    } catch (err) {
+      console.error('Failed to move note to top:', err);
+      await refreshNotes();
+    }
+  };
+
+  const handleMoveUp = async (index: number) => {
+    if (index <= 0) return;
+    const noteA = notes[index];
+    const noteB = notes[index - 1];
+
+    const timeA = new Date(noteA.created_at || Date.now()).getTime();
+    const timeB = new Date(noteB.created_at || Date.now()).getTime();
+
+    const newTimeA = timeB > timeA ? new Date(timeB).toISOString() : new Date(timeB + 1000).toISOString();
+    const newTimeB = timeB > timeA ? new Date(timeA).toISOString() : new Date(timeB).toISOString();
+
+    const updated = [...notes];
+    updated[index - 1] = { ...noteA, created_at: newTimeA };
+    updated[index] = { ...noteB, created_at: newTimeB };
+    setNotes(updated);
+
+    try {
+      const [resA, resB] = await Promise.all([
+        supabase.from('notes').update({ created_at: newTimeA }).eq('id', noteA.id),
+        supabase.from('notes').update({ created_at: newTimeB }).eq('id', noteB.id),
+      ]);
+      if (resA.error || resB.error) throw resA.error || resB.error;
+    } catch (err) {
+      console.error('Failed to move note up:', err);
+      await refreshNotes();
+    }
+  };
+
+  const handleMoveDown = async (index: number) => {
+    if (index >= notes.length - 1) return;
+    const noteA = notes[index];
+    const noteC = notes[index + 1];
+
+    const timeA = new Date(noteA.created_at || Date.now()).getTime();
+    const timeC = new Date(noteC.created_at || Date.now()).getTime();
+
+    const newTimeC = timeA > timeC ? new Date(timeA).toISOString() : new Date(timeC + 1000).toISOString();
+    const newTimeA = new Date(timeC).toISOString();
+
+    const updated = [...notes];
+    updated[index] = { ...noteC, created_at: newTimeC };
+    updated[index + 1] = { ...noteA, created_at: newTimeA };
+    setNotes(updated);
+
+    try {
+      const [resC, resA] = await Promise.all([
+        supabase.from('notes').update({ created_at: newTimeC }).eq('id', noteC.id),
+        supabase.from('notes').update({ created_at: newTimeA }).eq('id', noteA.id),
+      ]);
+      if (resC.error || resA.error) throw resC.error || resA.error;
+    } catch (err) {
+      console.error('Failed to move note down:', err);
+      await refreshNotes();
+    }
+  };
+
+  const handleReorderList = (newOrder: Note[]) => {
+    setNotes(newOrder);
+    if (reorderTimeoutRef.current) clearTimeout(reorderTimeoutRef.current);
+    reorderTimeoutRef.current = setTimeout(async () => {
+      const baseTime = Date.now();
+      const updated = newOrder.map((note, idx) => ({
+        ...note,
+        created_at: new Date(baseTime - idx * 1000).toISOString(),
+      }));
+      try {
+        const results = await Promise.all(
+          updated.map((n) =>
+            supabase.from('notes').update({ created_at: n.created_at }).eq('id', n.id)
+          )
+        );
+        const firstErr = results.find((r) => r.error)?.error;
+        if (firstErr) throw firstErr;
+      } catch (err) {
+        console.error('Failed to update reordered notes:', err);
+        await refreshNotes();
+      }
+    }, 300);
+  };
+
   const handleDelete = async (id: string) => {
+    const targetNote = notes.find((n) => n.id === id);
+    if (isSystemInternalNote(targetNote)) return;
+
+    const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
     const result = await Swal.fire({
       title: 'ລຶບຂໍ້ຄວາມ?',
       text: 'ແນ່ໃຈບໍ່ວ່າຕ້ອງການລຶບຂໍ້ຄວາມນີ້?',
@@ -109,292 +314,508 @@ export default function OrderNotes() {
       cancelButtonText: 'ຍົກເລີກ',
       confirmButtonColor: '#ef4444',
       cancelButtonColor: '#64748b',
-      background: '#1e293b',
-      color: '#f1f5f9',
+      background: isDark ? '#0f172a' : '#ffffff',
+      color: isDark ? '#f1f5f9' : '#0f172a',
       customClass: { popup: 'rounded-2xl' },
     });
     if (!result.isConfirmed) return;
     try {
-      await supabase
-        .from('notes')
-        .delete()
-        .eq('id', id);
-      const { data } = await supabase.from('notes').select('*').order('created_at', { ascending: false });
-      if (data) setNotes(data as Note[]);
+      const { error } = await supabase.from('notes').delete().eq('id', id);
+      if (error) throw error;
+      await refreshNotes();
     } catch (e) {
       console.error(e);
+      Swal.fire({
+        title: 'ລຶບຂໍ້ຄວາມບໍ່ສຳເລັດ',
+        text: 'ກະລຸນາລອງໃໝ່',
+        icon: 'error',
+        confirmButtonColor: '#ef4444',
+        background: isDark ? '#0f172a' : '#ffffff',
+        color: isDark ? '#f1f5f9' : '#0f172a',
+      });
     }
   };
 
   const handleCopy = async (note: Note) => {
-    try {
-      await navigator.clipboard.writeText(note.content);
+    const text = stripShopMarker(note.content);
+    if (await copyToClipboard(text)) {
       setCopiedId(note.id);
-      setTimeout(() => setCopiedId(null), 2000);
-    } catch (err) {
-      console.error('Failed to copy', err);
+      setTimeout(() => setCopiedId((prev) => (prev === note.id ? null : prev)), 1800);
     }
   };
 
-  const field = "w-full bg-white/50 dark:bg-slate-800/50 backdrop-blur-sm border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3.5 text-[16px] text-slate-800 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500 outline-none transition-all duration-200 focus:bg-white dark:focus:bg-slate-800 focus:border-violet-400 dark:focus:border-violet-500 focus:ring-4 focus:ring-violet-500/10 dark:focus:ring-violet-400/20 shadow-sm";
-  const label = "block text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-2.5";
+  const field =
+    'w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-[15px] text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none transition-all focus:bg-white dark:focus:bg-slate-800 focus:border-teal-500 focus:ring-2 focus:ring-teal-500/15';
+  const label = 'block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5';
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-[500px]">
-        <div className="relative">
-          <div className="w-12 h-12 border-4 border-violet-100 dark:border-violet-900/30 border-t-violet-600 dark:border-t-violet-500 rounded-full animate-spin" />
-          <div className="absolute inset-0 flex items-center justify-center">
-            <div className="w-6 h-6 bg-gradient-to-br from-violet-500 to-indigo-600 rounded-full animate-pulse" />
-          </div>
-        </div>
+      <div className="flex flex-col items-center justify-center min-h-[320px] gap-3">
+        <div className="w-8 h-8 border-[3px] border-slate-200 dark:border-slate-700 border-t-teal-600 rounded-full animate-spin" />
+        <p className="text-xs font-semibold text-slate-400">ກຳລັງໂຫຼດຂໍ້ຄວາມ...</p>
       </div>
     );
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-32 space-y-6 animate-[fadeIn_0.4s_ease-out]">
-      
-      {/* Header with Glassmorphism */}
-      <div className="relative overflow-hidden bg-white/70 dark:bg-slate-900/70 backdrop-blur-xl p-6 sm:p-8 rounded-3xl border border-white/20 dark:border-white/10 shadow-2xl shadow-slate-200/50 dark:shadow-slate-900/50">
-        {/* Decorative gradient blobs */}
-        <div className="absolute -top-20 -right-20 w-64 h-64 bg-gradient-to-br from-violet-400/20 to-indigo-400/10 rounded-full blur-3xl" />
-        <div className="absolute -bottom-20 -left-20 w-64 h-64 bg-gradient-to-tr from-blue-400/10 to-violet-400/20 rounded-full blur-3xl" />
-        
-        <div className="relative flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="relative">
-              <div className="absolute inset-0 bg-gradient-to-br from-violet-500 to-indigo-600 rounded-2xl blur-xl opacity-30" />
-              <div className="relative w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-violet-500/25 text-white">
-                <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} stroke="currentColor" className="w-7 h-7">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
-                </svg>
-              </div>
+    <div className="max-w-6xl mx-auto px-3 sm:px-6 pt-3 sm:pt-5 pb-28 space-y-3 animate-[fadeIn_0.25s_ease-out]">
+      {/* ── Compact Mobile-First Toolbar (Title + Count + Search + Actions) ── */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.04)] p-3 sm:p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-teal-50 dark:bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+              <MessageSquareText className="w-4 h-4 stroke-[2.2]" />
             </div>
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-bold bg-gradient-to-r from-slate-800 to-slate-600 dark:from-white dark:to-slate-300 bg-clip-text text-transparent tracking-tight">
-                ຂໍ້ຄວາມຕອບກັບ
-              </h1>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 font-medium flex items-center gap-2">
-                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                ບັນທຶກຂໍ້ຄວາມທີ່ໃຊ້ບ່ອຍ ເພື່ອຄັດລອກຕອບລູກຄ້າໄດ້ວ່ອງໄວ
-              </p>
-            </div>
+            <h1 className="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
+              ຂໍ້ຄວາມຕອບກັບ
+            </h1>
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
+              {notes.length}
+            </span>
           </div>
-          
-          <button 
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {notes.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setShowReorderModal(true)}
+                className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1 transition-all active:scale-95 cursor-pointer"
+                title="ຈັດລຽງລຳດັບ"
+              >
+                <ArrowUpDown className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                <span>ຈັດລຽງ</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={openAddModal}
+              className="h-8 sm:h-9 px-3 sm:px-3.5 rounded-xl bg-teal-600 hover:bg-teal-700 dark:bg-teal-500 dark:hover:bg-teal-400 text-white text-xs font-bold inline-flex items-center gap-1 shadow-xs transition-all active:scale-95 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 stroke-[2.5] shrink-0" />
+              <span>ເພີ່ມໃໝ່</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Search Input */}
+        {notes.length > 0 && (
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="ຄົ້ນຫາຫົວຂໍ້ ຫຼື ຂໍ້ຄວາມ..."
+              className="w-full h-9 rounded-xl pl-8.5 pr-8 text-xs sm:text-[13px] font-medium bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 text-slate-800 dark:text-white placeholder:text-slate-400 outline-none focus:bg-white dark:focus:bg-slate-800 focus:border-teal-500 transition-colors"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* ── Notes List / Grid (Compact, Clean, 1-Tap Copy) ── */}
+      {notes.length === 0 ? (
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 py-14 px-4 text-center space-y-2.5">
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-teal-50 dark:bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+            <MessageSquareText className="w-6 h-6" />
+          </div>
+          <h3 className="text-sm font-extrabold text-slate-700 dark:text-slate-200">
+            ຍັງບໍ່ມີຂໍ້ຄວາມຕອບກັບ
+          </h3>
+          <button
+            type="button"
             onClick={openAddModal}
-            className="relative w-full sm:w-auto inline-flex items-center justify-center gap-2.5 h-12 px-8 rounded-2xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-sm font-bold shadow-xl shadow-violet-500/30 hover:shadow-violet-500/40 hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 group"
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition-all active:scale-95 cursor-pointer"
           >
-            <svg viewBox="0 0 24 24" fill="none" strokeWidth={2.5} stroke="currentColor" className="w-5 h-5 group-hover:rotate-90 transition-transform duration-300">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-            </svg>
+            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
             <span>ເພີ່ມຂໍ້ຄວາມໃໝ່</span>
           </button>
         </div>
-      </div>
-
-      {/* Stats Bar */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-        <div className="bg-white/60 dark:bg-slate-900/60 backdrop-blur-sm rounded-2xl px-4 py-3 border border-slate-200/50 dark:border-white/5">
-          <p className="text-xs text-slate-400 dark:text-slate-500 font-medium uppercase tracking-wider">ທັງໝົດ</p>
-          <p className="text-2xl font-bold text-slate-800 dark:text-white">{notes.length}</p>
-        </div>
-        <div className="bg-white/60 dark:bg-slate-900/60 backdrop-blur-sm rounded-2xl px-4 py-3 border border-slate-200/50 dark:border-white/5">
-          <p className="text-xs text-slate-400 dark:text-slate-500 font-medium uppercase tracking-wider">ພ້ອມໃຊ້</p>
-          <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">{notes.length}</p>
-        </div>
-        <div className="hidden sm:block bg-white/60 dark:bg-slate-900/60 backdrop-blur-sm rounded-2xl px-4 py-3 border border-slate-200/50 dark:border-white/5">
-          <p className="text-xs text-slate-400 dark:text-slate-500 font-medium uppercase tracking-wider">ລ່າສຸດ</p>
-          <p className="text-sm font-semibold text-slate-700 dark:text-slate-300 truncate">
-            {notes.length > 0 ? notes[0].title : '-'}
+      ) : filteredNotes.length === 0 ? (
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 py-10 px-4 text-center space-y-1.5">
+          <p className="text-sm font-bold text-slate-600 dark:text-slate-300">
+            ບໍ່ພົບຂໍ້ຄວາມທີ່ຄົ້ນຫາ
           </p>
-        </div>
-      </div>
-
-      {/* Grid of Notes */}
-      {notes.length === 0 ? (
-        <div className="relative overflow-hidden bg-white/50 dark:bg-slate-900/50 backdrop-blur-sm rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 py-20 px-4 text-center">
-          <div className="absolute inset-0 bg-gradient-to-br from-violet-500/5 to-indigo-500/5" />
-          <div className="relative">
-            <div className="w-20 h-20 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-violet-100 to-indigo-100 dark:from-violet-900/20 dark:to-indigo-900/20 flex items-center justify-center">
-              <svg viewBox="0 0 24 24" fill="none" strokeWidth={1.5} stroke="currentColor" className="w-10 h-10 text-violet-400 dark:text-violet-500">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
-              </svg>
-            </div>
-            <h3 className="text-xl font-bold text-slate-700 dark:text-slate-300">ຍັງບໍ່ມີຂໍ້ຄວາມຕອບກັບ</h3>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-2 max-w-md mx-auto">
-              ກົດປຸ່ມ "ເພີ່ມຂໍ້ຄວາມໃໝ່" ດ້ານເທິງເພື່ອເລີ່ມຕົ້ນການນຳໃຊ້
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            className="text-xs font-bold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+          >
+            ລ້າງຄຳຄົ້ນຫາ
+          </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-          {notes.map((note, index) => (
-            <div 
-              key={note.id} 
-              className="group relative bg-white/70 dark:bg-slate-900/70 backdrop-blur-sm rounded-2xl border border-slate-200/50 dark:border-white/10 shadow-lg shadow-slate-200/30 dark:shadow-slate-900/30 hover:shadow-xl hover:shadow-violet-500/10 dark:hover:shadow-violet-500/5 hover:border-violet-200 dark:hover:border-violet-800/30 transition-all duration-300 hover:-translate-y-1"
-              style={{ animationDelay: `${index * 50}ms` }}
-            >
-              {/* Card header with gradient accent */}
-              <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-violet-500 via-indigo-500 to-violet-500 rounded-t-2xl opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-              
-              <div className="p-5">
-                <div className="flex items-start justify-between mb-4 gap-3">
-                  <div className="flex-1 min-w-0">
-                    <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 truncate">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 sm:gap-3">
+          {filteredNotes.map((note) => {
+            const realIndex = notes.findIndex((n) => n.id === note.id);
+            const cleanText = stripShopMarker(note.content);
+            const isCopied = copiedId === note.id;
+
+            return (
+              <div
+                key={note.id}
+                className={`rounded-2xl bg-white dark:bg-slate-900 border transition-all duration-200 p-3 sm:p-3.5 flex flex-col justify-between gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)] ${
+                  isCopied
+                    ? 'border-emerald-400 dark:border-emerald-500/60 ring-2 ring-emerald-500/15'
+                    : 'border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                {/* Row 1: #Rank + Title + Quick Copy & Edit/Delete */}
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setViewNote(note)}
+                    className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer group"
+                  >
+                    <span className="text-[10.5px] font-extrabold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-500/15 px-1.5 py-0.5 rounded-md tabular-nums shrink-0">
+                      #{realIndex + 1}
+                    </span>
+                    <h3 className="text-[13.5px] sm:text-sm font-extrabold text-slate-900 dark:text-white truncate group-hover:text-teal-600 dark:group-hover:text-teal-400 transition-colors">
                       {note.title}
                     </h3>
-                    <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
-                      {note.created_at ? new Date(note.created_at).toLocaleDateString() : 'ບໍ່ມີວັນທີ'}
-                    </p>
-                  </div>
-                  
-                  <div className="flex items-center gap-0.5 transition-opacity duration-200">
-                    <button 
-                      onClick={() => openEditModal(note)} 
-                      className="p-2 text-slate-400 hover:text-violet-600 dark:hover:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-900/20 rounded-xl transition-all duration-200"
+                  </button>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(note)}
+                      className={`h-7 sm:h-8 px-2.5 rounded-lg text-[11.5px] font-bold inline-flex items-center gap-1 transition-all active:scale-95 cursor-pointer ${
+                        isCopied
+                          ? 'bg-emerald-500 text-white shadow-xs'
+                          : 'bg-teal-50 hover:bg-teal-100 dark:bg-teal-500/15 dark:hover:bg-teal-500/25 text-teal-700 dark:text-teal-300'
+                      }`}
                     >
-                      <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" />
-                      </svg>
+                      {isCopied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 stroke-[2.6]" />
+                          <span>ຄັດລອກແລ້ວ</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>ຄັດລອກ</span>
+                        </>
+                      )}
                     </button>
-                    <button 
-                      onClick={() => handleDelete(note.id)} 
-                      className="p-2 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-900/20 rounded-xl transition-all duration-200"
+
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(note)}
+                      className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      title="ແກ້ໄຂ"
                     >
-                      <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                      </svg>
+                      <Pencil className="w-3.5 h-3.5" />
                     </button>
-                  </div>
-                </div>
-                
-                <div 
-                  className="mb-5 cursor-pointer group/content" 
-                  onClick={() => openEditModal(note)} 
-                  title="ກົດເພື່ອເບິ່ງ/ແກ້ໄຂຂໍ້ຄວາມເຕັມ"
-                >
-                  <div className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap line-clamp-4 leading-relaxed bg-slate-50/80 dark:bg-slate-800/50 backdrop-blur-sm p-3.5 rounded-xl border border-slate-100 dark:border-white/5 font-medium group-hover/content:bg-slate-100 dark:group-hover/content:bg-slate-800 group-hover/content:border-violet-200 dark:group-hover/content:border-violet-500/30 transition-all">
-                    {note.content}
+
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(note.id)}
+                      className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
+                      title="ລຶບ"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
 
-                <button 
-                  onClick={() => handleCopy(note)}
-                  className={`relative w-full flex items-center justify-center gap-2.5 h-11 rounded-xl text-sm font-bold transition-all duration-200 overflow-hidden ${
-                    copiedId === note.id 
-                      ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-500/30' 
-                      : 'bg-slate-100/80 dark:bg-slate-800/80 backdrop-blur-sm text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 hover:shadow-lg hover:shadow-slate-200/30 dark:hover:shadow-slate-800/30'
-                  }`}
+                {/* Row 2: Clean Tap-to-Expand Message Preview */}
+                <button
+                  type="button"
+                  onClick={() => setViewNote(note)}
+                  className="w-full text-left rounded-xl bg-slate-50/90 dark:bg-slate-800/55 hover:bg-slate-100/80 dark:hover:bg-slate-800 border border-slate-100 dark:border-slate-700/60 px-3 py-2.5 transition-colors cursor-pointer"
                 >
-                  {copiedId === note.id ? (
-                    <>
-                      <svg viewBox="0 0 24 24" fill="none" strokeWidth={3} stroke="currentColor" className="w-4 h-4">
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
-                      </svg>
-                      ຄັດລອກແລ້ວ
-                    </>
-                  ) : (
-                    <>
-                      <svg viewBox="0 0 24 24" fill="none" strokeWidth={2.5} stroke="currentColor" className="w-4 h-4">
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
-                      </svg>
-                      ຄັດລອກຂໍ້ຄວາມ
-                    </>
-                  )}
+                  <p className="text-[12.5px] sm:text-[13px] text-slate-700 dark:text-slate-200 whitespace-pre-wrap line-clamp-3 leading-relaxed font-medium">
+                    {cleanText}
+                  </p>
                 </button>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
-      {/* Modal with Glassmorphism */}
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 animate-[fadeIn_0.2s_ease-out]">
-          <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={() => !saving && setShowModal(false)} />
-          <div className="relative w-full max-w-lg bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl rounded-3xl shadow-2xl shadow-slate-900/20 flex flex-col animate-[slideUp_0.3s_ease-out] border border-white/20 dark:border-white/10">
-            <div className="flex items-center justify-between p-6 sm:p-7 border-b border-slate-100 dark:border-white/10">
-              <h3 className="text-xl font-bold text-slate-800 dark:text-white flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-violet-500/25 text-white">
-                  <svg viewBox="0 0 24 24" fill="none" strokeWidth={2.5} stroke="currentColor" className="w-4.5 h-4.5">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" />
-                  </svg>
-                </div>
-                {editId ? 'ແກ້ໄຂຂໍ້ຄວາມ' : 'ເພີ່ມຂໍ້ຄວາມໃໝ່'}
-              </h3>
-              <button 
-                onClick={() => !saving && setShowModal(false)} 
-                className="w-9 h-9 flex items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 transition-colors duration-200"
+      {/* ══ Reorder Modal ══ */}
+      {showReorderModal && (
+        <BaseModal
+          isOpen={true}
+          onClose={() => setShowReorderModal(false)}
+          title="ຈັດລຽງລຳດັບຂໍ້ຄວາມ"
+          icon={
+            <div className="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+              <ArrowUpDown className="w-4 h-4 stroke-[2.2]" />
+            </div>
+          }
+          maxWidth="max-w-lg"
+          width="w-[94vw] sm:w-full"
+          maxHeight="max-h-[85vh]"
+          bodyClassName="p-3.5 sm:p-4 space-y-2.5 bg-white dark:bg-slate-900"
+          footer={
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowReorderModal(false)}
+                className="h-10 px-6 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs sm:text-sm active:scale-[0.97] transition-all cursor-pointer"
               >
-                <svg viewBox="0 0 24 24" fill="none" strokeWidth={2.5} stroke="currentColor" className="w-5 h-5">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                </svg>
+                ສຳເລັດ
               </button>
             </div>
-            
-            <div className="p-6 sm:p-7 space-y-6">
-              <div>
-                <label className={label}>ຫົວຂໍ້ (ໃຊ້ອ້າງອີງ)</label>
-                <input 
-                  type="text" 
-                  value={title} 
-                  onChange={e => setTitle(e.target.value)} 
-                  placeholder="ຕົວຢ່າງ: ຂໍ້ຄວາມທັກທາຍລູກຄ້າໃໝ່"
-                  className={field}
-                  autoFocus
-                />
-              </div>
-              
-              <div>
-                <label className={label}>ເນື້ອຫາຂໍ້ຄວາມ (ທີ່ຈະໃຊ້ຄັດລອກ)</label>
-                <textarea 
-                  value={content} 
-                  onChange={e => setContent(e.target.value)} 
-                  placeholder="ພິມຂໍ້ຄວາມທີ່ຕ້ອງການບັນທຶກ..."
-                  className={`${field} h-44 resize-none py-3.5`}
-                />
-              </div>
+          }
+        >
+          <Reorder.Group
+            axis="y"
+            values={notes}
+            onReorder={handleReorderList}
+            className="space-y-1.5 max-h-[58vh] overflow-y-auto pr-0.5"
+          >
+            {notes.map((note, idx) => (
+              <Reorder.Item
+                key={note.id}
+                value={note}
+                className="bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 p-2.5 rounded-xl border border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-2 transition-colors select-none"
+              >
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <div className="cursor-grab active:cursor-grabbing text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 shrink-0">
+                    <GripVertical className="w-4 h-4" />
+                  </div>
+
+                  <span className="text-[11px] font-extrabold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-500/15 w-6 h-6 rounded-lg flex items-center justify-center shrink-0 tabular-nums">
+                    {idx + 1}
+                  </span>
+
+                  <div className="min-w-0 flex-1">
+                    <h4 className="text-xs sm:text-[13px] font-bold text-slate-800 dark:text-slate-100 truncate">
+                      {note.title}
+                    </h4>
+                    <p className="text-[11px] text-slate-400 truncate">
+                      {stripShopMarker(note.content).replace(/\n/g, ' ')}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleMoveToTop(note.id)}
+                    disabled={idx === 0}
+                    className="w-7 h-7 rounded-lg flex items-center justify-center text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 disabled:opacity-25 disabled:pointer-events-none cursor-pointer"
+                    title="ຍ້າຍໄປເທິງສຸດ"
+                  >
+                    <ArrowUpToLine className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleMoveUp(idx)}
+                    disabled={idx === 0}
+                    className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-25 disabled:pointer-events-none cursor-pointer"
+                    title="ຍ້າຍຂຶ້ນ"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleMoveDown(idx)}
+                    disabled={idx === notes.length - 1}
+                    className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-500 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-25 disabled:pointer-events-none cursor-pointer"
+                    title="ຍ້າຍລົງ"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </Reorder.Item>
+            ))}
+          </Reorder.Group>
+        </BaseModal>
+      )}
+
+      {/* ══ Edit / Add Modal ══ */}
+      {showModal && (
+        <BaseModal
+          isOpen={true}
+          onClose={() => !saving && setShowModal(false)}
+          title={editId ? 'ແກ້ໄຂຂໍ້ຄວາມ' : 'ເພີ່ມຂໍ້ຄວາມໃໝ່'}
+          icon={
+            <div className="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+              <Pencil className="w-4 h-4" />
             </div>
-            
-            <div className="p-6 sm:p-7 border-t border-slate-100 dark:border-white/10 flex justify-end gap-3 bg-slate-50/50 dark:bg-slate-800/20 rounded-b-3xl">
-              <button 
+          }
+          maxWidth="max-w-md"
+          width="w-[92vw] sm:w-full"
+          maxHeight="max-h-[85vh]"
+          bodyClassName="p-4 sm:p-5 space-y-3.5 bg-white dark:bg-slate-900"
+          footer={
+            <div className="flex justify-end gap-2">
+              <button
                 onClick={() => setShowModal(false)}
                 disabled={saving}
-                className="h-11 px-6 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-[0.97] transition-all duration-200 disabled:opacity-50"
+                className="h-10 px-4 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-[0.97] transition-all disabled:opacity-50 cursor-pointer text-xs sm:text-sm"
               >
                 ຍົກເລີກ
               </button>
-              <button 
+              <button
                 onClick={handleSave}
                 disabled={!title.trim() || !content.trim() || saving}
-                className="h-11 px-8 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white font-bold shadow-xl shadow-violet-500/30 hover:shadow-violet-500/40 active:scale-[0.97] transition-all duration-200 disabled:opacity-50 flex items-center justify-center gap-2.5 min-w-[130px]"
+                className="h-10 px-5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs sm:text-sm active:scale-[0.97] transition-all disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 {saving ? (
-                  <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
                 ) : (
                   <>
-                    <svg viewBox="0 0 24 24" fill="none" strokeWidth={2.5} stroke="currentColor" className="w-5 h-5">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                    ບັນທຶກ
+                    <Check className="w-4 h-4 stroke-[2.5]" />
+                    <span>ບັນທຶກ</span>
                   </>
                 )}
               </button>
             </div>
+          }
+        >
+          <div className="space-y-3">
+            <div>
+              <label className={label}>ຫົວຂໍ້</label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="ເຊັ່ນ: ຕອບລູກຄ້າ, ແຈ້ງເລກບັນຊີ..."
+                className={field}
+              />
+            </div>
+
+            <div>
+              <label className={label}>ເນື້ອຫາຂໍ້ຄວາມ</label>
+              <textarea
+                value={content}
+                onChange={(e) => setContent(e.target.value)}
+                placeholder="ພິມຂໍ້ຄວາມທີ່ຕ້ອງການບັນທຶກ..."
+                className={`${field} h-40 resize-none`}
+              />
+            </div>
           </div>
-        </div>
+        </BaseModal>
+      )}
+
+      {/* ══ View Message Modal (Swipeable + 1-Tap Copy) ══ */}
+      {viewNote && (
+        <BaseModal
+          isOpen={true}
+          onClose={() => setViewNote(null)}
+          title={
+            <div className="min-w-0 pr-2 flex items-center gap-2">
+              <h3 className="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white leading-tight truncate">
+                {viewNote.title}
+              </h3>
+              {totalViewNotes > 1 && (
+                <span className="shrink-0 text-[10.5px] font-extrabold tabular-nums px-2 py-0.5 rounded-full bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300">
+                  {currentViewIndex + 1}/{totalViewNotes}
+                </span>
+              )}
+            </div>
+          }
+          icon={
+            <div className="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+              <MessageSquareText className="w-4 h-4" />
+            </div>
+          }
+          maxWidth="max-w-md"
+          width="w-[92vw] sm:w-full"
+          maxHeight="max-h-[85vh]"
+          bodyClassName="p-3.5 sm:p-4 bg-slate-50/70 dark:bg-slate-950/60"
+          footer={
+            <div className="flex flex-col gap-2">
+              <button
+                onClick={() => handleCopy(viewNote)}
+                className={`w-full h-11 rounded-xl font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer ${
+                  copiedId === viewNote.id
+                    ? 'bg-emerald-500 text-white'
+                    : 'bg-teal-600 hover:bg-teal-700 text-white'
+                }`}
+              >
+                {copiedId === viewNote.id ? (
+                  <>
+                    <Check className="w-4 h-4 stroke-[2.8]" />
+                    <span>ຄັດລອກແລ້ວ!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4" />
+                    <span>ຄັດລອກຂໍ້ຄວາມ</span>
+                  </>
+                )}
+              </button>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={goToPrevNote}
+                  disabled={!hasPrevNote}
+                  className="h-9 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1 transition-all active:scale-95 disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>ກ່ອນໜ້າ</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = viewNote;
+                    setViewNote(null);
+                    openEditModal(target);
+                  }}
+                  className="h-9 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                  <span>ແກ້ໄຂ</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={goToNextNote}
+                  disabled={!hasNextNote}
+                  className="h-9 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1 transition-all active:scale-95 disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                >
+                  <span>ຕໍ່ໄປ</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          }
+        >
+          <div
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+            className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/70 dark:border-slate-800 select-text min-h-[140px] flex flex-col justify-center cursor-grab active:cursor-grabbing"
+          >
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={viewNote.id}
+                initial={{ opacity: 0, x: 16 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -16 }}
+                transition={{ duration: 0.14 }}
+              >
+                <p className="text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 whitespace-pre-wrap leading-relaxed select-all">
+                  {stripShopMarker(viewNote.content)}
+                </p>
+              </motion.div>
+            </AnimatePresence>
+          </div>
+        </BaseModal>
       )}
 
       <style jsx>{`
         @keyframes fadeIn {
           from { opacity: 0; }
           to { opacity: 1; }
-        }
-        @keyframes slideUp {
-          from { opacity: 0; transform: translateY(20px) scale(0.98); }
-          to { opacity: 1; transform: translateY(0) scale(1); }
         }
       `}</style>
     </div>

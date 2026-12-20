@@ -23,9 +23,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
-    if (process.env.NODE_ENV !== 'production') {
-      console.error('[ErrorBoundary]', error, info);
-    }
+    console.error('[ErrorBoundary]', error, info);
   }
 
   render() {
@@ -42,18 +40,33 @@ export class ErrorBoundary extends React.Component<Props, State> {
             <h2 className="text-xl font-bold text-slate-900 dark:text-white mb-2">
               ເກີດຂໍ້ຜິດພາດໃນລະບົບ
             </h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
-              {this.state.error?.message ?? 'ເກີດຂໍ້ຜິດພາດທີ່ບໍ່ຄາດຄິດ'}
+            <p className="text-sm text-slate-500 dark:text-slate-400 mb-6 max-w-sm mx-auto break-words font-mono text-xs bg-slate-100 dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+              {process.env.NODE_ENV !== 'production' && this.state.error?.message
+                ? String(this.state.error.message)
+                : 'ເກີດຂໍ້ຜິດພາດທີ່ບໍ່ຄາດຄິດ ກະລຸນາລອງໃໝ່ອີກຄັ້ງ'}
             </p>
-            <button
-              onClick={() => this.setState({ hasError: false, error: null })}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 transition-colors"
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
-              </svg>
-              ລອງໃໝ່ອີກຄັ້ງ
-            </button>
+            <div className="flex items-center justify-center gap-3 flex-wrap">
+              <button
+                onClick={() => this.setState({ hasError: false, error: null })}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 transition-colors cursor-pointer"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
+                </svg>
+                ລອງໃໝ່ອີກຄັ້ງ
+              </button>
+              <button
+                onClick={() => {
+                  try {
+                    localStorage.removeItem('app_version');
+                  } catch {}
+                  window.location.reload();
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-sm font-semibold transition-colors cursor-pointer"
+              >
+                ໂຫຼດໜ້າໃໝ່
+              </button>
+            </div>
           </div>
         </div>
       );

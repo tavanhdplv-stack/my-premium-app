@@ -2,26 +2,30 @@
 // Shared TypeScript interfaces for the entire application.
 // Single source of truth — import from here instead of re-declaring in each component.
 
-import type { Timestamp } from 'firebase/firestore';
+// ─── Timestamp union ──────────────────────────────────────────────────────────
+export interface TimestampLike {
+  seconds: number;
+  nanoseconds?: number;
+  toDate?: () => Date;
+}
 
-// ─── Firestore Timestamp union ────────────────────────────────────────────────
-// Firestore Timestamps can be a real Timestamp object (server-side),
-// a plain seconds/nanoseconds object (optimistic client write before server ack),
-// or null/undefined when the field hasn't been set yet.
 export type FirestoreTimestamp =
-  | Timestamp
-  | { seconds: number; nanoseconds?: number; toDate?: () => Date }
+  | TimestampLike
+  | string
+  | number
+  | Date
   | null
   | undefined;
 
 // ─── Helper: safely convert any timestamp variant to a JS Date ────────────────
 export function tsToDate(ts: any): Date | null {
   if (!ts) return null;
-  if (typeof (ts as Timestamp).toDate === 'function') {
-    return (ts as Timestamp).toDate();
+  if (ts instanceof Date) return isNaN(ts.getTime()) ? null : ts;
+  if (typeof (ts as TimestampLike).toDate === 'function') {
+    return (ts as TimestampLike).toDate!();
   }
-  if (typeof (ts as { seconds: number }).seconds === 'number') {
-    return new Date((ts as { seconds: number }).seconds * 1000);
+  if (typeof (ts as TimestampLike).seconds === 'number') {
+    return new Date((ts as TimestampLike).seconds * 1000);
   }
   if (typeof ts === 'string' || typeof ts === 'number') {
     const d = new Date(ts);
@@ -35,11 +39,15 @@ export function tsToDate(ts: any): Date | null {
 export interface OrderItem {
   id: string;
   name: string;
+  description?: string;
   qty: number;
   cost: number;
   price: number;
   status?: string;
   image_url?: string;
+  imageUrl?: string;
+  added_by?: string;
+  tracking_code?: string;
 }
 
 export interface Expense {

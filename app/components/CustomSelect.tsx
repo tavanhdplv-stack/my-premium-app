@@ -27,6 +27,7 @@ export function CustomSelect({
   disabled = false,
 }: CustomSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const [openUpward, setOpenUpward] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Normalize options to OptionType array
@@ -46,13 +47,23 @@ export function CustomSelect({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const handleToggle = () => {
+    if (!isOpen && dropdownRef.current && typeof window !== 'undefined') {
+      const rect = dropdownRef.current.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const spaceAbove = rect.top;
+      setOpenUpward(spaceBelow < 240 && spaceAbove > spaceBelow);
+    }
+    setIsOpen((prev) => !prev);
+  };
+
   return (
-    <div className="relative" ref={dropdownRef}>
+    <div className="relative min-w-0 w-full" ref={dropdownRef}>
       <button
         type="button"
         disabled={disabled}
-        onClick={() => setIsOpen(!isOpen)}
-        className={`w-full h-10 sm:h-12 flex items-center justify-between px-3 sm:px-4 bg-white/70 dark:bg-slate-800/60 backdrop-blur-sm border border-slate-200/70 dark:border-white/10 rounded-xl sm:rounded-[18px] text-[14px] sm:text-sm text-left transition-all duration-200 focus:outline-none ${
+        onClick={handleToggle}
+        className={`w-full min-w-0 h-10 sm:h-12 flex items-center justify-between gap-2 px-3 sm:px-4 bg-white/70 dark:bg-slate-800/60 backdrop-blur-sm border border-slate-200/70 dark:border-white/10 rounded-xl sm:rounded-[18px] text-[14px] sm:text-sm text-left transition-all duration-200 focus:outline-none ${
           disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:bg-white dark:hover:bg-slate-800/90'
         } ${
           isOpen
@@ -60,8 +71,8 @@ export function CustomSelect({
             : 'text-slate-800 dark:text-slate-100'
         } ${className}`}
       >
-        <span className={`truncate ${!selectedOption ? 'text-slate-400/70' : 'font-semibold'}`}>
-          {selectedOption ? selectedOption.label : placeholder}
+        <span className={`truncate min-w-0 ${!selectedOption || !selectedOption.value ? 'text-slate-400 dark:text-slate-500 font-normal' : 'font-semibold'}`}>
+          {selectedOption && selectedOption.value ? selectedOption.label : placeholder}
         </span>
         <ChevronDown
           className={`w-4 h-4 shrink-0 transition-transform duration-300 ${
@@ -73,11 +84,13 @@ export function CustomSelect({
       <AnimatePresence>
         {isOpen && (
           <motion.div
-            initial={{ opacity: 0, y: -5, scale: 0.98 }}
+            initial={{ opacity: 0, y: openUpward ? 5 : -5, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -5, scale: 0.98 }}
+            exit={{ opacity: 0, y: openUpward ? 5 : -5, scale: 0.98 }}
             transition={{ duration: 0.15, ease: 'easeOut' }}
-            className="absolute z-50 w-full mt-2 py-1.5 bg-white/95 dark:bg-slate-800/95 backdrop-blur-xl border border-slate-200/80 dark:border-white/10 shadow-[0_15px_40px_rgba(0,0,0,0.12)] rounded-[18px] max-h-60 overflow-auto scrollbar-thin scrollbar-thumb-slate-200 dark:scrollbar-thumb-slate-600"
+            className={`absolute z-50 left-0 right-0 w-full py-1.5 bg-white/95 dark:bg-slate-800/95 backdrop-blur-xl border border-slate-200/80 dark:border-white/10 shadow-[0_15px_40px_rgba(0,0,0,0.12)] rounded-[18px] max-h-60 overflow-auto scrollbar-thin scrollbar-thumb-slate-200 dark:scrollbar-thumb-slate-600 ${
+              openUpward ? 'bottom-full mb-2' : 'top-full mt-2'
+            }`}
           >
             {normalizedOptions.length === 0 ? (
               <div className="px-4 py-3 text-sm text-slate-400 text-center">ບໍ່ມີຂໍ້ມູນ</div>

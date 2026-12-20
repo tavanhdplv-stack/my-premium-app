@@ -1,0 +1,83 @@
+name: CI Verification
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key
+      NEXT_PUBLIC_R2_UPLOAD_URL: https://r2-worker.example.workers.dev
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: ESLint check
+        run: npm run lint
+
+      - name: Unit & security tests
+        run: npm test
+
+      - name: Next.js static export build
+        run: npm run build
+
+      - name: Prepare storefront & admin artifacts
+        run: node prepare_storefront.js
+
+      - name: Verify split static exports and no leaked secrets
+        run: |
+          test -d out-admin
+          test -d out-storefront
+          test ! -d out-storefront/orders
+          test ! -d out-storefront/shop-manager
+          node -e "
+            const fs = require('fs');
+            const path = require('path');
+            const forbidden = [
+              'NEXT_PUBLIC_R2_UPLOAD_KEY',
+              'NEXT_PUBLIC_FB_PAGE_ACCESS_TOKEN',
+              'SUPABASE_SERVICE_ROLE_KEY',
+              'META_APP_SECRET'
+            ];
+            function scan(dir) {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) scan(full);
+                else if (/\.(js|html|txt)$/i.test(ent.name)) {
+                  const content = fs.readFileSync(full, 'utf8');
+                  for (const key of forbidden) {
+                    if (content.includes(key)) {
+                      console.error('Forbidden secret identifier found in bundle:', key, full);
+                      process.exit(1);
+                    }
+                  }
+                }
+              }
+            }
+            scan('out-admin');
+            scan('out-storefront');
+            console.log('Bundle secret scan passed');
+          "
+
+      - name: Production dependency audit
+        run: npm audit --omit=dev --audit-level=high
+        continue-on-error: true

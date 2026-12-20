@@ -1,10 +1,9 @@
-@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Lao:wght@300;400;500;600;700&display=swap');
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --background: #F8FAFC;
+  --background: #F5F2EC;
   --foreground: #0F172A;
   --surface: rgba(255, 255, 255, 0.72);
   --surface-elevated: rgba(255, 255, 255, 0.92);
@@ -25,11 +24,11 @@
 }
 
 .dark {
-  --background: #030712;
-  --foreground: #f1f5f9;
-  --surface: rgba(15, 23, 42, 0.65);
-  --surface-elevated: rgba(15, 23, 42, 0.85);
-  --border: rgba(255, 255, 255, 0.08);
+  --background: #070b17;
+  --foreground: #f8fafc;
+  --surface: rgba(20, 30, 52, 0.84);
+  --surface-elevated: rgba(26, 39, 66, 0.94);
+  --border: rgba(255, 255, 255, 0.12);
   
   /* Japanese Premium Minimal Colors (Dark Mode variations if needed, keep same for now) */
   --primary: #14B8A6;
@@ -39,10 +38,10 @@
   --warning: #FDE047;
   --danger: #F87171;
   
-  --accent-glow: rgba(45, 212, 191, 0.2);
+  --accent-glow: rgba(45, 212, 191, 0.28);
   --premium-gold: #e8c872;
-  --premium-shadow: 0 10px 35px rgba(0,0,0,0.3);
-  --premium-hover-shadow: 0 18px 50px rgba(0,0,0,0.4);
+  --premium-shadow: 0 12px 36px rgba(0,0,0,0.48);
+  --premium-hover-shadow: 0 18px 50px rgba(0,0,0,0.6);
 }
 
 @theme inline {
@@ -55,25 +54,25 @@
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: 'Noto Sans Lao', var(--font-geist-sans), system-ui, sans-serif;
+  font-family: var(--font-lao), var(--font-geist-sans), system-ui, sans-serif;
 }
 
 .font-lao {
-  font-family: 'Noto Sans Lao', sans-serif;
+  font-family: var(--font-lao), var(--font-geist-sans), system-ui, sans-serif;
 }
 
-/* ─── Prevent mobile browser auto-zoom on input focus ──────────────────────
+/* â”€â”€â”€ Prevent mobile browser auto-zoom on input focus â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
    Root cause: iOS Safari AND Android Chrome zoom in when any input's
    computed font-size < 16px at the moment of focus.
 
    Strategy (defence-in-depth):
-   1. CSS rule below forces ≥16px on ALL input variants (highest specificity
-      wins via !important — overrides Tailwind text-sm/text-xs).
+   1. CSS rule below forces â‰¥16px on ALL input variants (highest specificity
+      wins via !important â€” overrides Tailwind text-sm/text-xs).
    2. touch-action:manipulation removes the 300ms tap delay and disables the
       double-tap-zoom gesture on the element itself.
    3. -webkit-text-size-adjust stops iOS from rescaling text in landscape.
    4. Additional :focus rule for older WebKit on narrow viewports.
-─────────────────────────────────────────────────────────────────────────── */
+â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 input,
 input[type="text"],
 input[type="number"],
@@ -90,13 +89,21 @@ input[type="datetime-local"],
 input[type="color"],
 textarea,
 select {
-  /* Guarantee ≥1rem so the browser never auto-zooms on focus */
+  /* Guarantee â‰¥1rem so the browser never auto-zooms on focus */
   font-size: max(1rem, 1em) !important;
   /* Remove 300ms tap delay & disable double-tap zoom on the element */
   touch-action: manipulation;
 }
 
-/* Prevent iOS from rescaling text in landscape */
+/* Prevent iOS from rescaling text in landscape and lock horizontal viewport cleanly */
+html,
+body {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
+}
+
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
@@ -200,11 +207,23 @@ html {
   animation: shimmer 1.5s infinite;
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .glass {
   background: var(--surface);
   backdrop-filter: blur(16px);
   border: 1px solid var(--border);
   box-shadow: 0 4px 30px rgba(0, 0, 0, 0.05);
+}
+
+.dark .glass {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 10px 32px rgba(0, 0, 0, 0.48);
 }
 
 .premium-card {
@@ -214,6 +233,10 @@ html {
   border-radius: 1.25rem;
   box-shadow: var(--premium-shadow);
   transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dark .premium-card {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), var(--premium-shadow);
 }
 
 .premium-card:hover {
@@ -232,10 +255,208 @@ html {
   background-clip: text;
 }
 
+.btn-premium {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 1rem;
+  background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 8px 24px -4px rgba(20, 184, 166, 0.35);
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-premium:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 28px -4px rgba(20, 184, 166, 0.45);
+  filter: brightness(1.05);
+}
+
+.btn-premium:active {
+  transform: scale(0.97);
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+   PREMIUM MINIMAL FLOATING TOAST (SweetAlert2 Modern Capsule Override)
+   â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
+body.swal2-toast-shown .swal2-container {
+  position: fixed !important;
+  inset: 20px 0 auto 0 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  height: auto !important;
+  display: flex !important;
+  justify-content: center !important;
+  align-items: flex-start !important;
+  pointer-events: none !important;
+  overflow: visible !important;
+  z-index: 99999 !important;
+  transform: none !important;
+  margin: 0 !important;
+  padding: 0 16px !important;
+  box-sizing: border-box !important;
+}
+
+body.swal2-toast-shown .swal2-container.swal2-top,
+body.swal2-toast-shown .swal2-container.swal2-top-end,
+body.swal2-toast-shown .swal2-container.swal2-top-right,
+body.swal2-toast-shown .swal2-container.swal2-top-start,
+body.swal2-toast-shown .swal2-container.swal2-top-left {
+  inset: 20px 0 auto 0 !important;
+  transform: none !important;
+  display: flex !important;
+  justify-content: center !important;
+  align-items: flex-start !important;
+  width: 100% !important;
+  overflow: visible !important;
+}
+
+body.swal2-toast-shown .swal2-popup.swal2-toast {
+  pointer-events: auto !important;
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 8px !important;
+  width: auto !important;
+  max-width: min(92vw, 420px) !important;
+  min-height: unset !important;
+  padding: 8px 20px !important;
+  margin: 0 auto !important;
+  border-radius: 9999px !important;
+  background: rgba(15, 23, 42, 0.94) !important;
+  color: #f8fafc !important;
+  backdrop-filter: blur(16px) !important;
+  -webkit-backdrop-filter: blur(16px) !important;
+  border: 1px solid rgba(255, 255, 255, 0.15) !important;
+  box-shadow: 0 12px 30px -4px rgba(0, 0, 0, 0.4), 0 4px 10px -2px rgba(0, 0, 0, 0.25) !important;
+  cursor: pointer !important;
+  transform: none !important;
+  box-sizing: border-box !important;
+  overflow: visible !important;
+}
+
+body.swal2-toast-shown .swal2-popup.swal2-toast.swal2-show,
+body.swal2-toast-shown .swal2-popup.swal2-toast:not(.swal2-hide) {
+  animation: swalToastDrop 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards !important;
+}
+
+body.swal2-toast-shown .swal2-popup.swal2-toast.swal2-hide {
+  animation: swalToastFadeOut 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+@keyframes swalToastDrop {
+  0% {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes swalToastFadeOut {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.96);
+  }
+}
+
+.dark body.swal2-toast-shown .swal2-popup.swal2-toast {
+  background: rgba(15, 23, 42, 0.96) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+}
+
+body.swal2-toast-shown .swal2-popup.swal2-toast .swal2-title {
+  font-size: 13px !important;
+  font-weight: 700 !important;
+  line-height: 1.4 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  color: #f8fafc !important;
+  text-align: center !important;
+  white-space: nowrap !important;
+}
+
+body.swal2-toast-shown .swal2-popup.swal2-toast .swal2-html-container {
+  display: none !important;
+}
+
+body.swal2-toast-shown .swal2-popup.swal2-toast .swal2-icon {
+  width: 16px !important;
+  height: 16px !important;
+  min-width: 16px !important;
+  margin: 0 !important;
+  border: none !important;
+}
+
+body.swal2-toast-shown .swal2-popup.swal2-toast .swal2-icon.swal2-success {
+  border-color: #10b981 !important;
+}
+
+body.swal2-toast-shown .swal2-popup.swal2-toast .swal2-icon.swal2-success .swal2-success-ring {
+  width: 16px !important;
+  height: 16px !important;
+  border: 2px solid #10b981 !important;
+}
+
+body.swal2-toast-shown .swal2-popup.swal2-toast .swal2-icon.swal2-success [class^='swal2-success-line'] {
+  background-color: #10b981 !important;
+  height: 2px !important;
+}
+
+body.swal2-toast-shown .swal2-popup.swal2-toast .swal2-icon.swal2-success [class^='swal2-success-line'][class$='tip'] {
+  top: 8px !important;
+  left: 2px !important;
+  width: 6px !important;
+}
+
+body.swal2-toast-shown .swal2-popup.swal2-toast .swal2-icon.swal2-success [class^='swal2-success-line'][class$='long'] {
+  top: 6px !important;
+  right: 2px !important;
+  width: 9px !important;
+}
+
+body.swal2-toast-shown .swal2-popup.swal2-toast .swal2-icon.swal2-success .swal2-success-circular-line-left,
+body.swal2-toast-shown .swal2-popup.swal2-toast .swal2-icon.swal2-success .swal2-success-circular-line-right,
+body.swal2-toast-shown .swal2-popup.swal2-toast .swal2-icon.swal2-success .swal2-success-fix {
+  display: none !important;
+}
+
+/* Prevent iOS Safari auto-zoom on form controls without runtime MutationObserver overhead */
+input:not([type="file"]),
+textarea,
+select {
+  font-size: 1rem !important;
+  touch-action: manipulation !important;
+}
+
+/* Native off-screen layout/paint virtualization for long mobile order & catalog lists */
+.cv-order-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 210px;
+}
+
+.cv-grid-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 280px;
 }

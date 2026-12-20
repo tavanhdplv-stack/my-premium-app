@@ -1,1297 +1,2510 @@
 'use client';
-
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import Image from 'next/image';
-import { motion, AnimatePresence } from 'framer-motion';
-import { supabase } from '@/app/lib/supabase';
-import { uploadImageDirect } from '@/app/lib/uploadImage';
-import { ImageGalleryModal } from './ImageGalleryModal';
-import Swal from 'sweetalert2';
+import { fetchStockRows, invalidateOrderFetchCache } from '../lib/orderFetch';
+import { catalogUrl, shareCatalog } from '../lib/stockShare';
 import {
-    PlusIcon, PencilIcon, TrashIcon,
-    MagnifyingGlassIcon, XMarkIcon,
-    PhotoIcon, ArrowUpTrayIcon,
-    CheckCircleIcon, ExclamationTriangleIcon,
-    ShoppingBagIcon, CubeIcon,
-    CurrencyDollarIcon, DocumentTextIcon,
-    MinusIcon, PlusIcon as PlusIconSmall,
-    EyeIcon, ArrowPathIcon
-} from '@heroicons/react/24/outline';
-import { ChevronDownIcon } from '@heroicons/react/20/solid';
+  buildCategoryTag,
+  categoryExists,
+  getCategoryTone,
+  loadStockCategories,
+  mergeStockCategories,
+  readCachedStockCategories,
+  sanitizeCategoryName,
+  saveStockCategories,
+} from '@/app/lib/stockCategories';
+import { StockCategoryManager } from './stock/StockCategoryManager';
+import { ExternalLink, LayoutGrid, Share2 } from 'lucide-react';
 
-// ── Types ──────────────────────────────────────────────────────────────
+import React, { useState, useEffect, useRef, useCallback, useMemo, useDeferredValue } from 'react';
+import { supabase } from '@/app/lib/supabase';
+import { uploadImageDirect, deleteImageByUrl } from '@/app/lib/uploadImage';
+import {
+  getCurrentShopSlug,
+  filterStocksForCurrentShop,
+  filterWalletsForCurrentShop,
+  safeInsertWithShop,
+  stripShopMarker,
+} from '@/app/lib/shopFilter';
+import {
+  buildQuickSellOrderPayload,
+  buildStockWriteoffCostTxPayload,
+} from '@/app/lib/orderToStock';
+import type { UserAccount } from './PhoneAuth';
+import { ImageGalleryModal } from './ImageGalleryModal';
+import { ResilientImage } from './ResilientImage';
+import { BaseModal } from './BaseModal';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Clock,
+  Search,
+  X,
+  Camera,
+  RefreshCw,
+  Minus,
+  Package,
+  Loader2,
+  Check,
+  CheckCircle2,
+  AlertTriangle,
+  Wallet,
+  ZoomIn,
+  FileText,
+  TrendingUp,
+  ShoppingBag,
+  Phone,
+  User,
+  MapPin,
+  ChevronRight,
+} from 'lucide-react';
+
 interface StockItem {
-    id: string;
-    itemName: string;
-    quantity: number;
-    costPrice: number;
-    sellingPrice: number;
-    imageUrl: string;
-    notes: string;
-    createdAt?: { seconds: number };
-    status?: 'Ordering' | 'InStock';
+  id: string;
+  category: string;
+  itemName: string;
+  quantity: number;
+  costPrice: number;
+  sellingPrice: number;
+  imageUrl: string;
+  notes: string;
+  status: 'Ordering' | 'InStock';
+  __createdAtVal: number;
 }
 
-// ── Animation variants ────────────────────────────────────────────────
-const fadeInUp = {
-    initial: { opacity: 0, y: 20 },
-    animate: { opacity: 1, y: 0 },
-    exit: { opacity: 0, y: -10 },
-    transition: { duration: 0.4, ease: [0.22, 1, 0.36, 1] }
-};
+type StockFilterTab = 'all' | 'ready' | 'low' | 'out' | 'ordering';
 
-const staggerContainer = {
-    animate: {
-        transition: {
-            staggerChildren: 0.06,
-            delayChildren: 0.1
-        }
-    }
-};
-
-const cardHover: any = {
-    rest: { scale: 1, boxShadow: '0 10px 35px rgba(0,0,0,0.06)' },
-    hover: { scale: 1.01, boxShadow: '0 20px 55px rgba(0,0,0,0.10)', transition: { duration: 0.3, ease: [0.22, 1, 0.36, 1] } }
-};
-
-const itemRowVariants: any = {
-    hidden: { opacity: 0, y: 10 },
-    visible: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.22, 1, 0.36, 1] } },
-    exit: { opacity: 0, height: 0, transition: { duration: 0.25 } }
-};
-
-// ── Design tokens ──────────────────────────────────────────────────────
-const card = 'relative overflow-hidden bg-white/90 dark:bg-slate-900/80 backdrop-blur-2xl border border-white/40 dark:border-white/8 rounded-[28px] shadow-[0_10px_35px_rgba(0,0,0,0.06)] hover:shadow-[0_18px_55px_rgba(0,0,0,0.10)] transition-shadow duration-500';
-
-const inputCls = 'w-full h-11 bg-white/70 dark:bg-slate-800/60 backdrop-blur-sm border border-slate-200/70 dark:border-white/10 rounded-[18px] px-4 text-[16px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400/70 outline-none transition-all duration-200 focus:bg-white dark:focus:bg-slate-800/90 focus:border-teal-400 dark:focus:border-teal-500 focus:shadow-[0_0_0_4px_rgba(20,184,166,0.12)]';
-
-const labelCls = 'block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-[0.08em] mb-1.5';
-
-const primaryBtn = 'relative inline-flex items-center justify-center gap-2.5 h-11 px-6 rounded-[20px] bg-gradient-to-br from-teal-600 to-emerald-600 text-white text-sm font-bold shadow-[0_8px_25px_rgba(15,118,110,0.30)] hover:shadow-[0_12px_35px_rgba(15,118,110,0.40)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none disabled:-translate-y-0 overflow-hidden group';
-
-const secondaryBtn = 'relative inline-flex items-center justify-center gap-2.5 h-11 px-6 rounded-[20px] bg-slate-100 dark:bg-white/8 text-slate-700 dark:text-slate-300 text-sm font-bold hover:bg-slate-200 dark:hover:bg-white/15 hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] transition-all duration-300';
-
-const iconBtn = 'relative w-9 h-9 rounded-[14px] flex items-center justify-center text-sm font-bold transition-all duration-200 hover:scale-105 active:scale-95';
-
-// ── Stat Card ──────────────────────────────────────────────────────────
-function StatCard({ icon: Icon, label, value, color }: { icon: any; label: string; value: string | number; color: string }) {
-    const colorMap: Record<string, string> = {
-        teal: 'bg-teal-50 dark:bg-teal-500/10 text-teal-600 dark:text-teal-400',
-        emerald: 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
-        amber: 'bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400',
-        rose: 'bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400',
-        indigo: 'bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400',
-        violet: 'bg-violet-50 dark:bg-violet-500/10 text-violet-600 dark:text-violet-400',
-    };
-
-    return (
-        <motion.div
-            whileHover={{ y: -2, transition: { duration: 0.2 } }}
-            className="bg-white/70 dark:bg-slate-800/40 backdrop-blur-sm rounded-[24px] p-4 border border-white/60 dark:border-white/6 shadow-[0_4px_20px_rgba(0,0,0,0.04)]"
-        >
-            <div className="flex items-center gap-3">
-                <div className={`w-10 h-10 rounded-[16px] flex items-center justify-center shrink-0 ${colorMap[color] || colorMap.teal}`}>
-                    <Icon className="w-5 h-5" />
-                </div>
-                <div>
-                    <p className="text-[11px] font-medium text-slate-400 dark:text-slate-500 uppercase tracking-wider">{label}</p>
-                    <p className="text-lg font-bold text-slate-800 dark:text-white leading-tight">{value}</p>
-                </div>
-            </div>
-        </motion.div>
-    );
+function isActiveStockItem(s: Pick<StockItem, 'quantity' | 'status'>): boolean {
+  return s.quantity > 0 || s.status === 'Ordering';
 }
 
-// ── Main Component ──────────────────────────────────────────────────
-export default function OrderStock() {
-    // ── Form state ──────────────────────────────────────────────────────
-    const [itemName, setItemName] = useState('');
-    const [quantity, setQuantity] = useState('');
-    const [costPrice, setCostPrice] = useState('');
-    const [sellingPrice, setSellingPrice] = useState('');
-    const [notes, setNotes] = useState('');
-    const [status, setStatus] = useState<'Ordering' | 'InStock'>('InStock');
-    const [imageFile, setImageFile] = useState<File | null>(null);
-    const [imagePreviewUrl, setImagePreviewUrl] = useState('');
-    const [imageSizeOption, setImageSizeOption] = useState<'small' | 'medium' | 'large'>('medium');
-    const [previewModalUrl, setPreviewModalUrl] = useState<string | null>(null);
-    const [dragActive, setDragActive] = useState(false);
-    const [uploadProgress, setUploadProgress] = useState(0);
-    const [loading, setLoading] = useState(false);
-    const [message, setMessage] = useState<{ type: 'success' | 'error' | ''; text: string }>({ type: '', text: '' });
-    const fileInputRef = useRef<HTMLInputElement>(null);
-    const formRef = useRef<HTMLFormElement>(null);
+function fmtNum(val: number | string): string {
+  const n = Number(val) || 0;
+  return Math.round(n).toLocaleString('en-US');
+}
 
-    // ── List state ──────────────────────────────────────────────────────
-    const [stocks, setStocks] = useState<StockItem[]>([]);
-    const [listLoading, setListLoading] = useState(true);
-    const [search, setSearch] = useState('');
-    const [deletingId, setDeletingId] = useState<string | null>(null);
-    const [editingId, setEditingId] = useState<string | null>(null);
-    const [isFormExpanded, setIsFormExpanded] = useState(true);
+function formatNumberInput(val: string): string {
+  if (!val) return '';
+  const parts = String(val).split('.');
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return parts.join('.');
+}
 
-    // Revoke object URL on unmount / change
-    useEffect(() => {
-        return () => { if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl); };
-    }, [imagePreviewUrl]);
+function cleanMovementNote(note?: string, type?: string): string {
+  const raw = stripShopMarker(note || '')
+    .replace(/^#STOCK#\s*/i, '')
+    .trim();
+  if (!raw || /^\?+$/.test(raw)) {
+    return type === 'IN' ? 'ເພີ່ມສິນຄ້າເຂົ້າສາງ' : 'ຕັດສິນຄ້າອອກຈາກສາງ';
+  }
+  return raw;
+}
 
-    // Close preview modal on Escape
-    useEffect(() => {
-        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setPreviewModalUrl(null); };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, []);
+interface OrderStockProps {
+  currentUser?: UserAccount | null;
+  onOpenCreatedOrder?: (order: any) => void;
+  isActive?: boolean;
+}
 
-    // Real-time Supabase listener
-    const fetchStocks = useCallback(async () => {
-        const { data, error } = await supabase.from('stocks').select('*');
-            if (data && !error) {
-                const arr = data.map((d: any) => {
-                    const createdAtVal = d.created_at ? new Date(d.created_at).getTime() : (d.created_at_client || Date.now());
-                    
-                    let rawNotes = d.notes || '';
-                    let status: 'Ordering' | 'InStock' = 'InStock';
-                    if (rawNotes.startsWith('#ORDERING#')) {
-                        status = 'Ordering';
-                        rawNotes = rawNotes.replace('#ORDERING#', '').trim();
-                    } else if (rawNotes.startsWith('#INSTOCK#')) {
-                        status = 'InStock';
-                        rawNotes = rawNotes.replace('#INSTOCK#', '').trim();
-                    }
+export default function OrderStock({ currentUser, onOpenCreatedOrder, isActive = true }: OrderStockProps = {}) {
+  const [stocks, setStocks] = useState<StockItem[]>([]);
+  const [listLoading, setListLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [defaultWalletId, setDefaultWalletId] = useState<string>('');
 
-                    return {
-                        id: d.id,
-                        itemName: d.itemName || d.item_name || '',
-                        quantity: typeof d.quantity === 'number' ? d.quantity : 0,
-                        costPrice: typeof d.costPrice === 'number' ? d.costPrice : (d.cost_price || 0),
-                        sellingPrice: typeof d.sellingPrice === 'number' ? d.sellingPrice : (d.selling_price || 0),
-                        imageUrl: d.imageUrl || d.image_url || '',
-                        notes: rawNotes,
-                        status: status,
-                        __createdAtVal: createdAtVal,
-                    } as StockItem & { __createdAtVal: number };
-                });
-                arr.sort((a, b) => b.__createdAtVal - a.__createdAtVal);
-                setStocks(arr);
-                setListLoading(false);
-            } else {
-                if (process.env.NODE_ENV !== 'production') console.error('[OrderStock] fetch error:', error);
-                setListLoading(false);
-            }
-    }, []);
+  // Toolbar & Filters
+  const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
+  const [filterTab, setFilterTab] = useState<StockFilterTab>('all');
+  const [category, setCategory] = useState('');
+  const [activeCategory, setActiveCategory] = useState('');
+  const [savedCategories, setSavedCategories] = useState<string[]>(() =>
+    readCachedStockCategories(getCurrentShopSlug())
+  );
+  const [catManagerOpen, setCatManagerOpen] = useState(false);
+  const [catManagerInitialAssign, setCatManagerInitialAssign] = useState<string | null>(null);
+  const [catManagerAutoFocus, setCatManagerAutoFocus] = useState(false);
+  const categories = useMemo(
+    () => mergeStockCategories(savedCategories, stocks.map((item) => item.category)),
+    [savedCategories, stocks]
+  );
 
-    // Real-time Supabase listener
-    useEffect(() => {
-        fetchStocks();
+  // Add / Edit Modal state
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [itemName, setItemName] = useState('');
+  const [quantity, setQuantity] = useState('');
+  const [costPrice, setCostPrice] = useState('');
+  const [sellingPrice, setSellingPrice] = useState('');
+  const [notes, setNotes] = useState('');
+  const [status, setStatus] = useState<'Ordering' | 'InStock'>('InStock');
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imagePreviewUrl, setImagePreviewUrl] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-        const channel = supabase
-            .channel('stocks_changes')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, () => {
-                fetchStocks();
-            })
-            .subscribe();
+  // Item-level states
+  const [detailItemId, setDetailItemId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteModalItem, setDeleteModalItem] = useState<StockItem | null>(null);
+  const [deleteCostMode, setDeleteCostMode] = useState<'keep_cost' | 'delete_cost'>('keep_cost');
+  const [deleteError, setDeleteError] = useState('');
+  const [deleteBanner, setDeleteBanner] = useState<string | null>(null);
+  const [updatingQtyId, setUpdatingQtyId] = useState<string | null>(null);
+  const [previewModalUrl, setPreviewModalUrl] = useState<{ url: string; title: string } | null>(
+    null
+  );
 
-        return () => { supabase.removeChannel(channel); };
-    }, [fetchStocks]);
+  // Quick Sell modal state
+  const [sellItemId, setSellItemId] = useState<string | null>(null);
+  const [sellQty, setSellQty] = useState(1);
+  const [sellPrice, setSellPrice] = useState('');
+  const [sellPhone, setSellPhone] = useState('');
+  const [sellCustomerName, setSellCustomerName] = useState('');
+  const [sellTransport, setSellTransport] = useState('');
+  const [sellVillage, setSellVillage] = useState('');
+  const [sellPaymentMethod, setSellPaymentMethod] = useState<'COD' | 'ຈ່າຍແລ້ວ'>('COD');
+  const [sellDeposit, setSellDeposit] = useState('');
+  const [sellStatus, setSellStatus] = useState<string>('ກຽມສົ່ງເຄື່ອງ');
+  const [sellSaving, setSellSaving] = useState(false);
+  const [sellError, setSellError] = useState('');
+  const [saleBanner, setSaleBanner] = useState<{ msg: string; order: any } | null>(null);
 
-    // Handle Esc to close inline preview modal
-    useEffect(() => {
-        if (!previewModalUrl) return;
-        const handleEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') setPreviewModalUrl(null); };
-        window.addEventListener('keydown', handleEsc);
-        document.body.style.overflow = 'hidden';
-        return () => { 
-            window.removeEventListener('keydown', handleEsc); 
-            document.body.style.overflow = '';
-        };
-    }, [previewModalUrl]);
+  // Movement history modal
+  const [movementModal, setMovementModal] = useState<StockItem | null>(null);
+  const [movements, setMovements] = useState<any[]>([]);
+  const [movementsLoading, setMovementsLoading] = useState(false);
 
-    // ── File helpers ────────────────────────────────────────────────────
-    const handleFileSelection = (file: File) => {
-        if (!file.type.startsWith('image/')) {
-            setMessage({ type: 'error', text: 'ຮອງຮັບສະເພາະໄຟລ໌ JPG, PNG, WEBP ເທົ່ານັ້ນ' });
-            return;
-        }
-        if (file.size > 5 * 1024 * 1024) {
-            setMessage({ type: 'error', text: 'ຂະໜາດໄຟລ໌ຕ້ອງບໍ່ເກີນ 5MB' });
-            return;
-        }
-        if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl);
-        setImageFile(file);
-        setImagePreviewUrl(URL.createObjectURL(file));
-        setMessage({ type: '', text: '' });
-    };
+  const fetchStocks = useCallback(async (silent = false) => {
+    if (!silent) setListLoading(true);
+    else setRefreshing(true);
+    try {
+      const currentShop = getCurrentShopSlug();
+      const [{ data, error }, loadedCats] = await Promise.all([
+        fetchStockRows<Record<string, any>>(),
+        loadStockCategories(currentShop),
+      ]);
+      setSavedCategories(loadedCats);
+      if (data && !error) {
+        const shopScopedData = filterStocksForCurrentShop(data);
+        const arr: StockItem[] = shopScopedData.map((d: any) => {
+          const createdAtVal = d.created_at
+            ? new Date(d.created_at).getTime()
+            : d.created_at_client || Date.now();
 
-    const handleDragOver = (e: React.DragEvent) => { e.preventDefault(); setDragActive(true); };
-    const handleDragLeave = (e: React.DragEvent) => { e.preventDefault(); setDragActive(false); };
-    const handleDrop = (e: React.DragEvent) => {
-        e.preventDefault(); setDragActive(false);
-        if (e.dataTransfer.files?.[0]) handleFileSelection(e.dataTransfer.files[0]);
-    };
+          let rawNotes = stripShopMarker(d.notes || '');
+          let parsedStatus: 'Ordering' | 'InStock' = 'InStock';
+          if (rawNotes.startsWith('#ORDERING#')) {
+            parsedStatus = 'Ordering';
+            rawNotes = rawNotes.replace('#ORDERING#', '').trim();
+          } else if (rawNotes.startsWith('#INSTOCK#')) {
+            parsedStatus = 'InStock';
+            rawNotes = rawNotes.replace('#INSTOCK#', '').trim();
+          }
 
-    // ── Upload to Cloudinary via API route ─────────────────────────────
-    const uploadImage = async (file: File): Promise<string> => {
-        setUploadProgress(10);
-        try {
-            const url = await uploadImageDirect(file);
-            setUploadProgress(100);
-            return url;
-        } catch (error: any) {
-            throw new Error(error.message || 'ອັບໂຫຼດຮູບບໍ່ສຳເລັດ');
-        }
-    };
-
-    // ── Submit form ─────────────────────────────────────────────────────
-    const handleAddStock = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!itemName.trim() || !quantity || !sellingPrice) {
-            setMessage({ type: 'error', text: 'ກະລຸນາກອກຊື່ສິນຄ້າ, ຈຳນວນ ແລະ ລາຄາຂາຍໃຫ້ຄົບ' });
-            return;
-        }
-
-        setLoading(true);
-        setUploadProgress(0);
-        setMessage({ type: '', text: '' });
-
-        try {
-            let finalImageUrl = editingId ? stocks.find(s => s.id === editingId)?.imageUrl || '' : '';
-            if (imageFile) {
-                finalImageUrl = await uploadImage(imageFile);
-            }
-
-            if (editingId) {
-                const { error } = await supabase.from('stocks').update({
-                    quantity: Number(quantity),
-                    notes: (status === 'Ordering' ? '#ORDERING# ' : '#INSTOCK# ') + notes.trim(),
-                    item_name: itemName.trim(),
-                    cost_price: costPrice ? Number(costPrice) : 0,
-                    selling_price: Number(sellingPrice),
-                    image_url: finalImageUrl
-                }).eq('id', editingId);
-                
-                if (error) throw error;
-                setMessage({ type: 'success', text: '✅ ແກ້ໄຂຂໍ້ມູນສິນຄ້າສຳເລັດແລ້ວ!' });
-            } else {
-                const { error } = await supabase.from('stocks').insert({
-                    quantity: Number(quantity),
-                    notes: (status === 'Ordering' ? '#ORDERING# ' : '#INSTOCK# ') + notes.trim(),
-                    item_name: itemName.trim(),
-                    cost_price: costPrice ? Number(costPrice) : 0,
-                    selling_price: Number(sellingPrice),
-                    image_url: finalImageUrl,
-                    created_at: new Date().toISOString()
-                });
-                
-                if (error) throw error;
-
-                // --- Deduct from Company Wallet ---
-                if (costPrice && Number(costPrice) > 0) {
-                    const totalCost = Number(costPrice) * Number(quantity);
-                    const { data: compWallet } = await supabase.from('wallets').select('id').eq('type', 'W-COMP').limit(1).single();
-                    if (compWallet) {
-                        await supabase.from('transactions').insert({
-                            wallet_id: compWallet.id,
-                            type: 'expense',
-                            amount: totalCost,
-                            notes: `#STOCK# ຊື້ສິນຄ້າເຂົ້າສາງ: ${itemName.trim()} (${quantity} ອັນ)`,
-                            date: new Date().toISOString()
-                        });
-                    }
-                }
-                // ----------------------------------
-                setMessage({ type: 'success', text: '✅ ບັນທຶກສິນຄ້າເຂົ້າສາງສຳເລັດແລ້ວ!' });
-            }
-
-            resetForm();
-            fetchStocks(); // <-- explicitly fetch
-        } catch (err: any) {
-            if (process.env.NODE_ENV !== 'production') console.error(err);
-            setMessage({ type: 'error', text: `ເກີດຂໍ້ຜິດພາດ: ${err?.message || 'ບໍ່ສາມາດບັນທຶກໄດ້'}` });
-            setUploadProgress(0);
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const resetForm = () => {
-        setEditingId(null);
-        setItemName('');
-        setQuantity('');
-        setCostPrice('');
-        setSellingPrice('');
-        setNotes('');
-        setStatus('InStock');
-        setImageFile(null);
-        setImagePreviewUrl('');
-        setUploadProgress(0);
-        setImageSizeOption('medium');
-        if (fileInputRef.current) fileInputRef.current.value = '';
-        setIsFormExpanded(true);
-    };
-
-    const handleEdit = (item: StockItem) => {
-        setEditingId(item.id);
-        setItemName(item.itemName);
-        setQuantity(item.quantity.toString());
-        setCostPrice(item.costPrice ? item.costPrice.toString() : '');
-        setSellingPrice(item.sellingPrice ? item.sellingPrice.toString() : '');
-        setNotes(item.notes || '');
-        setStatus(item.status || 'InStock');
-        setImageFile(null);
-        setImagePreviewUrl(item.imageUrl || '');
-        setIsFormExpanded(true);
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-    };
-
-    // ── Quick quantity update ───────────────────────────────────────────
-    const updateQty = async (item: StockItem, delta: number) => {
-        const next = item.quantity + delta;
-        if (next < 0) return;
-        
-        try {
-            const { error } = await supabase.from('stocks').update({ quantity: next }).eq('id', item.id);
-            if (error) throw error;
-
-            // --- Auto Deduct from Company Wallet if increasing quantity ---
-            if (delta > 0 && item.costPrice && Number(item.costPrice) > 0) {
-                const totalCost = Number(item.costPrice) * delta;
-                const { data: compWallet } = await supabase.from('wallets').select('id').eq('type', 'W-COMP').limit(1).single();
-                if (compWallet) {
-                    await supabase.from('transactions').insert({
-                        wallet_id: compWallet.id,
-                        type: 'expense',
-                        amount: totalCost,
-                        notes: `#STOCK# ຕື່ມສິນຄ້າເຂົ້າສາງ: ${item.itemName.trim()} (+${delta} ອັນ)`,
-                        date: new Date().toISOString()
-                    });
-                }
-            }
-
-            fetchStocks(); // update UI instantly
-        } catch (err: any) {
-            console.error('Failed to update qty:', err);
-        }
-    };
-
-    // Quick status update
-    const updateStatus = async (item: StockItem, newStatus: 'Ordering' | 'InStock') => {
-        const updatedNotes = (newStatus === 'Ordering' ? '#ORDERING# ' : '#INSTOCK# ') + (item.notes || '').trim();
-        const { error } = await supabase.from('stocks').update({ notes: updatedNotes }).eq('id', item.id);
-        if (!error) {
-            fetchStocks();
-        }
-    };
-
-    // ── Delete item ─────────────────────────────────────────────────────
-    const handleDelete = async (id: string) => {
-        const result = await Swal.fire({
-            title: 'ລຶບສິນຄ້ານີ້?',
-            text: 'ຕ້ອງການລຶບສິນຄ້ານີ້ອອກຈາກສາງແທ້ບໍ? ການກະທຳນີ້ບໍ່ສາມາດຍ້ອນກັບໄດ້!',
-            icon: 'warning',
-            showCancelButton: true,
-            confirmButtonText: 'ລຶບເລີຍ',
-            cancelButtonText: 'ຍົກເລີກ',
-            confirmButtonColor: '#EF4444',
-            cancelButtonColor: '#94A3B8',
-            background: '#ffffff',
-            color: '#0F172A',
-            customClass: {
-                popup: 'rounded-[28px] shadow-xl',
-                title: 'text-lg font-bold',
-                htmlContainer: 'text-sm text-slate-500',
-                confirmButton: 'rounded-[20px] px-6 py-2.5 font-bold shadow-lg shadow-rose-500/25',
-                cancelButton: 'rounded-[20px] px-6 py-2.5 font-bold',
-            },
+          return {
+            id: d.id,
+            itemName: d.itemName || d.item_name || '',
+            quantity: typeof d.quantity === 'number' ? d.quantity : Number(d.quantity) || 0,
+            costPrice:
+              typeof d.costPrice === 'number' ? d.costPrice : Number(d.cost_price) || 0,
+            sellingPrice:
+              typeof d.sellingPrice === 'number'
+                ? d.sellingPrice
+                : Number(d.selling_price) || 0,
+            imageUrl: d.imageUrl || d.image_url || '',
+            category: rawNotes.match(/^\[CAT:([^\]]+)\]/)?.[1] || '',
+            notes: rawNotes.replace(/^\[CAT:[^\]]+\]\s*/, ''),
+            status: parsedStatus,
+            __createdAtVal: createdAtVal,
+          };
         });
-        if (!result.isConfirmed) return;
-        setDeletingId(id);
-        try { 
-            await supabase.from('stocks').delete().eq('id', id); 
-            fetchStocks();
-        } catch {
-            Swal.fire({
-                title: 'ລຶບບໍ່ສຳເລັດ',
-                text: 'ກະລຸນາລອງໃໝ່',
-                icon: 'error',
-                confirmButtonColor: '#EF4444',
-                confirmButtonText: 'ຕົກລົງ',
-                customClass: { popup: 'rounded-[28px]', confirmButton: 'rounded-[20px] px-6 py-2.5 font-bold' }
-            });
-        } finally { setDeletingId(null); }
-    };
+        arr.sort((a, b) => b.__createdAtVal - a.__createdAtVal);
+        setStocks(arr);
+        const mergedCats = mergeStockCategories(loadedCats, arr.map((item) => item.category));
+        setActiveCategory((previous) =>
+          !previous || mergedCats.includes(previous) ? previous : ''
+        );
+      }
+    } finally {
+      setListLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
 
-    // ── Filtered list ───────────────────────────────────────────────────
-    const filtered = stocks.filter(s =>
-        s.itemName.toLowerCase().includes(search.toLowerCase()) ||
-        s.notes?.toLowerCase().includes(search.toLowerCase())
+  const stockInitRef = useRef(false);
+  useEffect(() => {
+    if (!isActive) return;
+    if (!stockInitRef.current) {
+      stockInitRef.current = true;
+      fetchStocks(false);
+      supabase
+        .from('wallets')
+        .select('*')
+        .then(({ data }) => {
+          if (data) {
+            const shopWallets = filterWalletsForCurrentShop(data);
+            const comp =
+              shopWallets.find((w: any) => w.type === 'W-COMP') ||
+              shopWallets.find((w: any) => w.type !== 'partner');
+            if (comp?.id) setDefaultWalletId(String(comp.id));
+          }
+        });
+    } else {
+      fetchStocks(true);
+    }
+
+    let localTimer: ReturnType<typeof setTimeout> | null = null;
+    const onLocalOrderUpdated = () => {
+      if (localTimer) clearTimeout(localTimer);
+      localTimer = setTimeout(() => {
+        localTimer = null;
+        fetchStocks(true);
+      }, 200);
+    };
+    window.addEventListener('local_order_updated', onLocalOrderUpdated);
+    const channel = supabase
+      .channel('stocks_changes')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, () => {
+        fetchStocks(true);
+      })
+      .subscribe();
+    return () => {
+      if (localTimer) clearTimeout(localTimer);
+      window.removeEventListener('local_order_updated', onLocalOrderUpdated);
+      supabase.removeChannel(channel);
+    };
+  }, [isActive, fetchStocks]);
+
+  useEffect(() => {
+    if (!saleBanner) return;
+    const t = setTimeout(() => setSaleBanner(null), 6000);
+    return () => clearTimeout(t);
+  }, [saleBanner]);
+
+  useEffect(() => {
+    if (!deleteBanner) return;
+    const t = setTimeout(() => setDeleteBanner(null), 5000);
+    return () => clearTimeout(t);
+  }, [deleteBanner]);
+
+  useEffect(() => {
+    return () => {
+      if (imagePreviewUrl && imagePreviewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(imagePreviewUrl);
+      }
+    };
+  }, [imagePreviewUrl]);
+
+  useEffect(() => {
+    if (!movementModal) return;
+    let cancelled = false;
+    setMovementsLoading(true);
+    supabase
+      .from('stock_movements')
+      .select('*')
+      .eq('stock_id', movementModal.id)
+      .order('created_at', { ascending: false })
+      .then(
+        ({ data }) => {
+          if (cancelled) return;
+          setMovements(data || []);
+          setMovementsLoading(false);
+        },
+        () => {
+          if (cancelled) return;
+          setMovements([]);
+          setMovementsLoading(false);
+        }
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [movementModal]);
+
+
+
+
+
+  // Derived stats
+  const stats = useMemo(() => {
+    const activeItems = stocks.filter(isActiveStockItem);
+    const total = activeItems.length;
+    const totalPieces = stocks.reduce((s, i) => s + Math.max(0, i.quantity), 0);
+    const totalValue = stocks.reduce(
+      (s, i) => s + i.sellingPrice * Math.max(0, i.quantity),
+      0
+    );
+    const totalCost = stocks.reduce(
+      (s, i) => s + (i.costPrice || 0) * Math.max(0, i.quantity),
+      0
+    );
+    const expectedProfit = totalValue - totalCost;
+    const readyCount = stocks.filter((s) => s.quantity > 0 && s.status !== 'Ordering').length;
+    const lowCount = stocks.filter((s) => s.quantity > 0 && s.quantity <= 5).length;
+    const outCount = stocks.filter((s) => !isActiveStockItem(s)).length;
+    const orderingCount = stocks.filter((s) => s.status === 'Ordering').length;
+    return {
+      total,
+      totalPieces,
+      totalValue,
+      totalCost,
+      expectedProfit,
+      readyCount,
+      lowCount,
+      outCount,
+      orderingCount,
+    };
+  }, [stocks]);
+
+  const filteredStocks = useMemo(() => {
+    let list = activeCategory ? stocks.filter(item => item.category === activeCategory) : stocks;
+    if (filterTab === 'all') {
+      list = list.filter(isActiveStockItem);
+    } else if (filterTab === 'ready') {
+      list = list.filter((s) => s.quantity > 0 && s.status !== 'Ordering');
+    } else if (filterTab === 'low') {
+      list = list.filter((s) => s.quantity > 0 && s.quantity <= 5);
+    } else if (filterTab === 'out') {
+      list = list.filter((s) => !isActiveStockItem(s));
+    } else if (filterTab === 'ordering') {
+      list = list.filter((s) => s.status === 'Ordering');
+    }
+
+    const q = deferredSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (s) =>
+        s.itemName.toLowerCase().includes(q) || (s.notes || '').toLowerCase().includes(q)
+    );
+  }, [stocks, filterTab, deferredSearch, activeCategory]);
+
+  const resetForm = () => {
+    if (imagePreviewUrl && imagePreviewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(imagePreviewUrl);
+    }
+    setEditingId(null);
+    setItemName('');
+    setQuantity('');
+    setCostPrice('');
+    setSellingPrice('');
+    setNotes('');
+    setCategory(activeCategory);
+    setStatus('InStock');
+    setImageFile(null);
+    setImagePreviewUrl('');
+    setFormError('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const openAddModal = () => {
+    resetForm();
+    setFormOpen(true);
+  };
+
+  const openEditModal = (item: StockItem) => {
+    resetForm();
+    setEditingId(item.id);
+    setItemName(item.itemName);
+    setQuantity(String(item.quantity));
+    setCostPrice(item.costPrice ? String(item.costPrice) : '');
+    setSellingPrice(item.sellingPrice ? String(item.sellingPrice) : '');
+    setNotes(item.notes || '');
+    setCategory(item.category);
+    setStatus(item.status || 'InStock');
+    setImagePreviewUrl(item.imageUrl || '');
+    setFormOpen(true);
+  };
+
+  const handleFileSelection = (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setFormError('ຮອງຮັບສະເພາະໄຟລ໌ຮູບພາບ JPG, PNG, WEBP ເທົ່ານັ້ນ');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setFormError('ຂະໜາດໄຟລ໌ຕ້ອງບໍ່ເກີນ 8MB');
+      return;
+    }
+    if (imagePreviewUrl && imagePreviewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(imagePreviewUrl);
+    }
+    setImageFile(file);
+    setImagePreviewUrl(URL.createObjectURL(file));
+    setFormError('');
+  };
+
+  const handleSaveStock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!itemName.trim() || quantity === '' || !sellingPrice) {
+      setFormError('ກະລຸນາກອກຊື່ສິນຄ້າ, ຈຳນວນ ແລະ ລາຄາຂາຍໃຫ້ຄົບ');
+      return;
+    }
+
+    setSaving(true);
+    setFormError('');
+    try {
+      const existingItem = editingId ? stocks.find((s) => s.id === editingId) : null;
+      const oldImageToDelete =
+        imageFile && existingItem?.imageUrl
+          ? existingItem.imageUrl
+          : !imagePreviewUrl && existingItem?.imageUrl
+          ? existingItem.imageUrl
+          : '';
+
+      let finalImageUrl = imagePreviewUrl && !imagePreviewUrl.startsWith('blob:') ? imagePreviewUrl : '';
+      if (imageFile) {
+        finalImageUrl = await uploadImageDirect(imageFile);
+      } else if (!imagePreviewUrl) {
+        finalImageUrl = '';
+      }
+
+      const currentShop = getCurrentShopSlug();
+      const cleanCategory = sanitizeCategoryName(category);
+      const taggedNotes = `${status === 'Ordering' ? '#ORDERING# ' : '#INSTOCK# '}${buildCategoryTag(cleanCategory)}${stripShopMarker(
+        notes
+      ).trim()} [SHOP:${currentShop}]`.trim();
+
+      const qtyNum = Math.max(0, Number(quantity) || 0);
+      const costNum = costPrice ? Math.max(0, Number(costPrice) || 0) : 0;
+      const sellNum = Math.max(0, Number(sellingPrice) || 0);
+
+      if (editingId) {
+        const { error } = await supabase
+          .from('stocks')
+          .update({
+            quantity: qtyNum,
+            notes: taggedNotes,
+            item_name: itemName.trim(),
+            cost_price: costNum,
+            selling_price: sellNum,
+            image_url: finalImageUrl,
+          })
+          .eq('id', editingId);
+        if (error) throw error;
+      } else {
+        const { error } = await safeInsertWithShop(supabase, 'stocks', {
+          shop_id: currentShop,
+          quantity: qtyNum,
+          notes: taggedNotes,
+          item_name: itemName.trim(),
+          cost_price: costNum,
+          selling_price: sellNum,
+          image_url: finalImageUrl,
+          created_at: new Date().toISOString(),
+        });
+        if (error) throw error;
+      }
+
+      if (oldImageToDelete && oldImageToDelete !== finalImageUrl) {
+        void deleteImageByUrl(oldImageToDelete);
+      }
+      if (cleanCategory && !categoryExists(savedCategories, cleanCategory)) {
+        try {
+          const updatedCats = await saveStockCategories(currentShop, [...categories, cleanCategory]);
+          setSavedCategories(updatedCats);
+        } catch {}
+      }
+      setFormOpen(false);
+      if (activeCategory && cleanCategory !== activeCategory) setActiveCategory('');
+      resetForm();
+      fetchStocks(true);
+    } catch (err: any) {
+      setFormError(`ເກີດຂໍ້ຜິດພາດ: ${err?.message || 'ບໍ່ສາມາດບັນທຶກໄດ້'}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateQty = async (item: StockItem, delta: number) => {
+    const next = item.quantity + delta;
+    if (next < 0 || updatingQtyId === item.id) return;
+
+    setUpdatingQtyId(item.id);
+    setStocks((prev) =>
+      prev.map((s) => (s.id === item.id ? { ...s, quantity: next } : s))
     );
 
-    // ── Totals ──────────────────────────────────────────────────────────
-    //  Totals 
-    const stockStats = {
-        total: stocks.length,
-        totalItems: stocks.reduce((sum, item) => sum + item.quantity, 0),
-        totalValue: stocks.reduce((sum, item) => sum + item.sellingPrice * item.quantity, 0),
-        totalCost: stocks.reduce((sum, item) => sum + (item.costPrice || 0) * item.quantity, 0),
-        expectedProfit: stocks.reduce((sum, item) => sum + (item.sellingPrice - (item.costPrice || 0)) * item.quantity, 0),
-        lowStock: stocks.filter(s => s.quantity > 0 && s.quantity <= 5),
-        outOfStock: stocks.filter(s => s.quantity === 0),
-        maxQty: Math.max(...stocks.map(s => s.quantity), 1)
-    };
+    try {
+      const { error } = await supabase
+        .from('stocks')
+        .update({ quantity: next })
+        .eq('id', item.id);
+      if (error) throw error;
 
-    return (
-        <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.5 }}
-            className="space-y-8 pb-8 max-w-7xl mx-auto px-4 sm:px-6"
-        >
+      await supabase.from('stock_movements').insert({
+        stock_id: item.id,
+        movement_type: delta > 0 ? 'IN' : 'OUT',
+        quantity_change: Math.abs(delta),
+        previous_quantity: item.quantity,
+        new_quantity: next,
+        notes: delta > 0 ? '#STOCK# ເພີ່ມຈຳນວນສິນຄ້າ' : '#STOCK# ຫຼຸດຈຳນວນສິນຄ້າ',
+      });
+    } catch {
+      fetchStocks(true);
+    } finally {
+      setUpdatingQtyId(null);
+    }
+  };
 
-            {/* ── Header ── */}
-            <motion.div
-                initial={{ opacity: 0, y: -10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.5, delay: 0.05 }}
-                className="flex flex-col sm:flex-row sm:items-end justify-between gap-4"
+  const toggleStatus = async (item: StockItem) => {
+    const nextStatus: 'Ordering' | 'InStock' =
+      item.status === 'Ordering' ? 'InStock' : 'Ordering';
+    const currentShop = getCurrentShopSlug();
+    const updatedNotes = `${
+      nextStatus === 'Ordering' ? '#ORDERING# ' : '#INSTOCK# '
+    }${buildCategoryTag(item.category)}${stripShopMarker(item.notes || '').trim()} [SHOP:${currentShop}]`.trim();
+
+    setStocks((prev) =>
+      prev.map((s) => (s.id === item.id ? { ...s, status: nextStatus } : s))
+    );
+    const { error } = await supabase
+      .from('stocks')
+      .update({ notes: updatedNotes })
+      .eq('id', item.id);
+    if (error) fetchStocks(true);
+  };
+
+  const buildStockRowNotes = (item: StockItem, nextCat: string, shopSlug: string) =>
+    `${item.status === 'Ordering' ? '#ORDERING# ' : '#INSTOCK# '}${buildCategoryTag(nextCat)}${stripShopMarker(
+      item.notes || ''
+    ).trim()} [SHOP:${shopSlug}]`.trim();
+
+  const handleCreateCategory = async (name: string): Promise<boolean> => {
+    const clean = sanitizeCategoryName(name);
+    if (!clean) return false;
+    try {
+      const shop = getCurrentShopSlug();
+      const updated = await saveStockCategories(shop, [...categories, clean]);
+      setSavedCategories(updated);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleRenameCategory = async (oldName: string, newName: string): Promise<boolean> => {
+    const clean = sanitizeCategoryName(newName);
+    if (!clean) return false;
+    try {
+      const shop = getCurrentShopSlug();
+      const nextList = categories.some((c) => c === oldName)
+        ? categories.map((c) => (c === oldName ? clean : c))
+        : [...categories, clean];
+      const updatedCats = await saveStockCategories(shop, nextList);
+      setSavedCategories(updatedCats);
+
+      const affected = stocks.filter((s) => s.category === oldName);
+      if (affected.length > 0) {
+        const results = await Promise.all(
+          affected.map((item) =>
+            supabase
+              .from('stocks')
+              .update({ notes: buildStockRowNotes(item, clean, shop) })
+              .eq('id', item.id)
+          )
+        );
+        const failed = results.find((r) => r.error);
+        if (failed?.error) throw failed.error;
+        setStocks((prev) =>
+          prev.map((s) => (s.category === oldName ? { ...s, category: clean } : s))
+        );
+      }
+      if (activeCategory === oldName) setActiveCategory(clean);
+      return true;
+    } catch {
+      fetchStocks(true);
+      return false;
+    }
+  };
+
+  const handleDeleteCategory = async (name: string): Promise<boolean> => {
+    try {
+      const shop = getCurrentShopSlug();
+      const nextList = categories.filter((c) => c !== name);
+      const updatedCats = await saveStockCategories(shop, nextList);
+      setSavedCategories(updatedCats);
+
+      const affected = stocks.filter((s) => s.category === name);
+      if (affected.length > 0) {
+        const results = await Promise.all(
+          affected.map((item) =>
+            supabase
+              .from('stocks')
+              .update({ notes: buildStockRowNotes(item, '', shop) })
+              .eq('id', item.id)
+          )
+        );
+        const failed = results.find((r) => r.error);
+        if (failed?.error) throw failed.error;
+        setStocks((prev) =>
+          prev.map((s) => (s.category === name ? { ...s, category: '' } : s))
+        );
+      }
+      if (activeCategory === name) setActiveCategory('');
+      return true;
+    } catch {
+      fetchStocks(true);
+      return false;
+    }
+  };
+
+  const handleAssignCategory = async (name: string, selectedIds: string[]): Promise<boolean> => {
+    try {
+      const shop = getCurrentShopSlug();
+      const selectedSet = new Set(selectedIds);
+      const toUpdate: { item: StockItem; nextCat: string }[] = [];
+      for (const item of stocks) {
+        const wantIn = selectedSet.has(item.id);
+        if (wantIn && item.category !== name) {
+          toUpdate.push({ item, nextCat: name });
+        } else if (!wantIn && item.category === name) {
+          toUpdate.push({ item, nextCat: '' });
+        }
+      }
+      if (toUpdate.length > 0) {
+        const results = await Promise.all(
+          toUpdate.map(({ item, nextCat }) =>
+            supabase
+              .from('stocks')
+              .update({ notes: buildStockRowNotes(item, nextCat, shop) })
+              .eq('id', item.id)
+          )
+        );
+        const failed = results.find((r) => r.error);
+        if (failed?.error) throw failed.error;
+
+        const nextCatMap = new Map(toUpdate.map(({ item, nextCat }) => [item.id, nextCat]));
+        setStocks((prev) =>
+          prev.map((s) => (nextCatMap.has(s.id) ? { ...s, category: nextCatMap.get(s.id)! } : s))
+        );
+      }
+      setActiveCategory(name);
+      return true;
+    } catch {
+      fetchStocks(true);
+      return false;
+    }
+  };
+
+  const openDeleteModal = (item: StockItem) => {
+    const totalCost = Math.max(0, Math.round((Number(item.quantity) || 0) * (Number(item.costPrice) || 0)));
+    setDeleteError('');
+    setDeleteCostMode(totalCost > 0 ? 'keep_cost' : 'delete_cost');
+    setDeleteModalItem(item);
+  };
+
+  const handleConfirmDelete = async () => {
+    const item = deleteModalItem;
+    if (!item || deletingId) return;
+
+    const totalCost = Math.max(0, Math.round((Number(item.quantity) || 0) * (Number(item.costPrice) || 0)));
+    const shouldKeepCost = deleteCostMode === 'keep_cost' && totalCost > 0;
+
+    setDeletingId(item.id);
+    setDeleteError('');
+    try {
+      const shopSlug = getCurrentShopSlug();
+      const nowIso = new Date().toISOString();
+
+      if (shouldKeepCost) {
+        const txPayload = buildStockWriteoffCostTxPayload(
+          {
+            itemName: item.itemName,
+            quantity: item.quantity,
+            costPrice: item.costPrice,
+          },
+          defaultWalletId,
+          shopSlug,
+          nowIso
+        );
+        if (txPayload) {
+          const { error: txErr } = await safeInsertWithShop(supabase, 'transactions', txPayload);
+          if (txErr) {
+            setDeleteError(
+              `ບໍ່ສາມາດບັນທຶກຕົ້ນທຶນລົງບັນຊີໄດ້: ${txErr.message || 'ກະລຸນາລອງໃໝ່'}`
+            );
+            return;
+          }
+        }
+      }
+
+      const { error } = await supabase.from('stocks').delete().eq('id', item.id);
+      if (error) {
+        setDeleteError(error.message || 'ລຶບບໍ່ສຳເລັດ ກະລຸນາລອງໃໝ່');
+        return;
+      }
+
+      if (item.imageUrl) void deleteImageByUrl(item.imageUrl);
+      invalidateOrderFetchCache();
+      setStocks((prev) => prev.filter((s) => s.id !== item.id));
+      setDetailItemId((prev) => (prev === item.id ? null : prev));
+      setDeleteModalItem(null);
+
+      if (totalCost > 0) {
+        setDeleteBanner(
+          shouldKeepCost
+            ? `ລຶບ "${item.itemName}" ແລ້ວ • ເກັບຕົ້ນທຶນ ${fmtNum(totalCost)} ₭ ໄວ້ໃນບັນຊີ`
+            : `ລຶບ "${item.itemName}" ແລະ ຕັດຕົ້ນທຶນ ${fmtNum(totalCost)} ₭ ອອກແລ້ວ`
+        );
+      } else {
+        setDeleteBanner(`ລຶບ "${item.itemName}" ອອກຈາກສາງແລ້ວ`);
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('local_order_updated', {
+            detail: { type: 'stock_deleted', stockId: item.id, keepCost: shouldKeepCost },
+          })
+        );
+      }
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const detailItem = useMemo(
+    () => (detailItemId ? stocks.find((s) => s.id === detailItemId) || null : null),
+    [stocks, detailItemId]
+  );
+
+  const sellItem = useMemo(
+    () => (sellItemId ? stocks.find((s) => s.id === sellItemId) || null : null),
+    [stocks, sellItemId]
+  );
+
+  const openSellModal = (item: StockItem) => {
+    if (item.quantity <= 0) {
+      setDetailItemId(item.id);
+      return;
+    }
+    setSellItemId(item.id);
+    setSellQty(1);
+    setSellPrice(item.sellingPrice ? String(item.sellingPrice) : '0');
+    setSellPhone('');
+    setSellCustomerName('');
+    setSellTransport('');
+    setSellVillage('');
+    setSellPaymentMethod('COD');
+    setSellDeposit('');
+    setSellStatus('ກຽມສົ່ງເຄື່ອງ');
+    setSellError('');
+  };
+
+  const handleConfirmQuickSell = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sellItem || sellSaving) return;
+
+    const unitPriceNum = Math.max(0, Number(sellPrice.replace(/,/g, '')) || 0);
+    const qtyNum = Math.max(1, Math.min(sellItem.quantity, sellQty));
+    const totalSalesNum = unitPriceNum * qtyNum;
+    const depositNum =
+      sellPaymentMethod === 'ຈ່າຍແລ້ວ'
+        ? totalSalesNum
+        : Math.max(0, Math.min(totalSalesNum, Number(sellDeposit.replace(/,/g, '')) || 0));
+
+    if (!sellPhone.trim() && !sellCustomerName.trim()) {
+      setSellError('ກະລຸນາໃສ່ເບີໂທ ຫຼື ຊື່ລູກຄ້າຢ່າງໜ້ອຍ 1 ຊ່ອງ');
+      return;
+    }
+
+    setSellSaving(true);
+    setSellError('');
+    try {
+      const shopSlug = getCurrentShopSlug();
+      const orderId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const nowIso = new Date().toISOString();
+
+      const orderPayload = buildQuickSellOrderPayload({
+        orderId,
+        stock: sellItem,
+        quantity: qtyNum,
+        unitPrice: unitPriceNum,
+        customerName: sellCustomerName,
+        phone: sellPhone,
+        transport: sellTransport,
+        village: sellVillage,
+        paymentMethod: sellPaymentMethod,
+        deposit: depositNum,
+        status: sellStatus,
+        walletId: defaultWalletId,
+        orderedBy: currentUser?.staffName || '',
+        staffId: currentUser?.isStaff ? currentUser.staffId : undefined,
+        shopSlug,
+        nowIso,
+      });
+
+      let { error: insertErr } = await supabase.from('orders').insert(orderPayload);
+      if (insertErr && insertErr.message?.includes('shop_id')) {
+        const retryPayload = { ...orderPayload };
+        delete retryPayload.shop_id;
+        const retry = await supabase.from('orders').insert(retryPayload);
+        insertErr = retry.error;
+      }
+      if (insertErr) throw insertErr;
+
+      // Deduct stock quantity & record movement
+      const { data: latestStock } = await supabase
+        .from('stocks')
+        .select('quantity')
+        .eq('id', sellItem.id)
+        .maybeSingle();
+      const prevQty = Math.max(0, Number(latestStock?.quantity ?? sellItem.quantity) || 0);
+      const nextQty = Math.max(0, prevQty - qtyNum);
+
+      await supabase.from('stocks').update({ quantity: nextQty }).eq('id', sellItem.id);
+      await supabase.from('stock_movements').insert({
+        stock_id: sellItem.id,
+        movement_type: 'OUT',
+        quantity_change: qtyNum,
+        previous_quantity: prevQty,
+        new_quantity: nextQty,
+        reference_order_id: orderId,
+        notes: `#STOCK# ຂາຍອອກໃຫ້ ${orderPayload.customer_name}`,
+      });
+
+      setStocks((prev) =>
+        prev.map((s) => (s.id === sellItem.id ? { ...s, quantity: nextQty } : s))
+      );
+
+      window.dispatchEvent(
+        new CustomEvent('local_order_updated', {
+          detail: {
+            type: 'new_order',
+            status: orderPayload.status,
+            hasCost: orderPayload.total_cost > 0,
+          },
+        })
+      );
+
+      setSellItemId(null);
+      setSaleBanner({
+        msg: `ຂາຍ "${sellItem.itemName}" x${qtyNum} ສຳເລັດແລ້ວ!`,
+        order: orderPayload,
+      });
+    } catch (err: any) {
+      setSellError(`ເກີດຂໍ້ຜິດພາດ: ${err?.message || 'ບໍ່ສາມາດສ້າງອໍເດີໄດ້'}`);
+    } finally {
+      setSellSaving(false);
+    }
+  };
+
+  const unitProfitPreview = useMemo(() => {
+    const s = Number(sellingPrice) || 0;
+    const c = Number(costPrice) || 0;
+    if (s <= 0) return null;
+    return s - c;
+  }, [sellingPrice, costPrice]);
+
+  return (
+    <div className="w-full pb-10">
+      {/* ── Compact Modern Stock Overview & Share Card ── */}
+      <section className="mx-2.5 sm:mx-0 mb-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-[0_4px_18px_-6px_rgba(15,23,42,0.08)] overflow-hidden">
+        {/* Top Row: Stock count summary + compact View / Share actions */}
+        <div className="px-3.5 py-2.5 sm:px-4 sm:py-3 flex items-center justify-between gap-2 bg-gradient-to-r from-slate-50/90 via-white to-teal-50/40 dark:from-slate-900 dark:via-slate-900 dark:to-teal-950/30 border-b border-slate-100 dark:border-slate-800/80">
+          <div className="min-w-0 flex items-center gap-2 flex-wrap">
+            <span className="inline-flex items-center gap-1.5 text-sm sm:text-base font-black text-slate-900 dark:text-white tracking-tight">
+              <span className="w-2 h-2 rounded-full bg-gradient-to-tr from-teal-500 to-emerald-400 shrink-0" />
+              <span>{stats.total} ລາຍການ</span>
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 text-[11px] font-extrabold tabular-nums border border-teal-200/70 dark:border-teal-500/25">
+              {fmtNum(stats.totalPieces)} ຊິ້ນ
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <a
+              href={catalogUrl(getCurrentShopSlug())}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="ເບິ່ງໜ້າລູກຄ້າ"
+              aria-label="ເບິ່ງໜ້າລູກຄ້າ"
+              className="h-8 px-2.5 sm:px-3 rounded-xl bg-slate-100/90 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 text-[11px] font-bold inline-flex items-center gap-1 transition-all active:scale-95"
             >
-                <div>
-                    <div className="flex items-center gap-3">
-                        <div className="w-12 h-12 rounded-[20px] bg-gradient-to-br from-teal-100 to-emerald-100 dark:from-teal-500/20 dark:to-emerald-500/20 flex items-center justify-center shrink-0 shadow-inner">
-                            <CubeIcon className="w-6 h-6 text-teal-600 dark:text-teal-400" />
-                        </div>
-                        <div>
-                            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-                                ສາງສິນຄ້າ
-                            </h1>
-                            <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5 font-medium">
-                                ຈັດການສາງ · ອັບໂຫຼດຮູບ · ຕິດຕາມ real-time
-                            </p>
-                        </div>
-                    </div>
-                </div>
+              <ExternalLink className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+              <span className="hidden sm:inline">ໜ້າລູກຄ້າ</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => shareCatalog(getCurrentShopSlug())}
+              className="h-8 px-3 rounded-xl bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5 shrink-0" />
+              <span>ແຊຣ໌</span>
+              <span className="hidden sm:inline">ໃຫ້ລູກຄ້າ</span>
+            </button>
+          </div>
+        </div>
 
-                {/* Stats chips */}
-                <motion.div
-                    initial={{ opacity: 0, x: 10 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ duration: 0.4, delay: 0.15 }}
-                    className="flex gap-2 flex-wrap"
+        {/* Bottom Row: Clean 3-Column Financial Strip */}
+        <div className="grid grid-cols-3 divide-x divide-slate-100 dark:divide-slate-800/80">
+          <div className="px-2.5 sm:px-4 py-2 sm:py-2.5 min-w-0">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 dark:text-slate-500 block truncate">
+              ມູນຄ່າຂາຍ
+            </span>
+            <p className="text-xs sm:text-sm font-black text-blue-600 dark:text-sky-400 font-mono tabular-nums truncate mt-0.5">
+              {fmtNum(stats.totalValue)}
+              <span className="text-[10px] font-sans font-bold ml-0.5">₭</span>
+            </p>
+          </div>
+          <div className="px-2.5 sm:px-4 py-2 sm:py-2.5 min-w-0">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 dark:text-slate-500 block truncate">
+              ຕົ້ນທຶນລວມ
+            </span>
+            <p className="text-xs sm:text-sm font-black text-rose-600 dark:text-rose-400 font-mono tabular-nums truncate mt-0.5">
+              {fmtNum(stats.totalCost)}
+              <span className="text-[10px] font-sans font-bold ml-0.5">₭</span>
+            </p>
+          </div>
+          <div className="px-2.5 sm:px-4 py-2 sm:py-2.5 min-w-0">
+            <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 dark:text-slate-500 block truncate">
+              ກຳໄລຄາດໝາຍ
+            </span>
+            <p
+              className={`text-xs sm:text-sm font-black font-mono tabular-nums truncate mt-0.5 ${
+                stats.expectedProfit >= 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {stats.expectedProfit > 0 ? '+' : ''}
+              {fmtNum(stats.expectedProfit)}
+              <span className="text-[10px] font-sans font-bold ml-0.5">₭</span>
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* ── Unified Sticky Search, Status & Category Control Bar ── */}
+      <div className="sticky top-0 z-30 bg-[var(--background)]/95 dark:bg-slate-900/95 backdrop-blur-xl mx-0 sm:-mx-6 lg:-mx-8 mb-3 border-b border-slate-200/75 dark:border-slate-800 shadow-2xs">
+        <div className="bg-white/95 dark:bg-slate-900/95 px-2.5 sm:px-4 py-2 space-y-2">
+          {/* Row 1: Search + Refresh + Add Stock */}
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="ຄົ້ນຫາຊື່ສິນຄ້າ, ໝາຍເຫດ..."
+                className="w-full h-9 pl-8.5 pr-7 rounded-xl bg-slate-100/80 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-white placeholder-slate-400 outline-none focus:border-teal-500 focus:bg-white dark:focus:bg-slate-800 transition-colors"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
-                    <span className="text-xs font-bold px-4 py-2 rounded-[16px] bg-teal-50 dark:bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-200/50 dark:border-teal-500/20 shadow-sm">
-                        📦 {stocks.length} ລາຍການ
-                    </span>
-                    <span className="text-xs font-bold px-4 py-2 rounded-[16px] bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200/50 dark:border-emerald-500/20 shadow-sm">
-                        🏷 {stockStats.totalItems.toLocaleString()} ຊິ້ນ
-                    </span>
-                    {stockStats.lowStock.length > 0 && (
-                        <span className="text-xs font-bold px-4 py-2 rounded-[16px] bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-200/50 dark:border-amber-500/20 shadow-sm animate-pulse">
-                            ⚠️ ໃກ້ໝົດ {stockStats.lowStock.length} ລາຍການ
-                        </span>
-                    )}
-                </motion.div>
-            </motion.div>
-
-            {/* ── Preview Modal ── */}
-            <ImageGalleryModal
-                isOpen={!!previewModalUrl}
-                onClose={() => setPreviewModalUrl(null)}
-                images={previewModalUrl ? [{ url: previewModalUrl, title: 'ຮູບພາບສິນຄ້າ' }] : []}
-            />
-
-            {/* ── Stock Status Widget (Moved from Dashboard) ── */}
-            <div className="bg-white/70 dark:bg-slate-800/40 backdrop-blur-sm rounded-[24px] p-5 sm:p-7 border border-white/60 dark:border-white/6 shadow-[0_4px_20px_rgba(0,0,0,0.04)]">
-                <div className="flex items-center justify-between mb-5">
-                    <div className="flex items-center gap-3 text-lg font-bold text-slate-800 dark:text-white">
-                        <span className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400">
-                            <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
-                            </svg>
-                        </span>
-                        ສະຖານະສາງສິນຄ້າ
-                    </div>
-                </div>
-
-                {stocks.length === 0 ? (
-                    <div className="py-10 text-center">
-                        <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto mb-3">
-                            <svg viewBox="0 0 24 24" fill="none" strokeWidth={1} stroke="currentColor" className="w-7 h-7 text-slate-400">
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
-                            </svg>
-                        </div>
-                        <p className="text-sm text-slate-400 dark:text-slate-500 font-medium">ຍັງບໍ່ມີສິນຄ້າໃນສາງ</p>
-                    </div>
-                ) : (
-                    <>
-                        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-6">
-                            {[
-                                {
-                                    label: 'ສິນຄ້າທັງໝົດ',
-                                    value: stockStats.total + ' ລາຍການ',
-                                    sub: stockStats.totalItems.toLocaleString() + ' ຊິ້ນ',
-                                    bg: 'bg-violet-50 dark:bg-violet-500/10 border-violet-200 dark:border-violet-500/20',
-                                    text: 'text-violet-700 dark:text-violet-300',
-                                    icon: (
-                                        <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                                            <path strokeLinecap="round" strokeLinejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
-                                        </svg>
-                                    ),
-                                },
-                                {
-                                    label: 'ມູນຄ່າຂາຍລວມ',
-                                    value: stockStats.totalValue.toLocaleString() + ' ₭',
-                                    sub: 'ລາຄາຂາຍ × ຈຳນວນ',
-                                    bg: 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/20',
-                                    text: 'text-emerald-700 dark:text-emerald-300',
-                                    icon: (
-                                        <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                                            <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 18.75a60.07 60.07 0 0115.797 2.101c.727.198 1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 013 6h-.75m0 0v-.375c0-.621.504-1.125 1.125-1.125H20.25M2.25 6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375c.621 0 1.125.504 1.125 1.125v9.75c0 .621-.504 1.125-1.125 1.125h-.375m1.5-1.5H21a.75.75 0 00-.75.75v.75m0 0H3.75m0 0h-.375a1.125 1.125 0 01-1.125-1.125V15m1.5 1.5v-.75A.75.75 0 003 15h-.75M15 10.5a3 3 0 11-6 0 3 3 0 016 0zm3 0h.008v.008H18V10.5zm-12 0h.008v.008H6V10.5z" />
-                                        </svg>
-                                    ),
-                                },
-                                {
-                                    label: 'ຕົ້ນທຶນລວມ (ຈົມ)',
-                                    value: stockStats.totalCost.toLocaleString() + ' ₭',
-                                    sub: 'ຕົ້ນທຶນ × ຈຳນວນ',
-                                    bg: 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/20',
-                                    text: 'text-rose-700 dark:text-rose-300',
-                                    icon: (
-                                        <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                                            <path strokeLinecap="round" strokeLinejoin="round" d="M15 8.25H9m6 3H9m3 6l-3-3h1.5a3 3 0 100-6M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                        </svg>
-                                    ),
-                                },
-                                {
-                                    label: 'ຄາດການກຳໄລ',
-                                    value: stockStats.expectedProfit.toLocaleString() + ' ₭',
-                                    sub: 'ມູນຄ່າ - ຕົ້ນທຶນ',
-                                    bg: 'bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/20',
-                                    text: 'text-indigo-700 dark:text-indigo-300',
-                                    icon: (
-                                        <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                                            <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 18L9 11.25l4.306 4.307a11.95 11.95 0 015.814-5.519l2.74-1.22m0 0l-5.94-2.28m5.94 2.28l-2.28 5.941" />
-                                        </svg>
-                                    ),
-                                },
-                                {
-                                    label: 'ໃກ້ຈະໝົດ',
-                                    value: stockStats.lowStock.length + ' ລາຍການ',
-                                    sub: '≤ 5 ຊິ້ນ',
-                                    bg: 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/20',
-                                    text: 'text-amber-700 dark:text-amber-300',
-                                    icon: (
-                                        <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                                            <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-                                        </svg>
-                                    ),
-                                },
-                                {
-                                    label: 'ໝົດສາງ',
-                                    value: stockStats.outOfStock.length + ' ລາຍການ',
-                                    sub: 'ຈຳນວນ = 0',
-                                    bg: 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700',
-                                    text: 'text-slate-700 dark:text-slate-300',
-                                    icon: (
-                                        <svg viewBox="0 0 24 24" fill="none" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                                            <path strokeLinecap="round" strokeLinejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
-                                        </svg>
-                                    ),
-                                },
-                            ].map((s) => (
-                                <div key={s.label} className={`rounded-xl p-4 border flex flex-col xl:flex-row xl:items-start gap-3 ${s.bg}`}>
-                                    <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-white/60 dark:bg-black/20 ${s.text}`}>
-                                        {s.icon}
-                                    </div>
-                                    <div className="min-w-0 flex-1">
-                                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">{s.label}</p>
-                                        <p className={`text-base font-extrabold tabular-nums leading-tight ${s.text} truncate`}>{s.value}</p>
-                                        <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 truncate">{s.sub}</p>
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-
-                        <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                            {[...stocks]
-                                .sort((a, b) => a.quantity - b.quantity)
-                                .slice(0, 10)
-                                .map((item) => {
-                                    const pct = Math.min((item.quantity / stockStats.maxQty) * 100, 100);
-                                    const isOut = item.quantity === 0;
-                                    const isLow = item.quantity > 0 && item.quantity <= 5;
-                                    const barColor = isOut
-                                        ? 'bg-rose-500'
-                                        : isLow
-                                        ? 'bg-amber-400'
-                                        : 'bg-emerald-500';
-                                    const qtyColor = isOut
-                                        ? 'text-rose-600 dark:text-rose-400'
-                                        : isLow
-                                        ? 'text-amber-600 dark:text-amber-400'
-                                        : 'text-emerald-600 dark:text-emerald-400';
-                                    return (
-                                        <div key={item.id} className="flex items-center gap-3 py-2 px-3 rounded-xl hover:bg-slate-50 dark:hover:bg-white/[0.03] transition-colors group">
-                                            <div className="w-9 h-9 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-white/10 shrink-0 relative">
-                                                {item.imageUrl?.startsWith('http') ? (
-                                                    <img src={item.imageUrl} alt={item.itemName} className="w-full h-full object-cover" />
-                                                ) : (
-                                                    <div className="w-full h-full flex items-center justify-center text-slate-400 text-sm">📦</div>
-                                                )}
-                                            </div>
-                                            <div className="flex-1 min-w-0">
-                                                <div className="flex items-center justify-between gap-2 mb-1">
-                                                    <span className="text-sm font-semibold text-slate-700 dark:text-slate-200 truncate">{item.itemName}</span>
-                                                    <span className={`text-sm font-extrabold tabular-nums shrink-0 ${qtyColor}`}>
-                                                        {item.quantity.toLocaleString()} ຊິ້ນ
-                                                    </span>
-                                                </div>
-                                                <div className="h-1.5 w-full bg-slate-100 dark:bg-white/8 rounded-full overflow-hidden">
-                                                    <div
-                                                        className={`h-full rounded-full transition-all duration-500 ${barColor}`}
-                                                        style={{ width: isOut ? '100%' : `${pct}%`, opacity: isOut ? 0.4 : 1 }}
-                                                    />
-                                                </div>
-                                            </div>
-                                            {isOut ? (
-                                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-500/30 shrink-0">ໝົດ</span>
-                                            ) : isLow ? (
-                                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-500/30 shrink-0 animate-pulse">ໃກ້ໝົດ</span>
-                                            ) : null}
-                                        </div>
-                                    );
-                                })}
-                            {stocks.length > 10 && (
-                                <p className="text-center text-xs text-slate-400 dark:text-slate-500 pt-2">
-                                    ສະແດງ 10 ລາຍການທຳອິດ (ຈາກ {stocks.length} ທັງໝົດ)
-                                </p>
-                            )}
-                        </div>
-                    </>
-                )}
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+            <button
+              type="button"
+              onClick={() => fetchStocks(true)}
+              disabled={refreshing}
+              title="ຣີເຟຣຊ"
+              className="w-9 h-9 rounded-xl bg-slate-100/90 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition-all"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-emerald-500 ${refreshing ? 'animate-spin' : ''}`}
+              />
+            </button>
 
-                {/* ══════════════════════════════════
-                    LEFT — Add Stock Form
-                ══════════════════════════════════ */}
-                <motion.div
-                    layout
-                    className={`${card} p-6 sm:p-7 lg:sticky lg:top-4`}
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.4, delay: 0.1 }}
+            <button
+              type="button"
+              onClick={openAddModal}
+              className="inline-flex items-center gap-1 h-9 px-3 sm:px-3.5 rounded-xl bg-gradient-to-r from-teal-500 to-emerald-600 hover:from-teal-600 hover:to-emerald-700 text-white text-xs font-extrabold shadow-sm shadow-teal-500/20 shrink-0 cursor-pointer active:scale-95 transition-all"
+            >
+              <Plus className="w-3.5 h-3.5 stroke-[2.6]" />
+              <span>ເພີ່ມ</span>
+              <span className="hidden sm:inline">ສິນຄ້າ</span>
+            </button>
+          </div>
+
+          {/* Row 2: Compact Status Filter Pills */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {(
+              [
+                { id: 'all', label: 'ທັງໝົດ', count: stats.total, dot: '' },
+                {
+                  id: 'ready',
+                  label: 'ພ້ອມຂາຍ',
+                  count: stats.readyCount,
+                  dot: 'bg-emerald-500',
+                },
+                {
+                  id: 'low',
+                  label: 'ໃກ້ໝົດ',
+                  count: stats.lowCount,
+                  dot: 'bg-amber-500',
+                },
+                {
+                  id: 'out',
+                  label: 'ໝົດສາງ',
+                  count: stats.outCount,
+                  dot: 'bg-rose-500',
+                },
+                ...(stats.orderingCount > 0
+                  ? [
+                      {
+                        id: 'ordering' as const,
+                        label: 'ກຳລັງສັ່ງ',
+                        count: stats.orderingCount,
+                        dot: 'bg-sky-500',
+                      },
+                    ]
+                  : []),
+              ] as const
+            ).map((tf) => {
+              const active = filterTab === tf.id;
+              return (
+                <button
+                  key={tf.id}
+                  type="button"
+                  onClick={() => setFilterTab(tf.id)}
+                  className={`h-7 px-2.5 rounded-full text-[11px] font-bold border inline-flex items-center gap-1 shrink-0 transition-all cursor-pointer ${
+                    active
+                      ? tf.id === 'low'
+                        ? 'bg-amber-500 text-white border-amber-500 shadow-2xs'
+                        : tf.id === 'out'
+                        ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                        : tf.id === 'ordering'
+                        ? 'bg-sky-600 text-white border-sky-600 shadow-2xs'
+                        : 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white shadow-2xs'
+                      : 'bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700 hover:border-slate-300'
+                  }`}
                 >
-                    {/* Form header with toggle */}
-                    <div className="flex items-center justify-between gap-3 mb-5">
-                        <div className="flex items-center gap-2.5">
-                            <div className="w-9 h-9 rounded-[16px] bg-gradient-to-br from-teal-100 to-emerald-100 dark:from-teal-500/20 dark:to-emerald-500/20 flex items-center justify-center shrink-0">
-                                {editingId ? (
-                                    <PencilIcon className="w-4.5 h-4.5 text-teal-600 dark:text-teal-400" />
-                                ) : (
-                                    <PlusIcon className="w-4.5 h-4.5 text-teal-600 dark:text-teal-400" />
-                                )}
-                            </div>
-                            <span className="text-[13px] font-bold text-slate-800 dark:text-slate-200 uppercase tracking-[0.06em]">
-                                {editingId ? 'ແກ້ໄຂສິນຄ້າ' : 'ເພີ່ມສິນຄ້າໃໝ່'}
-                            </span>
-                            {editingId && (
-                                <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300">
-                                    ແກ້ໄຂ
-                                </span>
-                            )}
-                        </div>
-                        <button
-                            type="button"
-                            onClick={() => setIsFormExpanded(!isFormExpanded)}
-                            className="w-8 h-8 rounded-[12px] bg-slate-100 dark:bg-white/8 hover:bg-slate-200 dark:hover:bg-white/15 flex items-center justify-center transition-colors"
-                        >
-                            <ChevronDownIcon className={`w-4 h-4 text-slate-500 transition-transform duration-300 ${isFormExpanded ? 'rotate-180' : ''}`} />
-                        </button>
-                    </div>
+                  {tf.dot && !active && (
+                    <span className={`w-1.5 h-1.5 rounded-full ${tf.dot}`} />
+                  )}
+                  <span>{tf.label}</span>
+                  <span className="tabular-nums opacity-75">{tf.count}</span>
+                </button>
+              );
+            })}
+          </div>
 
-                    <AnimatePresence>
-                        {isFormExpanded && (
-                            <motion.form
-                                ref={formRef}
-                                onSubmit={handleAddStock}
-                                initial={{ opacity: 0, height: 0 }}
-                                animate={{ opacity: 1, height: 'auto' }}
-                                exit={{ opacity: 0, height: 0 }}
-                                transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-                                className="space-y-4 overflow-hidden"
-                            >
+          {/* Row 3: Slim Category Chips & Manage Button */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1 border-t border-slate-100 dark:border-slate-800/80">
+            <button
+              type="button"
+              aria-pressed={activeCategory === ''}
+              onClick={() => setActiveCategory('')}
+              className={`shrink-0 h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-all active:scale-95 cursor-pointer ${
+                activeCategory === ''
+                  ? 'bg-teal-600 text-white shadow-2xs'
+                  : 'bg-slate-100/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+              }`}
+            >
+              <span>ທຸກໝວດ</span>
+              <span className="tabular-nums opacity-80">
+                {filterTab === 'out' ? stats.outCount : stats.total}
+              </span>
+            </button>
 
-                                {/* Item Name */}
-                                <div>
-                                    <label className={labelCls}>
-                                        ຊື່ສິນຄ້າ <span className="text-rose-400">*</span>
-                                    </label>
-                                    <input
-                                        type="text"
-                                        value={itemName}
-                                        onChange={e => setItemName(e.target.value)}
-                                        placeholder="ເຊັ່ນ: ເສື້ອຍືດພິມລາຍ ເບີ M"
-                                        className={inputCls}
-                                        disabled={loading}
-                                    />
-                                </div>
-
-                                {/* Image Upload Zone */}
-                                <div>
-                                    <label className={labelCls}>ຮູບສິນຄ້າ</label>
-                                    <motion.div
-                                        whileHover={{ scale: 1.005 }}
-                                        onDragOver={handleDragOver}
-                                        onDragLeave={handleDragLeave}
-                                        onDrop={handleDrop}
-                                        onClick={() => fileInputRef.current?.click()}
-                                        className={`relative rounded-[24px] border-2 border-dashed cursor-pointer transition-all duration-300 overflow-hidden
-                                            ${dragActive
-                                                ? 'border-teal-400 bg-teal-50 dark:bg-teal-500/10 scale-[1.01] shadow-[0_0_0_8px_rgba(20,184,166,0.08)]'
-                                                : imagePreviewUrl
-                                                    ? 'border-emerald-400/50 bg-emerald-50/50 dark:bg-emerald-500/5'
-                                                    : 'border-slate-200/70 dark:border-white/10 bg-slate-50/50 dark:bg-slate-800/30 hover:border-teal-300 dark:hover:border-teal-500/40 hover:bg-teal-50/30 dark:hover:bg-teal-500/5'
-                                            }`}
-                                    >
-                                        <input
-                                            ref={fileInputRef}
-                                            id="product-image"
-                                            type="file"
-                                            accept="image/*"
-                                            className="hidden"
-                                            onChange={e => { if (e.target.files?.[0]) handleFileSelection(e.target.files[0]); }}
-                                            disabled={loading}
-                                        />
-
-                                        {imagePreviewUrl ? (
-                                            <div className="relative">
-                                                <img
-                                                    src={imagePreviewUrl}
-                                                    alt="preview"
-                                                    className="w-full h-48 object-cover"
-                                                />
-                                                <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
-                                                <button
-                                                    type="button"
-                                                    onClick={e => {
-                                                        e.stopPropagation();
-                                                        URL.revokeObjectURL(imagePreviewUrl);
-                                                        setImageFile(null);
-                                                        setImagePreviewUrl('');
-                                                        if (fileInputRef.current) fileInputRef.current.value = '';
-                                                    }}
-                                                    className="absolute top-3 right-3 w-8 h-8 rounded-[14px] bg-black/50 hover:bg-rose-600 text-white text-xs flex items-center justify-center transition-colors backdrop-blur-sm"
-                                                >
-                                                    <XMarkIcon className="w-4 h-4" />
-                                                </button>
-                                                <p className="absolute bottom-3 left-3 text-white text-xs font-medium drop-shadow-lg">
-                                                    {imageFile?.name}
-                                                </p>
-                                                <div className="absolute top-3 left-3 flex items-center gap-2">
-                                                    <select
-                                                        value={imageSizeOption}
-                                                        onChange={e => setImageSizeOption(e.target.value as any)}
-                                                        className="text-xs bg-white/90 dark:bg-slate-800/90 rounded-[12px] px-3 py-1.5 font-medium border-0 shadow-md"
-                                                        onClick={(e) => e.stopPropagation()}
-                                                    >
-                                                        <option value="small">Small</option>
-                                                        <option value="medium">Medium</option>
-                                                        <option value="large">Large</option>
-                                                    </select>
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => { e.stopPropagation();
-                                                            setPreviewModalUrl(imagePreviewUrl); }}
-                                                        className="text-xs bg-white/90 dark:bg-slate-800/90 rounded-[12px] px-3 py-1.5 font-medium shadow-md flex items-center gap-1.5"
-                                                    >
-                                                        <EyeIcon className="w-3.5 h-3.5" /> ຂະຫຍາຍ
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        ) : (
-                                            <div className="flex flex-col items-center justify-center gap-2 py-10 px-4 text-center">
-                                                <div className="w-14 h-14 rounded-[20px] bg-gradient-to-br from-teal-100 to-emerald-100 dark:from-teal-500/20 dark:to-emerald-500/20 flex items-center justify-center mb-1">
-                                                    <PhotoIcon className="w-7 h-7 text-teal-600 dark:text-teal-400" />
-                                                </div>
-                                                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                                                    ລາກວາງ ຫຼື ຄລິກເພື່ອເລືອກຮູບ
-                                                </p>
-                                                <p className="text-xs text-slate-400">
-                                                    JPG · PNG · WEBP · ສູງສຸດ 5MB
-                                                </p>
-                                            </div>
-                                        )}
-                                    </motion.div>
-
-                                    {/* Upload progress bar */}
-                                    {loading && uploadProgress > 0 && uploadProgress < 100 && (
-                                        <motion.div
-                                            initial={{ opacity: 0, y: -5 }}
-                                            animate={{ opacity: 1, y: 0 }}
-                                            className="mt-3"
-                                        >
-                                            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-1.5">
-                                                <span className="font-medium">ກຳລັງອັບໂຫຼດຮູບ...</span>
-                                                <span className="font-bold text-teal-600 dark:text-teal-400">{uploadProgress}%</span>
-                                            </div>
-                                            <div className="h-1.5 w-full bg-slate-100 dark:bg-slate-700 rounded-full overflow-hidden">
-                                                <motion.div
-                                                    className="h-full bg-gradient-to-r from-teal-500 to-emerald-500 rounded-full"
-                                                    initial={{ width: 0 }}
-                                                    animate={{ width: `${uploadProgress}%` }}
-                                                    transition={{ duration: 0.3 }}
-                                                />
-                                            </div>
-                                        </motion.div>
-                                    )}
-                                </div>
-
-                                {/* Quantity & Cost */}
-                                <div className="grid grid-cols-2 gap-3">
-                                    <div>
-                                        <label className={labelCls}>
-                                            ຈຳນວນ <span className="text-rose-400">*</span>
-                                        </label>
-                                        <input
-                                            type="text"
-                                            inputMode="decimal"
-                                            value={quantity ? (() => {
-                                              const str = String(quantity);
-                                              const parts = str.split('.');
-                                              parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-                                              return parts.join('.');
-                                            })() : ''}
-                                            onChange={e => {
-                                                const raw = e.target.value.replace(/,/g, '');
-                                                if (/^-?\d*\.?\d*$/.test(raw)) setQuantity(raw);
-                                            }}
-                                            placeholder="0"
-                                            className={inputCls}
-                                            disabled={loading}
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className={labelCls}>ທຶນ (ຖ້າມີ)</label>
-                                        <input
-                                            type="text"
-                                            inputMode="decimal"
-                                            value={costPrice ? (() => {
-                                              const str = String(costPrice);
-                                              const parts = str.split('.');
-                                              parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-                                              return parts.join('.');
-                                            })() : ''}
-                                            onChange={e => {
-                                                const raw = e.target.value.replace(/,/g, '');
-                                                if (/^-?\d*\.?\d*$/.test(raw)) setCostPrice(raw);
-                                            }}
-                                            placeholder="0"
-                                            className={inputCls}
-                                            disabled={loading}
-                                        />
-                                    </div>
-                                </div>
-
-                                {/* Selling Price */}
-                                <div>
-                                    <label className={labelCls}>
-                                        ລາຄາຂາຍ <span className="text-rose-400">*</span>
-                                    </label>
-                                    <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        value={sellingPrice ? (() => {
-                                          const str = String(sellingPrice);
-                                          const parts = str.split('.');
-                                          parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-                                          return parts.join('.');
-                                        })() : ''}
-                                        onChange={e => {
-                                            const raw = e.target.value.replace(/,/g, '');
-                                            if (/^-?\d*\.?\d*$/.test(raw)) setSellingPrice(raw);
-                                        }}
-                                        placeholder="0"
-                                        className={inputCls}
-                                        disabled={loading}
-                                    />
-                                </div>
-
-                                {/* Notes */}
-                                <div>
-                                    <label className={labelCls}>ໝາຍເຫດ</label>
-                                    <input
-                                        type="text"
-                                        value={notes}
-                                        onChange={e => setNotes(e.target.value)}
-                                        placeholder="ສີ, ແຫຼ່ງນຳເຂົ້າ, 1688..."
-                                        className={inputCls}
-                                        disabled={loading}
-                                    />
-                                </div>
-
-                                {/* Status */}
-                                <div>
-                                    <label className={labelCls}>ສະຖານະ</label>
-                                    <select
-                                        value={status}
-                                        onChange={e => setStatus(e.target.value as 'Ordering' | 'InStock')}
-                                        className={inputCls}
-                                        disabled={loading}
-                                    >
-                                        <option value="InStock">ເຄື່ອງເຂົ້າແລ້ວ</option>
-                                        <option value="Ordering">ກຳລັງສັ່ງເຄື່ອງ</option>
-                                    </select>
-                                </div>
-
-                                {/* Message */}
-                                <AnimatePresence>
-                                    {message.text && (
-                                        <motion.div
-                                            initial={{ opacity: 0, y: -8 }}
-                                            animate={{ opacity: 1, y: 0 }}
-                                            exit={{ opacity: 0, y: -8 }}
-                                            className={`p-3.5 rounded-[18px] text-sm font-medium border flex items-center gap-2.5 ${
-                                                message.type === 'success'
-                                                    ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-200/60 dark:border-emerald-500/20'
-                                                    : 'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-200/60 dark:border-rose-500/20'
-                                            }`}
-                                        >
-                                            {message.type === 'success' ? (
-                                                <CheckCircleIcon className="w-5 h-5 shrink-0" />
-                                            ) : (
-                                                <ExclamationTriangleIcon className="w-5 h-5 shrink-0" />
-                                            )}
-                                            {message.text}
-                                        </motion.div>
-                                    )}
-                                </AnimatePresence>
-
-                                {/* Submit & Cancel */}
-                                <div className="flex gap-3 pt-1">
-                                    <button
-                                        type="submit"
-                                        disabled={loading}
-                                        className={`${primaryBtn} flex-1 min-h-[48px]`}
-                                    >
-                                        {loading ? (
-                                            <>
-                                                <ArrowPathIcon className="w-4 h-4 animate-spin" />
-                                                {uploadProgress > 0 ? `ອັບໂຫຼດ ${uploadProgress}%...` : 'ກຳລັງບັນທຶກ...'}
-                                            </>
-                                        ) : (
-                                            <>
-                                                {editingId ? (
-                                                    <>
-                                                        <PencilIcon className="w-4 h-4" />
-                                                        ບັນທຶກການແກ້ໄຂ
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <PlusIcon className="w-4 h-4" />
-                                                        ບັນທຶກເຂົ້າສາງ
-                                                    </>
-                                                )}
-                                            </>
-                                        )}
-                                    </button>
-                                    {editingId && (
-                                        <button
-                                            type="button"
-                                            onClick={resetForm}
-                                            className={`${secondaryBtn} min-h-[48px]`}
-                                        >
-                                            <XMarkIcon className="w-4 h-4" />
-                                            ຍົກເລີກ
-                                        </button>
-                                    )}
-                                </div>
-                            </motion.form>
-                        )}
-                    </AnimatePresence>
-                </motion.div>
-
-                {/* ══════════════════════════════════
-                    RIGHT — Stock Table
-                ══════════════════════════════════ */}
-                <motion.div
-                    className={`${card} p-6 sm:p-7 lg:col-span-2`}
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.4, delay: 0.15 }}
+            {categories.map((name) => {
+              const isSelected = activeCategory === name;
+              const tone = getCategoryTone(name);
+              const catCount = stocks.filter(
+                (it) =>
+                  it.category === name &&
+                  (filterTab === 'out' ? !isActiveStockItem(it) : isActiveStockItem(it))
+              ).length;
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => setActiveCategory(isSelected ? '' : name)}
+                  className={`shrink-0 h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+                    isSelected
+                      ? 'bg-teal-600 text-white shadow-2xs'
+                      : 'bg-slate-100/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                  }`}
                 >
-                    {/* Table header + search */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-                        <div className="flex items-center gap-3">
-                            <div className="w-9 h-9 rounded-[16px] bg-gradient-to-br from-indigo-100 to-violet-100 dark:from-indigo-500/20 dark:to-violet-500/20 flex items-center justify-center shrink-0">
-                                <ShoppingBagIcon className="w-4.5 h-4.5 text-indigo-600 dark:text-indigo-400" />
-                            </div>
-                            <span className="text-[13px] font-bold text-slate-800 dark:text-slate-200 uppercase tracking-[0.06em]">
-                                ລາຍການໃນສາງ
-                            </span>
-                            <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-white/8 text-slate-500 dark:text-slate-400">
-                                {filtered.length} ລາຍການ
-                            </span>
-                        </div>
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      isSelected ? 'bg-white' : tone.dot
+                    }`}
+                  />
+                  <span className="max-w-[110px] truncate">{name}</span>
+                  <span className="tabular-nums opacity-75">{catCount}</span>
+                </button>
+              );
+            })}
 
-                        {/* Search */}
-                        <div className="relative">
-                            <MagnifyingGlassIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400/70 pointer-events-none" />
-                            <input
-                                type="text"
-                                value={search}
-                                onChange={e => setSearch(e.target.value)}
-                                placeholder="ຄົ້ນຫາສິນຄ້າ..."
-                                className="h-10 pl-10 pr-4 bg-white/70 dark:bg-slate-800/60 backdrop-blur-sm border border-slate-200/70 dark:border-white/8 rounded-[18px] text-[16px] text-slate-700 dark:text-slate-200 placeholder:text-slate-400/70 outline-none transition-all duration-200 focus:bg-white dark:focus:bg-slate-800/90 focus:border-teal-400 dark:focus:border-teal-500 focus:shadow-[0_0_0_4px_rgba(20,184,166,0.10)] w-full sm:w-52"
-                            />
-                            {search && (
-                                <button
-                                    onClick={() => setSearch('')}
-                                    className="absolute right-3.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-slate-200 dark:bg-white/10 flex items-center justify-center text-slate-500 hover:bg-slate-300 dark:hover:bg-white/20 transition-colors"
-                                >
-                                    <XMarkIcon className="w-3 h-3" />
-                                </button>
-                            )}
-                        </div>
-                    </div>
+            {activeCategory && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCatManagerInitialAssign(activeCategory);
+                  setCatManagerAutoFocus(false);
+                  setCatManagerOpen(true);
+                }}
+                className="shrink-0 h-7 px-2.5 rounded-lg bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 border border-teal-200/80 dark:border-teal-500/30 text-[11px] font-bold inline-flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
+              >
+                <Plus className="w-3 h-3 stroke-[2.5]" />
+                <span>ເລືອກສິນຄ້າ</span>
+              </button>
+            )}
 
-                    {/* Stats Row */}
-                    <motion.div
-                        variants={staggerContainer}
-                        initial="initial"
-                        animate="animate"
-                        className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-6"
-                    >
-                        <StatCard icon={ShoppingBagIcon} label="ທັງໝົດ" value={`${stocks.length} ລາຍການ`} color="teal" />
-                        <StatCard icon={CubeIcon} label="ຈຳນວນລວມ" value={`${stockStats.totalItems.toLocaleString()} ຊິ້ນ`} color="emerald" />
-                        <div className="col-span-2 sm:col-span-1">
-                            <StatCard icon={CurrencyDollarIcon} label="ມູນຄ່າສາງ" value={`${stockStats.totalValue.toLocaleString()} ກີບ`} color="indigo" />
-                        </div>
-                    </motion.div>
+            <button
+              type="button"
+              onClick={() => {
+                setCatManagerInitialAssign(null);
+                setCatManagerAutoFocus(true);
+                setCatManagerOpen(true);
+              }}
+              className="shrink-0 h-7 px-2.5 rounded-lg text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-500/15 border border-dashed border-teal-300/90 dark:border-teal-500/35 text-[11px] font-bold inline-flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
+            >
+              {categories.length > 0 ? (
+                <LayoutGrid className="w-3 h-3" />
+              ) : (
+                <Plus className="w-3 h-3 stroke-[2.6]" />
+              )}
+              <span>{categories.length > 0 ? 'ໝວດໝູ່' : 'ເພີ່ມໝວດ'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
 
-                    {/* Table */}
-                    {listLoading ? (
-                        <div className="space-y-3">
-                            {[1, 2, 3].map(i => (
-                                <div key={i} className="h-16 rounded-[20px] bg-slate-100 dark:bg-white/5 animate-pulse" />
-                            ))}
-                        </div>
-                    ) : filtered.length === 0 ? (
-                        <motion.div
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            className="text-center py-20"
-                        >
-                            <div className="w-20 h-20 rounded-[28px] bg-gradient-to-br from-slate-100 to-slate-200 dark:from-slate-800/60 dark:to-slate-700/60 flex items-center justify-center mx-auto mb-4">
-                                <ShoppingBagIcon className="w-10 h-10 text-slate-400" />
-                            </div>
-                            <p className="text-base font-bold text-slate-600 dark:text-slate-300">
-                                {search ? 'ບໍ່ພົບສິນຄ້າที่คົ້ນຫາ' : 'ຍັງບໍ່ມີສິນຄ້າໃນສາງ'}
-                            </p>
-                            <p className="text-sm text-slate-400 dark:text-slate-500 mt-1">
-                                {!search && 'ເພີ່ມສິນຄ້າດ້ວຍຟອມດ້ານຊ້າຍ'}
-                            </p>
-                        </motion.div>
+      {/* ── Delete Feedback Banner ── */}
+      {deleteBanner && (
+        <div className="px-2.5 sm:px-0 mb-3">
+          <div className="p-3 rounded-2xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700/70 shadow-md flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="w-4.5 h-4.5 shrink-0 text-emerald-400" />
+              <span className="text-xs sm:text-[13px] font-bold leading-snug">{deleteBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDeleteBanner(null)}
+              className="w-6 h-6 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 cursor-pointer"
+              aria-label="ປິດແຈ້ງເຕືອນ"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Sale Success Banner (with 1-tap View Bill shortcut) ── */}
+      {saleBanner && (
+        <div className="px-2.5 sm:px-0 mb-3">
+          <div className="p-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-md shadow-emerald-500/25 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="w-5 h-5 shrink-0 text-white" />
+              <span className="text-xs sm:text-sm font-extrabold truncate">{saleBanner.msg}</span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onOpenCreatedOrder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ord = saleBanner.order;
+                    setSaleBanner(null);
+                    onOpenCreatedOrder(ord);
+                  }}
+                  className="px-2.5 py-1 rounded-xl bg-white text-emerald-700 text-[11px] font-black inline-flex items-center gap-0.5 shadow-2xs active:scale-95 cursor-pointer"
+                >
+                  <span>ເບິ່ງບິນ</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSaleBanner(null)}
+                className="w-6 h-6 rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── 2-Column E-Commerce Product Grid (Shopee / TikTok Shop Style) ── */}
+      <div className="px-2.5 sm:px-0">
+        {listLoading ? (
+          <div className="py-16 flex flex-col items-center justify-center gap-2 text-slate-400">
+            <Loader2 className="w-6 h-6 animate-spin text-teal-500" />
+            <span className="text-xs font-bold">ກຳລັງໂຫຼດສິນຄ້າສະຕັອກ...</span>
+          </div>
+        ) : filteredStocks.length === 0 ? (
+          <div className="py-14 text-center bg-white/85 dark:bg-slate-900/70 rounded-3xl border border-slate-200/70 dark:border-slate-800 space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mx-auto">
+              <Package className="w-6 h-6" />
+            </div>
+            <p className="text-sm font-bold text-slate-500 dark:text-slate-400">
+              {search ? 'ບໍ່ພົບສິນຄ້າທີ່ຄົ້ນຫາ' : 'ຍັງບໍ່ມີສິນຄ້າໃນໝວດນີ້'}
+            </p>
+            {!search && (
+              <button
+                type="button"
+                onClick={openAddModal}
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-2xl bg-gradient-to-r from-teal-500 to-emerald-600 hover:from-teal-600 hover:to-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer active:scale-95"
+              >
+                <Plus className="w-4 h-4" />
+                <span>ເພີ່ມສິນຄ້າໃໝ່</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3.5">
+            {filteredStocks.map((item, stockIdx) => {
+              const isOrdering = item.status === 'Ordering';
+              const isOut = !isOrdering && item.quantity <= 0;
+              const isLow = !isOrdering && item.quantity > 0 && item.quantity <= 5;
+              const unitProfit = item.sellingPrice - (item.costPrice || 0);
+              const hasImage = Boolean(item.imageUrl?.startsWith('http'));
+
+              const badgeCfg = isOrdering
+                ? { label: 'ກຳລັງສັ່ງ', cls: 'bg-sky-500/95 text-white' }
+                : isOut
+                ? { label: 'ໝົດສາງ', cls: 'bg-rose-600/95 text-white' }
+                : isLow
+                ? { label: 'ໃກ້ໝົດ', cls: 'bg-amber-500/95 text-white' }
+                : { label: 'ພ້ອມຂາຍ', cls: 'bg-emerald-500/95 text-white' };
+
+              return (
+                <div
+                  key={item.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openSellModal(item)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openSellModal(item);
+                    }
+                  }}
+                  className={`cv-grid-card group relative rounded-[20px] sm:rounded-[22px] bg-white dark:bg-slate-900 border border-slate-200/75 dark:border-slate-800 overflow-hidden shadow-[0_4px_16px_-4px_rgba(15,23,42,0.06)] hover:shadow-[0_12px_28px_-8px_rgba(15,23,42,0.14)] dark:shadow-[0_8px_22px_-8px_rgba(0,0,0,0.55)] hover:border-teal-300/80 dark:hover:border-teal-500/40 active:scale-[0.98] transition-all duration-200 flex flex-col text-left cursor-pointer ${
+                    deletingId === item.id ? 'opacity-40 pointer-events-none' : ''
+                  }`}
+                >
+                  {/* Top Square Product Image */}
+                  <div className="aspect-square w-full relative overflow-hidden bg-gradient-to-br from-slate-50 via-slate-100/70 to-slate-100 dark:from-slate-800/80 dark:to-slate-900 flex items-center justify-center">
+                    {hasImage ? (
+                      <ResilientImage
+                        src={item.imageUrl}
+                        alt={item.itemName}
+                        loading={stockIdx < 4 ? 'eager' : 'lazy'}
+                        fetchPriority={stockIdx < 4 ? 'high' : undefined}
+                        decoding="async"
+                        iconClassName="w-8 h-8"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
                     ) : (
-                        <motion.div
-                            variants={staggerContainer}
-                            initial="initial"
-                            animate="animate"
-                            className="overflow-x-auto -mx-1"
-                        >
-                            <table className="w-full text-left border-collapse min-w-[750px] whitespace-nowrap">
-                                <thead>
-                                    <tr className="border-b border-slate-100 dark:border-white/6 text-[11px] font-bold text-slate-400 uppercase tracking-[0.06em]">
-                                        <th className="pb-4 px-2 w-16">ຮູບ</th>
-                                        <th className="pb-4 px-2">ຊື່ສິນຄ້າ</th>
-                                        <th className="pb-4 px-2 text-center w-28">ຈຳນວນ</th>
-                                        <th className="pb-4 px-2 text-center w-28">ສະຖານະ</th>
-                                        <th className="pb-4 px-2">ລາຄາຂາຍ</th>
-                                        <th className="pb-4 px-2 hidden md:table-cell">ທຶນ</th>
-                                        <th className="pb-4 px-2">ກຳໄລ</th>
-                                        <th className="pb-4 px-2 hidden lg:table-cell">ໝາຍເຫດ</th>
-                                        <th className="pb-4 px-2 text-center w-24">ຈັດການ</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-50 dark:divide-white/4">
-                                    <AnimatePresence mode="popLayout">
-                                        {filtered.map(item => {
-                                            const qtyColor = item.quantity === 0
-                                                ? 'text-rose-500 dark:text-rose-400'
-                                                : item.quantity <= 5
-                                                    ? 'text-amber-500 dark:text-amber-400'
-                                                    : 'text-emerald-600 dark:text-emerald-400';
-
-                                            return (
-                                                <motion.tr
-                                                    key={item.id}
-                                                    variants={itemRowVariants}
-                                                    initial="hidden"
-                                                    animate="visible"
-                                                    exit="exit"
-                                                    layout
-                                                    className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.03] ${deletingId === item.id ? 'opacity-40 pointer-events-none' : ''}`}
-                                                >
-                                                    {/* Image */}
-                                                    <td className="py-3 px-2">
-                                                        <motion.div
-                                                            whileHover={{ scale: 1.05 }}
-                                                            className="w-12 h-12 sm:w-14 sm:h-14 rounded-[14px] sm:rounded-[18px] overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200/60 dark:border-white/8 relative shrink-0 cursor-pointer shadow-sm hover:shadow-md transition-all"
-                                                            onClick={() => item.imageUrl?.startsWith('http') && setPreviewModalUrl(item.imageUrl)}
-                                                        >
-                                                            {item.imageUrl?.startsWith('http') ? (
-                                                                <Image
-                                                                    src={item.imageUrl}
-                                                                    alt={item.itemName}
-                                                                    fill
-                                                                    className="object-cover"
-                                                                    sizes="56px"
-                                                                    onError={(e) => {
-                                                                        (e.target as HTMLImageElement).src =
-                                                                            'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iIzk0YTNiOCIgZD0iTTIwIDRINGMtMS4xIDAtMiAuOS0yIDJ2MTJjMCAxLjEuOSAyIDIgMmgxNmMxLjEgMCAyLS45IDItMlY2YzAtMS4xLS45LTItMi0yek04LjUgMTMuNWwtMi41IDMuMDFMMTEgMThsMyA0IDQtNUgyMGwtMTEuNS0zLjV6Ii8+PC9zdmc+';
-                                                                    }}
-                                                                />
-                                                            ) : (
-                                                                <div className="w-full h-full flex items-center justify-center text-slate-400 text-xl sm:text-2xl">
-                                                                    📦
-                                                                </div>
-                                                            )}
-                                                        </motion.div>
-                                                    </td>
-
-                                                    {/* Name */}
-                                                    <td className="py-3 px-2">
-                                                        <p className="text-xs sm:text-sm font-bold text-slate-800 dark:text-white leading-tight whitespace-normal sm:whitespace-nowrap line-clamp-2 sm:line-clamp-none max-w-[140px] sm:max-w-[200px]" title={item.itemName}>
-                                                            {item.itemName}
-                                                        </p>
-                                                    </td>
-
-                                                    {/* Quantity controls */}
-                                                    <td className="py-3 px-2">
-                                                        <div className="flex items-center justify-center gap-1.5">
-                                                            <motion.button
-                                                                whileHover={{ scale: 1.1 }}
-                                                                whileTap={{ scale: 0.9 }}
-                                                                onClick={() => updateQty(item, -1)}
-                                                                className={`${iconBtn} bg-slate-100 dark:bg-white/6 hover:bg-rose-100 dark:hover:bg-rose-500/20 text-slate-600 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400`}
-                                                            >
-                                                                <MinusIcon className="w-3.5 h-3.5" />
-                                                            </motion.button>
-                                                            <span className={`w-10 text-center text-sm font-bold tabular-nums ${qtyColor}`}>
-                                                                {item.quantity}
-                                                            </span>
-                                                            <motion.button
-                                                                whileHover={{ scale: 1.1 }}
-                                                                whileTap={{ scale: 0.9 }}
-                                                                onClick={() => updateQty(item, 1)}
-                                                                className={`${iconBtn} bg-slate-100 dark:bg-white/6 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 text-slate-600 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400`}
-                                                            >
-                                                                <PlusIconSmall className="w-3.5 h-3.5" />
-                                                            </motion.button>
-                                                        </div>
-                                                    </td>
-
-                                                    {/* Status */}
-                                                    <td className="py-3 px-2 text-center">
-                                                        <select
-                                                            value={item.status || 'InStock'}
-                                                            onChange={(e) => updateStatus(item, e.target.value as 'Ordering' | 'InStock')}
-                                                            className={`text-[10px] font-bold px-2 py-1 rounded-full whitespace-nowrap outline-none cursor-pointer appearance-none text-center ${item.status === 'Ordering' ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400 border-none' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400 border-none'}`}
-                                                            style={{ textAlignLast: 'center' }}
-                                                        >
-                                                            <option value="InStock" className="bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200">ເຄື່ອງເຂົ້າແລ້ວ</option>
-                                                            <option value="Ordering" className="bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200">ກຳລັງສັ່ງເຄື່ອງ</option>
-                                                        </select>
-                                                    </td>
-
-                                                    {/* Selling price */}
-                                                    <td className="py-3 px-2">
-                                                        <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                                                            {item.sellingPrice.toLocaleString()}
-                                                        </span>
-                                                    </td>
-
-                                                    {/* Cost */}
-                                                    <td className="py-3 px-2 hidden md:table-cell">
-                                                        <span className="text-sm text-slate-500 dark:text-slate-400 tabular-nums">
-                                                            {item.costPrice ? item.costPrice.toLocaleString() : '—'}
-                                                        </span>
-                                                    </td>
-
-                                                    {/* Profit */}
-                                                    <td className="py-3 px-2">
-                                                        <div className="flex flex-col">
-                                                            <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                                                                {item.costPrice && item.sellingPrice ? ((item.sellingPrice - item.costPrice) * item.quantity).toLocaleString() : '—'}
-                                                            </span>
-                                                            {item.costPrice && item.sellingPrice ? (
-                                                                <span className="text-[10px] font-semibold text-amber-500 dark:text-amber-400 tabular-nums mt-0.5">
-                                                                    ({(item.sellingPrice - item.costPrice).toLocaleString()}/ຊິ້ນ)
-                                                                </span>
-                                                            ) : null}
-                                                        </div>
-                                                    </td>
-
-                                                    {/* Notes */}
-                                                    <td className="py-3 px-2 hidden lg:table-cell max-w-[140px]">
-                                                        <span className="text-xs text-slate-400 truncate block">
-                                                            {item.notes || '—'}
-                                                        </span>
-                                                    </td>
-
-                                                    {/* Manage */}
-                                                    <td className="py-3 px-2 text-center">
-                                                        <div className="flex items-center justify-center gap-1.5">
-                                                            <motion.button
-                                                                whileHover={{ scale: 1.1 }}
-                                                                whileTap={{ scale: 0.9 }}
-                                                                onClick={() => handleEdit(item)}
-                                                                className={`${iconBtn} bg-slate-100 dark:bg-white/6 hover:bg-blue-100 dark:hover:bg-blue-500/20 text-slate-400 hover:text-blue-600 dark:hover:text-blue-400`}
-                                                                title="ແກ້ໄຂສິນຄ້າ"
-                                                            >
-                                                                <PencilIcon className="w-3.5 h-3.5" />
-                                                            </motion.button>
-                                                            <motion.button
-                                                                whileHover={{ scale: 1.1 }}
-                                                                whileTap={{ scale: 0.9 }}
-                                                                onClick={() => handleDelete(item.id)}
-                                                                disabled={deletingId === item.id}
-                                                                className={`${iconBtn} bg-slate-100 dark:bg-white/6 hover:bg-rose-100 dark:hover:bg-rose-500/20 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-40`}
-                                                                title="ລຶບສິນຄ້ານີ້"
-                                                            >
-                                                                <TrashIcon className="w-3.5 h-3.5" />
-                                                            </motion.button>
-                                                        </div>
-                                                    </td>
-                                                </motion.tr>
-                                            );
-                                        })}
-                                    </AnimatePresence>
-                                </tbody>
-                            </table>
-                        </motion.div>
+                      <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/85 dark:bg-slate-800/90 border border-slate-200/70 dark:border-slate-700/70 shadow-2xs flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
+                        <Package className="w-7 h-7 sm:w-8 sm:h-8 text-slate-300 dark:text-slate-600" />
+                      </div>
                     )}
 
-                    {/* Low-stock warning */}
-                    <AnimatePresence>
-                        {stockStats.lowStock.length > 0 && (
-                            <motion.div
-                                initial={{ opacity: 0, y: 10 }}
-                                animate={{ opacity: 1, y: 0 }}
-                                exit={{ opacity: 0, y: 10 }}
-                                className="mt-5 flex items-center gap-3 p-4 rounded-[20px] bg-amber-50/80 dark:bg-amber-500/8 border border-amber-200/60 dark:border-amber-500/20 backdrop-blur-sm"
-                            >
-                                <div className="w-9 h-9 rounded-[14px] bg-amber-100 dark:bg-amber-500/20 flex items-center justify-center shrink-0">
-                                    <ExclamationTriangleIcon className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-                                </div>
-                                <p className="text-sm font-medium text-amber-700 dark:text-amber-400">
-                                    ມີ <strong className="font-bold">{stockStats.lowStock.length} ລາຍການ</strong> ທີ່ຈຳນວນສາງໃກ້ຈະໝົດ (≤5 ຊິ້ນ) ກະລຸນາຕື່ມສາງ
-                                </p>
-                            </motion.div>
-                        )}
-                    </AnimatePresence>
-                </motion.div>
+                    {/* Top-Left Status Pill */}
+                    <span
+                      className={`absolute top-2 left-2 z-10 px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-extrabold tracking-tight shadow-sm backdrop-blur-md border border-white/25 inline-flex items-center gap-1 ${badgeCfg.cls}`}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-white/95 shrink-0" />
+                      <span>{badgeCfg.label}</span>
+                    </span>
 
+                    {/* Top-Right Frosted Glass Edit / Manage Button */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDetailItemId(item.id);
+                      }}
+                      title="ແກ້ໄຂ / ຈັດການສິນຄ້າ"
+                      aria-label="ແກ້ໄຂສິນຄ້າ"
+                      className="absolute top-2 right-2 z-20 w-8 h-8 rounded-full bg-white/90 dark:bg-slate-900/85 hover:bg-teal-500 dark:hover:bg-teal-500 text-slate-700 dark:text-slate-200 hover:text-white backdrop-blur-md border border-white/80 dark:border-white/15 shadow-sm flex items-center justify-center active:scale-90 transition-all cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+
+                    {/* Sold-Out Center Scrim */}
+                    {isOut && (
+                      <div className="absolute inset-0 bg-slate-950/30 backdrop-blur-[1px] flex items-center justify-center">
+                        <span className="px-3 py-1 rounded-full bg-black/65 text-white text-[11px] font-black tracking-wide border border-white/20 shadow-md">
+                          ສິນຄ້າໝົດ
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Bottom-Right Stock Count Pill */}
+                    <span className="absolute bottom-2 right-2 z-10 px-2 py-0.5 rounded-full bg-slate-900/70 dark:bg-black/70 backdrop-blur-md text-white text-[10px] sm:text-[11px] font-bold tabular-nums border border-white/15 shadow-xs">
+                      ເຫຼືອ {fmtNum(item.quantity)}
+                    </span>
+                  </div>
+
+                  {/* Clean, Airy Product Details */}
+                  <div className="p-2.5 sm:p-3.5 flex-1 flex flex-col justify-between gap-2 w-full">
+                    {item.category && <span className="text-xs font-semibold text-teal-700 dark:text-teal-300 break-words">{item.category}</span>}
+                    <h3 className="text-[13px] sm:text-[14px] font-extrabold text-slate-800 dark:text-slate-100 leading-snug line-clamp-2">
+                      {item.itemName || 'ສິນຄ້າບໍ່ມີຊື່'}
+                    </h3>
+
+                    <div className="space-y-1.5">
+                      {/* Prominent Selling Price */}
+                      <div className="flex items-baseline gap-0.5 text-blue-600 dark:text-sky-400">
+                        <span className="text-[16px] sm:text-[18px] font-black font-mono tabular-nums tracking-tight leading-none">
+                          {fmtNum(item.sellingPrice)}
+                        </span>
+                        <span className="text-[11px] sm:text-xs font-extrabold">₭</span>
+                      </div>
+
+                      {/* Subtle Cost & Profit Footer Row */}
+                      <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1 flex-wrap text-[10.5px] sm:text-[11px] tabular-nums">
+                        <span className="text-slate-400 dark:text-slate-500 font-semibold truncate">
+                          ທຶນ{' '}
+                          <span className="font-mono font-bold text-rose-500 dark:text-rose-400">
+                            {fmtNum(item.costPrice)}₭
+                          </span>
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md font-mono font-extrabold shrink-0 ${
+                            unitProfit >= 0
+                              ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                              : 'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {unitProfit >= 0 ? '+' : ''}
+                          {fmtNum(unitProfit)}₭
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+
+
+
+
+
+
+
+
+
+
+
+      </div>
+
+      {/* ── Quick Sell Modal (1-Tap From Product Card) ── */}
+      <BaseModal
+        isOpen={Boolean(sellItem)}
+        onClose={() => {
+          if (!sellSaving) setSellItemId(null);
+        }}
+        title="ຂາຍສິນຄ້າສະຕັອກ"
+        icon={<ShoppingBag className="w-5 h-5 text-emerald-600" />}
+        maxWidth="max-w-md"
+        bodyClassName="p-4 sm:p-5 bg-slate-50/60 dark:bg-slate-900/60"
+      >
+        {sellItem &&
+          (() => {
+            const unitPriceNum = Math.max(0, Number(sellPrice.replace(/,/g, '')) || 0);
+            const qtyNum = Math.max(1, Math.min(sellItem.quantity, sellQty));
+            const totalSalesNum = unitPriceNum * qtyNum;
+            const totalCostNum = (sellItem.costPrice || 0) * qtyNum;
+            const totalProfitNum = totalSalesNum - totalCostNum;
+            const hasImage = Boolean(sellItem.imageUrl?.startsWith('http'));
+
+            return (
+              <form onSubmit={handleConfirmQuickSell} className="space-y-3.5">
+                {/* Product Mini Hero + Quantity & Price */}
+                <div className="bg-white dark:bg-slate-800/90 rounded-2xl p-3 border border-slate-200/80 dark:border-slate-700/80 space-y-3 shadow-2xs">
+                  <div className="flex items-center gap-3">
+                    <div className="w-15 h-15 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700 shrink-0 flex items-center justify-center">
+                      {hasImage ? (
+                        <ResilientImage
+                          src={sellItem.imageUrl}
+                          alt={sellItem.itemName}
+                          iconClassName="w-5 h-5"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Package className="w-6 h-6 text-slate-400" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <h4 className="text-sm font-black text-slate-900 dark:text-white leading-snug line-clamp-2">
+                        {sellItem.itemName}
+                      </h4>
+                      <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                        <span className="px-2 py-0.5 rounded-full bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 text-[10.5px] font-extrabold tabular-nums">
+                          ຄົງເຫຼືອ {fmtNum(sellItem.quantity)} ຊິ້ນ
+                        </span>
+                        {sellItem.costPrice > 0 && (
+                          <span className="text-[10.5px] font-mono font-bold text-slate-400">
+                            ທຶນ {fmtNum(sellItem.costPrice)}₭
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Qty Stepper + Editable Unit Price */}
+                  <div className="grid grid-cols-2 gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-700/70">
+                    <div>
+                      <span className="text-[10.5px] font-bold text-slate-400 block mb-1">
+                        ຈຳນວນຂາຍ
+                      </span>
+                      <div className="h-10 inline-flex items-center justify-between w-full bg-slate-100/90 dark:bg-slate-900 rounded-xl p-1 border border-slate-200/80 dark:border-slate-700">
+                        <button
+                          type="button"
+                          disabled={qtyNum <= 1}
+                          onClick={() => setSellQty((q) => Math.max(1, q - 1))}
+                          className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shadow-2xs active:scale-90 disabled:opacity-35 cursor-pointer"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="text-sm font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                          {qtyNum}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={qtyNum >= sellItem.quantity}
+                          onClick={() => setSellQty((q) => Math.min(sellItem.quantity, q + 1))}
+                          className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shadow-2xs active:scale-90 disabled:opacity-35 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="text-[10.5px] font-bold text-slate-400 block mb-1">
+                        ລາຄາຂາຍ/ຊິ້ນ (₭)
+                      </span>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={formatNumberInput(sellPrice)}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/[^0-9]/g, '');
+                            setSellPrice(raw);
+                          }}
+                          className="w-full h-10 px-3 pr-7 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-mono font-black text-blue-600 dark:text-sky-400 text-right outline-none focus:border-teal-500"
+                        />
+                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
+                          ₭
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Customer Phone, Name & Shipping */}
+                <div className="bg-white dark:bg-slate-800/90 rounded-2xl p-3.5 border border-slate-200/80 dark:border-slate-700/80 space-y-2.5 shadow-2xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300 mb-1 flex items-center gap-1">
+                        <Phone className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>ເບີໂທ / WhatsApp</span>
+                      </label>
+                      <input
+                        type="tel"
+                        inputMode="numeric"
+                        autoFocus
+                        value={sellPhone}
+                        onChange={(e) => setSellPhone(e.target.value)}
+                        placeholder="20XXXXXXXX"
+                        className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-bold font-mono text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-teal-500 focus:bg-white dark:focus:bg-slate-900"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300 mb-1 flex items-center gap-1">
+                        <User className="w-3.5 h-3.5 text-sky-500" />
+                        <span>ຊື່ລູກຄ້າ</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={sellCustomerName}
+                        onChange={(e) => setSellCustomerName(e.target.value)}
+                        placeholder="ລູກຄ້າທົ່ວໄປ"
+                        className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-teal-500 focus:bg-white dark:focus:bg-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Quick Transport Pills */}
+                  <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                    <span className="text-[11px] font-bold text-slate-400 mr-0.5">ຂົນສົ່ງ:</span>
+                    {['ອານຸສິດ', 'ຮຸ່ງອາລຸນ', 'ຮັບເອງ'].map((tr) => {
+                      const active = sellTransport === tr;
+                      return (
+                        <button
+                          key={tr}
+                          type="button"
+                          onClick={() => setSellTransport(active ? '' : tr)}
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer active:scale-95 ${
+                            active
+                              ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
+                              : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {tr}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="relative">
+                    <MapPin className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={sellVillage}
+                      onChange={(e) => setSellVillage(e.target.value)}
+                      placeholder="ສາຂາ / ທີ່ຢູ່ຈັດສົ່ງ (ບໍ່ບັງຄັບ)..."
+                      className="w-full h-9 pl-8.5 pr-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-white placeholder-slate-400 outline-none focus:border-teal-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Payment Method & Initial Status */}
+                <div className="bg-white dark:bg-slate-800/90 rounded-2xl p-3.5 border border-slate-200/80 dark:border-slate-700/80 space-y-2.5 shadow-2xs">
+                  <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setSellPaymentMethod('COD')}
+                      className={`h-9 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+                        sellPaymentMethod === 'COD'
+                          ? 'bg-white dark:bg-amber-500 text-amber-700 dark:text-white shadow-2xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      COD (ປາຍທາງ)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSellPaymentMethod('ຈ່າຍແລ້ວ')}
+                      className={`h-9 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+                        sellPaymentMethod === 'ຈ່າຍແລ້ວ'
+                          ? 'bg-white dark:bg-emerald-600 text-emerald-700 dark:text-white shadow-2xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      ໂອນແລ້ວ (ຈ່າຍຄົບ)
+                    </button>
+                  </div>
+
+                  {sellPaymentMethod === 'COD' && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-bold text-slate-500 shrink-0">
+                        ມັດຈຳ (ຖ້າມີ):
+                      </span>
+                      <div className="relative flex-1">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={formatNumberInput(sellDeposit)}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/[^0-9]/g, '');
+                            setSellDeposit(raw);
+                          }}
+                          placeholder="0"
+                          className="w-full h-9 px-3 pr-7 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-slate-800 dark:text-white text-right outline-none focus:border-amber-500"
+                        />
+                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400">
+                          ₭
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Quick Order Status Selector */}
+                  <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                    <span className="text-[11px] font-bold text-slate-400">ສະຖານະ:</span>
+                    {['ກຽມສົ່ງເຄື່ອງ', 'ສົ່ງເຄື່ອງແລ້ວ', 'ໄດ້ຮັບເງິນແລ້ວ'].map((st) => {
+                      const active = sellStatus === st;
+                      return (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => setSellStatus(st)}
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer active:scale-95 ${
+                            active
+                              ? st === 'ກຽມສົ່ງເຄື່ອງ'
+                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                : st === 'ສົ່ງເຄື່ອງແລ້ວ'
+                                ? 'bg-purple-600 text-white border-purple-600 shadow-2xs'
+                                : 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                              : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {st}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Live Total Bar */}
+                <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-50/90 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-500/25 flex items-center justify-between">
+                  <div>
+                    <span className="text-[11px] font-bold text-emerald-700/80 dark:text-emerald-300/80 block">
+                      ຍອດລວມທັງໝົດ
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                      ກຳໄລ {totalProfitNum >= 0 ? '+' : ''}
+                      {fmtNum(totalProfitNum)} ₭
+                    </span>
+                  </div>
+                  <p className="text-lg font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+                    {fmtNum(totalSalesNum)} <span className="text-xs font-sans">₭</span>
+                  </p>
+                </div>
+
+                {sellError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs font-bold text-rose-600 dark:text-rose-300 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{sellError}</span>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={sellSaving}
+                    onClick={() => setSellItemId(null)}
+                    className="h-11 px-4 rounded-2xl bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    ຍົກເລີກ
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={sellSaving}
+                    className="flex-1 h-11 px-5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white text-xs sm:text-[13px] font-extrabold shadow-md shadow-emerald-500/25 inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 disabled:opacity-50 transition-all"
+                  >
+                    {sellSaving ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>ກຳລັງສ້າງອໍເດີ...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShoppingBag className="w-4 h-4" />
+                        <span>ຢືນຢັນຂາຍ ({fmtNum(totalSalesNum)} ₭)</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            );
+          })()}
+      </BaseModal>
+
+      {/* ── Product Detail Modal (Back View / Management Sheet) ── */}
+      <BaseModal
+        isOpen={!!detailItem && !formOpen && !movementModal && !previewModalUrl}
+        onClose={() => setDetailItemId(null)}
+        title="ລາຍລະອຽດສິນຄ້າ"
+        icon={<Package className="w-5 h-5 text-teal-600" />}
+        maxWidth="max-w-md"
+        bodyClassName="p-4 sm:p-5 bg-slate-50/60 dark:bg-slate-900/60"
+      >
+        {detailItem &&
+          (() => {
+            const isOrdering = detailItem.status === 'Ordering';
+            const isOut = !isOrdering && detailItem.quantity <= 0;
+            const isLow = !isOrdering && detailItem.quantity > 0 && detailItem.quantity <= 5;
+            const unitProfit = detailItem.sellingPrice - (detailItem.costPrice || 0);
+            const totalStockValue =
+              detailItem.sellingPrice * Math.max(0, detailItem.quantity);
+            const totalStockProfit = unitProfit * Math.max(0, detailItem.quantity);
+            const hasImage = Boolean(detailItem.imageUrl?.startsWith('http'));
+
+            const badgeCfg = isOrdering
+              ? { label: 'ກຳລັງສັ່ງ', cls: 'bg-sky-500 text-white' }
+              : isOut
+              ? { label: 'ໝົດສາງ', cls: 'bg-rose-600 text-white' }
+              : isLow
+              ? { label: 'ໃກ້ໝົດ', cls: 'bg-amber-500 text-white' }
+              : { label: 'ພ້ອມຂາຍ', cls: 'bg-emerald-500 text-white' };
+
+            return (
+              <div className="space-y-3.5">
+                {/* Large Product Image Showcase */}
+                <div
+                  onClick={() =>
+                    hasImage &&
+                    setPreviewModalUrl({
+                      url: detailItem.imageUrl,
+                      title: detailItem.itemName,
+                    })
+                  }
+                  className={`relative w-full aspect-[16/11] rounded-2xl overflow-hidden bg-gradient-to-br from-slate-100 to-slate-200/70 dark:from-slate-800 dark:to-slate-900 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-center ${
+                    hasImage ? 'cursor-pointer group' : ''
+                  }`}
+                >
+                  {hasImage ? (
+                    <>
+                      <ResilientImage
+                        src={detailItem.imageUrl}
+                        alt={detailItem.itemName}
+                        iconClassName="w-10 h-10"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                      <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md text-white text-[11px] font-bold inline-flex items-center gap-1 border border-white/15">
+                        <ZoomIn className="w-3.5 h-3.5" />
+                        <span>ເບິ່ງຮູບໃຫຍ່</span>
+                      </span>
+                    </>
+                  ) : (
+                    <div className="flex flex-col items-center gap-1.5 text-slate-400 dark:text-slate-500">
+                      <Package className="w-10 h-10" />
+                      <span className="text-[11px] font-bold">ຍັງບໍ່ມີຮູບສິນຄ້າ</span>
+                    </div>
+                  )}
+
+                  <span
+                    className={`absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full text-[11px] font-extrabold shadow-sm inline-flex items-center gap-1.5 border border-white/25 ${badgeCfg.cls}`}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                    <span>{badgeCfg.label}</span>
+                  </span>
+                </div>
+
+                {/* Title & Notes */}
+                <div className="bg-white dark:bg-slate-800/90 rounded-2xl p-3.5 border border-slate-200/75 dark:border-slate-700/80 space-y-2">
+                  <h4 className="text-base sm:text-lg font-black text-slate-900 dark:text-white leading-snug">
+                    {detailItem.itemName}
+                  </h4>
+                  {detailItem.notes && (
+                    <div className="flex items-start gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-700/70 text-xs text-slate-600 dark:text-slate-300">
+                      <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                      <p className="leading-relaxed break-words">{detailItem.notes}</p>
+                    </div>
+                  )}
+                </div>
+
+                {/* 3-Column Price / Cost / Profit Breakdown */}
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="bg-blue-50/80 dark:bg-blue-500/10 border border-blue-200/70 dark:border-blue-500/25 rounded-2xl p-2.5 text-center">
+                    <span className="text-[10.5px] font-bold text-blue-600/80 dark:text-blue-300/80 block">
+                      ລາຄາຂາຍ
+                    </span>
+                    <p className="text-sm sm:text-[15px] font-black font-mono text-blue-700 dark:text-sky-300 tabular-nums mt-0.5 truncate">
+                      {fmtNum(detailItem.sellingPrice)}₭
+                    </p>
+                  </div>
+
+                  <div className="bg-rose-50/80 dark:bg-rose-500/10 border border-rose-200/70 dark:border-rose-500/25 rounded-2xl p-2.5 text-center">
+                    <span className="text-[10.5px] font-bold text-rose-600/80 dark:text-rose-300/80 block">
+                      ຕົ້ນທຶນ
+                    </span>
+                    <p className="text-sm sm:text-[15px] font-black font-mono text-rose-600 dark:text-rose-300 tabular-nums mt-0.5 truncate">
+                      {fmtNum(detailItem.costPrice)}₭
+                    </p>
+                  </div>
+
+                  <div
+                    className={`rounded-2xl p-2.5 text-center border ${
+                      unitProfit >= 0
+                        ? 'bg-emerald-50/80 dark:bg-emerald-500/10 border-emerald-200/70 dark:border-emerald-500/25'
+                        : 'bg-rose-50/80 dark:bg-rose-500/10 border-rose-200/70 dark:border-rose-500/25'
+                    }`}
+                  >
+                    <span
+                      className={`text-[10.5px] font-bold block ${
+                        unitProfit >= 0
+                          ? 'text-emerald-600/80 dark:text-emerald-300/80'
+                          : 'text-rose-600/80 dark:text-rose-300/80'
+                      }`}
+                    >
+                      ກຳໄລ/ຊິ້ນ
+                    </span>
+                    <p
+                      className={`text-sm sm:text-[15px] font-black font-mono tabular-nums mt-0.5 truncate ${
+                        unitProfit >= 0
+                          ? 'text-emerald-600 dark:text-emerald-300'
+                          : 'text-rose-600 dark:text-rose-300'
+                      }`}
+                    >
+                      {unitProfit >= 0 ? '+' : ''}
+                      {fmtNum(unitProfit)}₭
+                    </p>
+                  </div>
+                </div>
+
+                {/* Total Stock Value Summary */}
+                <div className="px-3.5 py-2.5 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200/75 dark:border-slate-700/80 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-bold">
+                    <TrendingUp className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                    <span>ມູນຄ່າລວມໃນສາງ ({fmtNum(detailItem.quantity)} ຊິ້ນ)</span>
+                  </div>
+                  <div className="text-right font-mono tabular-nums">
+                    <span className="font-black text-slate-800 dark:text-white">
+                      {fmtNum(totalStockValue)}₭
+                    </span>
+                    <span
+                      className={`ml-1.5 text-[11px] font-extrabold ${
+                        totalStockProfit >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      ({totalStockProfit >= 0 ? '+' : ''}
+                      {fmtNum(totalStockProfit)}₭)
+                    </span>
+                  </div>
+                </div>
+
+                {/* Quick Quantity Stepper & Status Switcher */}
+                <div className="bg-white dark:bg-slate-800/90 rounded-2xl p-3.5 border border-slate-200/75 dark:border-slate-700/80 flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-[11px] font-bold text-slate-400 dark:text-slate-400 block">
+                      ປັບຈຳນວນສະຕັອກດ່ວນ
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => toggleStatus(detailItem)}
+                      className={`mt-1 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer active:scale-95 transition-colors ${
+                        detailItem.status === 'Ordering'
+                          ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-500/30'
+                          : 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          detailItem.status === 'Ordering' ? 'bg-sky-500' : 'bg-emerald-500'
+                        }`}
+                      />
+                      <span>
+                        ສະຖານະ: {detailItem.status === 'Ordering' ? 'ກຳລັງສັ່ງ' : 'ພ້ອມຂາຍ'}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="inline-flex items-center bg-slate-100 dark:bg-slate-900 rounded-2xl p-1 border border-slate-200/80 dark:border-slate-700">
+                    <button
+                      type="button"
+                      disabled={detailItem.quantity <= 0 || updatingQtyId === detailItem.id}
+                      onClick={() => updateQty(detailItem, -1)}
+                      className="w-9 h-9 rounded-xl bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-500/20 text-slate-700 dark:text-slate-200 hover:text-rose-600 flex items-center justify-center cursor-pointer active:scale-90 disabled:opacity-35 transition-colors shadow-2xs"
+                      title="ຫຼຸດຈຳນວນ"
+                    >
+                      <Minus className="w-4 h-4" />
+                    </button>
+                    <span className="min-w-[54px] px-2 text-center text-base font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                      {fmtNum(detailItem.quantity)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={updatingQtyId === detailItem.id}
+                      onClick={() => updateQty(detailItem, 1)}
+                      className="w-9 h-9 rounded-xl bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-500/20 text-slate-700 dark:text-slate-200 hover:text-emerald-600 flex items-center justify-center cursor-pointer active:scale-90 disabled:opacity-35 transition-colors shadow-2xs"
+                      title="ເພີ່ມຈຳນວນ"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Primary Management Actions (History / Edit / Delete) */}
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setMovementModal(detailItem)}
+                    className="h-11 px-3.5 rounded-2xl bg-white dark:bg-slate-800 hover:bg-violet-50 dark:hover:bg-violet-500/15 border border-slate-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:text-violet-600 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-colors shrink-0"
+                  >
+                    <Clock className="w-4 h-4 text-violet-500" />
+                    <span>ປະຫວັດ</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(detailItem)}
+                    className="flex-1 h-11 px-4 rounded-2xl bg-gradient-to-r from-teal-500 to-emerald-600 hover:from-teal-600 hover:to-emerald-700 text-white text-xs sm:text-[13px] font-extrabold shadow-sm shadow-teal-500/25 inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+                  >
+                    <Pencil className="w-4 h-4" />
+                    <span>ແກ້ໄຂສິນຄ້າ</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openDeleteModal(detailItem)}
+                    className="w-11 h-11 rounded-2xl bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 border border-rose-200/70 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-center justify-center cursor-pointer active:scale-95 transition-colors shrink-0"
+                    title="ລຶບສິນຄ້າ"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+      </BaseModal>
+
+      {/* ── Modern Delete Stock Modal (Choose Keep Cost vs Delete Cost) ── */}
+      <BaseModal
+        isOpen={Boolean(deleteModalItem)}
+        onClose={() => {
+          if (!deletingId) {
+            setDeleteModalItem(null);
+            setDeleteError('');
+          }
+        }}
+        title="ລຶບສິນຄ້າອອກຈາກສາງ"
+        icon={<Trash2 className="w-5 h-5 text-rose-500" />}
+        maxWidth="max-w-md"
+      >
+        {deleteModalItem &&
+          (() => {
+            const totalCost = Math.max(
+              0,
+              Math.round((Number(deleteModalItem.quantity) || 0) * (Number(deleteModalItem.costPrice) || 0))
+            );
+            const hasImage = Boolean(deleteModalItem.imageUrl?.startsWith('http'));
+            const isDeleting = deletingId === deleteModalItem.id;
+            const isKeepCost = deleteCostMode === 'keep_cost' && totalCost > 0;
+
+            return (
+              <div className="space-y-3.5">
+                {/* Compact Product Summary Card */}
+                <div className="p-3 rounded-2xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 shrink-0 flex items-center justify-center">
+                    {hasImage ? (
+                      <ResilientImage
+                        src={deleteModalItem.imageUrl}
+                        alt={deleteModalItem.itemName}
+                        className="w-full h-full object-cover"
+                        iconClassName="w-5 h-5"
+                      />
+                    ) : (
+                      <Package className="w-5 h-5 text-slate-400" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-black text-slate-900 dark:text-white truncate">
+                      {deleteModalItem.itemName}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                      <span className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 tabular-nums">
+                        ຄົງເຫຼືອ {deleteModalItem.quantity} ຊິ້ນ
+                      </span>
+                      {totalCost > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-500/15 border border-rose-200/80 dark:border-rose-500/30 text-rose-600 dark:text-rose-300 tabular-nums">
+                          ຕົ້ນທຶນລວມ {fmtNum(totalCost)} ₭
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Accounting Cost Handling Options */}
+                {totalCost > 0 ? (
+                  <div className="space-y-2.5">
+                    <p className="text-xs font-extrabold text-slate-600 dark:text-slate-300 px-0.5">
+                      ເລືອກການຈັດການຕົ້ນທຶນໃນບັນຊີ
+                    </p>
+
+                    {/* Option 1: Keep Cost in Accounting */}
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => setDeleteCostMode('keep_cost')}
+                      className={`w-full p-3.5 rounded-2xl border text-left transition-all cursor-pointer active:scale-[0.99] ${
+                        deleteCostMode === 'keep_cost'
+                          ? 'bg-amber-50/75 dark:bg-amber-500/10 border-amber-500 ring-2 ring-amber-500/20 shadow-xs'
+                          : 'bg-white dark:bg-slate-900/70 border-slate-200/90 dark:border-slate-700/80 hover:border-amber-300 dark:hover:border-amber-500/40'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <span
+                          className={`mt-0.5 w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                            deleteCostMode === 'keep_cost'
+                              ? 'border-amber-500 bg-amber-500 text-white'
+                              : 'border-slate-300 dark:border-slate-600'
+                          }`}
+                        >
+                          {deleteCostMode === 'keep_cost' && <Check className="w-3 h-3 stroke-[3]" />}
+                        </span>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[13px] font-black text-slate-900 dark:text-white">
+                              ບໍ່ລຶບຕົ້ນທຶນ (ເກັບໄວ້ໃນບັນຊີ)
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[10px] font-extrabold">
+                              ບັນຊີຈິງ
+                            </span>
+                          </div>
+                          <p className="text-[11.5px] leading-relaxed text-slate-600 dark:text-slate-400">
+                            ລຶບສິນຄ້າອອກຈາກສາງ ແຕ່ຍັງນັບຕົ້ນທຶນ <strong className="text-slate-800 dark:text-slate-200 tabular-nums">{fmtNum(totalCost)} ₭</strong> ໄວ້ໃນບັນຊີລາຍຈ່າຍ (ສິນຄ້າເສຍຫາຍ / ຫາຍ / ໃຊ້ເອງ)
+                          </p>
+                          <div className="pt-0.5">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/90 dark:bg-slate-800 border border-amber-200/80 dark:border-amber-500/30 text-[10.5px] font-extrabold text-amber-700 dark:text-amber-300 tabular-nums">
+                              <Wallet className="w-3 h-3 shrink-0" />
+                              <span>ຕົ້ນທຶນໃນບັນຊີ: ຄົງເດີມ {fmtNum(totalCost)} ₭</span>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </button>
+
+                    {/* Option 2: Delete Cost as well */}
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => setDeleteCostMode('delete_cost')}
+                      className={`w-full p-3.5 rounded-2xl border text-left transition-all cursor-pointer active:scale-[0.99] ${
+                        deleteCostMode === 'delete_cost'
+                          ? 'bg-rose-50/75 dark:bg-rose-500/10 border-rose-500 ring-2 ring-rose-500/20 shadow-xs'
+                          : 'bg-white dark:bg-slate-900/70 border-slate-200/90 dark:border-slate-700/80 hover:border-rose-300 dark:hover:border-rose-500/40'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <span
+                          className={`mt-0.5 w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                            deleteCostMode === 'delete_cost'
+                              ? 'border-rose-500 bg-rose-500 text-white'
+                              : 'border-slate-300 dark:border-slate-600'
+                          }`}
+                        >
+                          {deleteCostMode === 'delete_cost' && <Check className="w-3 h-3 stroke-[3]" />}
+                        </span>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <span className="text-[13px] font-black text-slate-900 dark:text-white block">
+                            ລຶບຕົ້ນທຶນອອກໄປດ້ວຍ
+                          </span>
+                          <p className="text-[11.5px] leading-relaxed text-slate-600 dark:text-slate-400">
+                            ລຶບສິນຄ້າ ແລະ ຕັດຍອດຕົ້ນທຶນ <strong className="text-rose-600 dark:text-rose-300 tabular-nums">{fmtNum(totalCost)} ₭</strong> ອອກຈາກບັນຊີ (ລົງຂໍ້ມູນຜິດ / ຄືນເຄື່ອງໄດ້ເງິນຄືນ)
+                          </p>
+                          <div className="pt-0.5">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/90 dark:bg-slate-800 border border-rose-200/80 dark:border-rose-500/30 text-[10.5px] font-extrabold text-rose-600 dark:text-rose-300 tabular-nums">
+                              <Trash2 className="w-3 h-3 shrink-0" />
+                              <span>ຕົ້ນທຶນໃນບັນຊີ: ຕັດອອກ -{fmtNum(totalCost)} ₭</span>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 text-xs font-medium text-slate-600 dark:text-slate-300">
+                    ຕ້ອງການລຶບ <strong className="text-slate-900 dark:text-white">&ldquo;{deleteModalItem.itemName}&rdquo;</strong> ອອກຈາກສາງແທ້ບໍ? (ສິນຄ້ານີ້ບໍ່ມີຕົ້ນທຶນຄ້າງ 0 ₭)
+                  </div>
+                )}
+
+                {deleteError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs font-bold text-rose-600 dark:text-rose-300 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{deleteError}</span>
+                  </div>
+                )}
+
+                {/* Action Buttons */}
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    onClick={() => {
+                      setDeleteModalItem(null);
+                      setDeleteError('');
+                    }}
+                    className="h-11 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-extrabold cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                  >
+                    ຍົກເລີກ
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    onClick={handleConfirmDelete}
+                    className={`flex-1 h-11 px-4 rounded-2xl text-white text-xs sm:text-[13px] font-extrabold shadow-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all disabled:opacity-60 ${
+                      isKeepCost
+                        ? 'bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 shadow-amber-500/25'
+                        : 'bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-600 hover:to-red-700 shadow-rose-500/25'
+                    }`}
+                  >
+                    {isDeleting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-4 h-4" />
+                    )}
+                    <span>
+                      {isDeleting
+                        ? 'ກຳລັງລຶບ...'
+                        : totalCost > 0
+                        ? isKeepCost
+                          ? 'ລຶບສິນຄ້າ (ເກັບຕົ້ນທຶນໄວ້)'
+                          : 'ລຶບສິນຄ້າ + ລຶບຕົ້ນທຶນ'
+                        : 'ຢືນຢັນລຶບສິນຄ້າ'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+      </BaseModal>
+
+      {/* ── Add / Edit Stock Modal ── */}
+      <BaseModal
+        isOpen={formOpen}
+        onClose={() => {
+          if (!saving) {
+            setFormOpen(false);
+            resetForm();
+          }
+        }}
+        title={editingId ? 'ແກ້ໄຂສິນຄ້າສະຕັອກ' : 'ເພີ່ມສິນຄ້າເຂົ້າສາງ'}
+        icon={<Package className="w-5 h-5 text-teal-600" />}
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleSaveStock} className="space-y-3.5">
+          {/* Compact Photo Picker + Item Name */}
+          <div className="flex items-center gap-3">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={(e) => {
+                if (e.target.files?.[0]) handleFileSelection(e.target.files[0]);
+              }}
+              className="hidden"
+            />
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-20 h-20 rounded-2xl overflow-hidden bg-white dark:bg-slate-800 border-2 border-dashed border-slate-300 dark:border-slate-600 hover:border-teal-500 flex flex-col items-center justify-center gap-1 text-slate-400 hover:text-teal-600 transition-colors cursor-pointer"
+              >
+                {imagePreviewUrl ? (
+                  <img
+                    src={imagePreviewUrl}
+                    alt="Preview"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <>
+                    <Camera className="w-5 h-5 text-teal-500" />
+                    <span className="text-[10px] font-bold">ເພີ່ມຮູບ</span>
+                  </>
+                )}
+              </button>
+              {imagePreviewUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (imagePreviewUrl.startsWith('blob:')) {
+                      URL.revokeObjectURL(imagePreviewUrl);
+                    }
+                    setImageFile(null);
+                    setImagePreviewUrl('');
+                    if (fileInputRef.current) fileInputRef.current.value = '';
+                  }}
+                  className="absolute -top-1.5 -right-1.5 w-6 h-6 rounded-full bg-rose-600 text-white flex items-center justify-center shadow-md cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
-        </motion.div>
-    );
+
+            <div className="flex-1 min-w-0">
+              <label className="text-xs font-extrabold text-slate-600 dark:text-slate-300 mb-1 block">
+                ຊື່ສິນຄ້າ <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                value={itemName}
+                onChange={(e) => setItemName(e.target.value)}
+                placeholder="ເຊັ່ນ: ເສື້ອຍືດສີຂາວ M"
+                className="w-full h-10 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-white outline-none focus:border-teal-500"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-extrabold text-slate-600 dark:text-slate-300">
+                ໝວດໝູ່
+              </label>
+              {category && (
+                <button
+                  type="button"
+                  onClick={() => setCategory('')}
+                  className="text-[11px] font-bold text-slate-400 hover:text-rose-500 cursor-pointer"
+                >
+                  ລ້າງໝວດ
+                </button>
+              )}
+            </div>
+            {categories.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {categories.map((name) => {
+                  const picked = category === name;
+                  const tone = getCategoryTone(name);
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      onClick={() => setCategory(picked ? '' : name)}
+                      className={`h-8 px-3 rounded-full text-xs font-extrabold inline-flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+                        picked
+                          ? 'bg-teal-600 text-white shadow-sm shadow-teal-600/25'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${picked ? 'bg-white' : tone.dot}`} />
+                      <span>{name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <input
+              type="text"
+              value={category}
+              maxLength={48}
+              onChange={(event) => setCategory(event.target.value.replace(/[[\]]/g, ''))}
+              placeholder="ເລືອກຂ້າງເທິງ ຫຼື ພິມຊື່ໝວດໃໝ່..."
+              className="w-full h-10 px-3.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-white placeholder-slate-400 placeholder:font-medium outline-none focus:border-teal-500 transition-colors"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-extrabold text-slate-600 dark:text-slate-300 mb-1 block">
+                ຈຳນວນ <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                required
+                value={formatNumberInput(quantity)}
+                onChange={(e) => {
+                  const raw = e.target.value.replace(/,/g, '');
+                  if (/^\d*$/.test(raw)) setQuantity(raw);
+                }}
+                placeholder="0"
+                className="w-full h-10 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white outline-none focus:border-teal-500 text-center"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-extrabold text-slate-600 dark:text-slate-300 mb-1 block">
+                ສະຖານະ
+              </label>
+              <div className="grid grid-cols-2 gap-1 bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl h-10">
+                <button
+                  type="button"
+                  onClick={() => setStatus('InStock')}
+                  className={`rounded-lg text-[11.5px] font-bold cursor-pointer transition-all ${
+                    status === 'InStock'
+                      ? 'bg-white dark:bg-teal-600 text-teal-700 dark:text-white shadow-2xs'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  ພ້ອມຂາຍ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatus('Ordering')}
+                  className={`rounded-lg text-[11.5px] font-bold cursor-pointer transition-all ${
+                    status === 'Ordering'
+                      ? 'bg-white dark:bg-sky-600 text-sky-700 dark:text-white shadow-2xs'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  ກຳລັງສັ່ງ
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Selling Price & Cost Price */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-extrabold text-slate-600 dark:text-slate-300 mb-1 block">
+                ລາຄາຂາຍ (₭) <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                required
+                value={formatNumberInput(sellingPrice)}
+                onChange={(e) => {
+                  const raw = e.target.value.replace(/,/g, '');
+                  if (/^\d*\.?\d*$/.test(raw)) setSellingPrice(raw);
+                }}
+                placeholder="0"
+                className="w-full h-10 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono font-extrabold text-blue-600 dark:text-blue-400 outline-none focus:border-teal-500"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-extrabold text-rose-500 dark:text-rose-400 mb-1 block">
+                ຕົ້ນທຶນ (₭)
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={formatNumberInput(costPrice)}
+                onChange={(e) => {
+                  const raw = e.target.value.replace(/,/g, '');
+                  if (/^\d*\.?\d*$/.test(raw)) setCostPrice(raw);
+                }}
+                placeholder="0"
+                className="w-full h-10 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono font-bold text-rose-600 dark:text-rose-400 outline-none focus:border-rose-500"
+              />
+            </div>
+          </div>
+
+          {unitProfitPreview !== null && (
+            <div className="px-3 py-1.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-500/15 border border-emerald-200/70 dark:border-emerald-500/25 flex items-center justify-between text-xs">
+              <span className="font-bold text-slate-600 dark:text-slate-300">ກຳໄລຕໍ່ຊິ້ນ:</span>
+              <span
+                className={`font-mono font-black ${
+                  unitProfitPreview >= 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {unitProfitPreview > 0 ? '+' : ''}
+                {fmtNum(unitProfitPreview)} ₭
+              </span>
+            </div>
+          )}
+
+          {/* Notes */}
+          <div>
+            <label className="text-xs font-extrabold text-slate-600 dark:text-slate-300 mb-1 block">
+              ໝາຍເຫດ
+            </label>
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="ສີ, ໄຊສ໌, ແຫຼ່ງສັ່ງ..."
+              className="w-full h-10 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-white outline-none focus:border-teal-500"
+            />
+          </div>
+
+          {formError && (
+            <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs font-bold text-rose-600 dark:text-rose-300 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                setFormOpen(false);
+                resetForm();
+              }}
+              className="h-10 px-4 rounded-xl bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer"
+            >
+              ຍົກເລີກ
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 h-10 px-5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-xs cursor-pointer active:scale-95 disabled:opacity-50"
+            >
+              {saving ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>ກຳລັງບັນທຶກ...</span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{editingId ? 'ບັນທຶກການແກ້ໄຂ' : 'ບັນທຶກເຂົ້າສາງ'}</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+      </BaseModal>
+
+      {/* ── Stock Movement History Modal ── */}
+      <BaseModal
+        isOpen={!!movementModal}
+        onClose={() => setMovementModal(null)}
+        title={movementModal ? `ປະຫວັດ: ${movementModal.itemName}` : 'ປະຫວັດການເຄື່ອນໄຫວ'}
+        icon={<Clock className="w-5 h-5 text-teal-600" />}
+        maxWidth="max-w-md"
+      >
+        {movementsLoading ? (
+          <div className="py-10 flex items-center justify-center gap-2 text-slate-400 text-xs font-bold">
+            <Loader2 className="w-5 h-5 animate-spin text-teal-500" />
+            <span>ກຳລັງໂຫຼດ...</span>
+          </div>
+        ) : movements.length === 0 ? (
+          <div className="py-10 text-center text-slate-400 text-xs font-bold">
+            ຍັງບໍ່ມີປະຫວັດການເຄື່ອນໄຫວ
+          </div>
+        ) : (
+          <div className="space-y-2 max-h-[55vh] overflow-y-auto pr-0.5">
+            {movements.map((m: any) => {
+              const isIn = m.movement_type === 'IN';
+              return (
+                <div
+                  key={m.id}
+                  className="p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                      {cleanMovementNote(m.notes, m.movement_type)}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+                      {new Date(m.created_at).toLocaleString('lo-LA')}
+                    </p>
+                  </div>
+                  <span
+                    className={`text-sm font-black font-mono tabular-nums px-2 py-0.5 rounded-lg shrink-0 ${
+                      isIn
+                        ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {isIn ? '+' : '-'}
+                    {m.quantity_change}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </BaseModal>
+
+      {/* ── Modern Stock Category Manager Sheet ── */}
+      {catManagerOpen && (
+        <StockCategoryManager
+          key={`cat-mgr-${catManagerInitialAssign || 'list'}`}
+          isOpen={true}
+          onClose={() => {
+            setCatManagerOpen(false);
+            setCatManagerInitialAssign(null);
+          }}
+          categories={categories}
+          items={stocks}
+          initialAssignCategory={catManagerInitialAssign}
+          autoFocusCreate={catManagerAutoFocus}
+          onCreate={handleCreateCategory}
+          onRename={handleRenameCategory}
+          onDelete={handleDeleteCategory}
+          onAssign={handleAssignCategory}
+        />
+      )}
+
+      {/* ── Full-Screen Image Preview ── */}
+      <ImageGalleryModal
+        isOpen={!!previewModalUrl}
+        onClose={() => setPreviewModalUrl(null)}
+        images={previewModalUrl ? [previewModalUrl] : []}
+      />
+    </div>
+  );
 }

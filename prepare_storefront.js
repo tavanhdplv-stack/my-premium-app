@@ -1,0 +1,216 @@
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const outDir = path.join(__dirname, 'out');
+const storefrontTargetDir = path.join(__dirname, 'out-storefront');
+const adminTargetDir = path.join(__dirname, 'out-admin');
+
+console.log('Preparing deployment directories (out-storefront & out-admin)...');
+
+function setupShopManagerDirectory(targetDir) {
+  const shopManagerHtml = path.join(targetDir, 'shop-manager.html');
+  const shopManagerDir = path.join(targetDir, 'shop-manager');
+  if (fs.existsSync(shopManagerHtml)) {
+    if (!fs.existsSync(shopManagerDir)) {
+      fs.mkdirSync(shopManagerDir, { recursive: true });
+    }
+    fs.copyFileSync(shopManagerHtml, path.join(shopManagerDir, 'index.html'));
+    console.log(`✓ Copied shop-manager.html to ${path.relative(__dirname, shopManagerDir)}/index.html`);
+  }
+
+  // Also setup shipping directory
+  const shippingHtml = path.join(targetDir, 'shipping.html');
+  const shippingDir = path.join(targetDir, 'shipping');
+  if (fs.existsSync(shippingHtml)) {
+    if (!fs.existsSync(shippingDir)) {
+      fs.mkdirSync(shippingDir, { recursive: true });
+    }
+    fs.copyFileSync(shippingHtml, path.join(shippingDir, 'index.html'));
+    console.log(`✓ Copied shipping.html to ${path.relative(__dirname, shippingDir)}/index.html`);
+  }
+
+  // Also setup order-items directory
+  const orderItemsHtml = path.join(targetDir, 'order-items.html');
+  const orderItemsDir = path.join(targetDir, 'order-items');
+  if (fs.existsSync(orderItemsHtml)) {
+    if (!fs.existsSync(orderItemsDir)) {
+      fs.mkdirSync(orderItemsDir, { recursive: true });
+    }
+    fs.copyFileSync(orderItemsHtml, path.join(orderItemsDir, 'index.html'));
+    console.log(`✓ Copied order-items.html to ${path.relative(__dirname, orderItemsDir)}/index.html`);
+  }
+
+  // Also setup agent portal directory
+  const agentHtml = path.join(targetDir, 'agent.html');
+  const agentDir = path.join(targetDir, 'agent');
+  if (fs.existsSync(agentHtml)) {
+    if (!fs.existsSync(agentDir)) {
+      fs.mkdirSync(agentDir, { recursive: true });
+    }
+    fs.copyFileSync(agentHtml, path.join(agentDir, 'index.html'));
+    console.log(`✓ Copied agent.html to ${path.relative(__dirname, agentDir)}/index.html`);
+  }
+
+  // Also setup stock catalog directory
+  const stockHtml = path.join(targetDir, 'stock.html');
+  const stockDir = path.join(targetDir, 'stock');
+  if (fs.existsSync(stockHtml)) {
+    if (!fs.existsSync(stockDir)) {
+      fs.mkdirSync(stockDir, { recursive: true });
+    }
+    fs.copyFileSync(stockHtml, path.join(stockDir, 'index.html'));
+    console.log(`✓ Copied stock.html to ${path.relative(__dirname, stockDir)}/index.html`);
+  }
+}
+
+function safeFilter(src) {
+  const base = path.basename(src);
+  if (base.startsWith('hal_') && base !== 'hal_logo_official.jpg') return false;
+  if (base.startsWith('ref_')) return false;
+  if (base === 'payment-qr.jpg') return false;
+  if (base.startsWith('__next.')) return false;
+  return true;
+}
+
+function cleanTargetDir(targetDir) {
+  if (!fs.existsSync(targetDir)) {
+    fs.mkdirSync(targetDir, { recursive: true });
+    return;
+  }
+  try {
+    fs.rmSync(targetDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    fs.mkdirSync(targetDir, { recursive: true });
+  } catch (err) {
+    // Fallback if Windows/OneDrive locks the top-level directory: clean its contents
+    for (const entry of fs.readdirSync(targetDir)) {
+      try {
+        fs.rmSync(path.join(targetDir, entry), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      } catch (e) {
+        console.warn(`Warning: could not remove stale entry ${entry}:`, e.message);
+      }
+    }
+  }
+}
+
+// 1. Prepare out-storefront
+cleanTargetDir(storefrontTargetDir);
+fs.cpSync(outDir, storefrontTargetDir, { recursive: true, force: true, filter: safeFilter });
+
+const storefrontHtml = path.join(outDir, 'storefront.html');
+const targetIndexHtml = path.join(storefrontTargetDir, 'index.html');
+
+if (fs.existsSync(storefrontHtml)) {
+  fs.copyFileSync(storefrontHtml, targetIndexHtml);
+  console.log('✓ Successfully set storefront.html as index.html in out-storefront');
+} else {
+  console.error('Error: storefront.html not found in out directory');
+  process.exit(1);
+}
+
+// Remove admin-only static route artifacts from out-storefront
+for (const adminArtifact of ['orders.html', 'orders.txt', 'shop-manager.html', 'shop-manager.txt']) {
+  const p = path.join(storefrontTargetDir, adminArtifact);
+  if (fs.existsSync(p)) {
+    fs.unlinkSync(p);
+  }
+}
+
+setupShopManagerDirectory(storefrontTargetDir);
+// Ensure shop-manager/ directory is NOT exposed on public storefront domain
+const sfShopMgrDir = path.join(storefrontTargetDir, 'shop-manager');
+if (fs.existsSync(sfShopMgrDir)) {
+  fs.rmSync(sfShopMgrDir, { recursive: true, force: true });
+}
+
+// 2. Prepare out-admin (clean copy without OneDrive reparse point glitch)
+cleanTargetDir(adminTargetDir);
+fs.cpSync(outDir, adminTargetDir, { recursive: true, force: true, filter: safeFilter });
+setupShopManagerDirectory(adminTargetDir);
+console.log('✓ Successfully created clean out-admin for admin deployment');
+
+// 3. Generate strict SHA-256 CSP headers (no 'unsafe-inline' / 'unsafe-eval' in script-src)
+function collectInlineScriptHashes(rootDir) {
+  const hashes = new Set();
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name.endsWith('.html')) {
+        const html = fs.readFileSync(full, 'utf8');
+        const re = /<script(\s[^>]*)?>([\s\S]*?)<\/script>/gi;
+        let match;
+        while ((match = re.exec(html)) !== null) {
+          const attrs = match[1] || '';
+          const body = match[2] || '';
+          if (/\bsrc\s*=/i.test(attrs)) continue;
+          if (/type\s*=\s*["']application\/(ld\+json|json)["']/i.test(attrs)) continue;
+          if (!body.trim()) continue;
+          const digest = crypto.createHash('sha256').update(body, 'utf8').digest('base64');
+          hashes.add(`'sha256-${digest}'`);
+        }
+      }
+    }
+  }
+  walk(rootDir);
+  return Array.from(hashes).sort();
+}
+
+function buildStrictCsp(scriptHashes, target) {
+  const scriptSrc = ["'self'", ...scriptHashes].join(' ');
+  const connectSrc =
+    target === 'storefront'
+      ? "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.workers.dev https://*.r2.dev"
+      : "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.workers.dev https://*.r2.dev https://graph.facebook.com https://*.facebook.com https://open.tiktokapis.com";
+  return [
+    "default-src 'self'",
+    `script-src ${scriptSrc}`,
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' data: blob: https:",
+    connectSrc,
+    "frame-ancestors 'self'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "object-src 'none'",
+    "upgrade-insecure-requests",
+  ].join('; ');
+}
+
+function syncStrictCspInFirebaseJson() {
+  const firebaseJsonPath = path.join(__dirname, 'firebase.json');
+  if (!fs.existsSync(firebaseJsonPath)) return;
+  const cfg = JSON.parse(fs.readFileSync(firebaseJsonPath, 'utf8'));
+  const targetDirs = {
+    admin: adminTargetDir,
+    storefront: storefrontTargetDir,
+  };
+  let updatedCount = 0;
+
+  for (const site of cfg.hosting || []) {
+    const dir = targetDirs[site.target];
+    if (!dir || !fs.existsSync(dir)) continue;
+    const hashes = collectInlineScriptHashes(dir);
+    const strictCsp = buildStrictCsp(hashes, site.target);
+    for (const rule of site.headers || []) {
+      if (rule.source !== '**') continue;
+      for (const h of rule.headers || []) {
+        if (h.key === 'Content-Security-Policy') {
+          h.value = strictCsp;
+          updatedCount++;
+          console.log(`✓ Synced strict CSP for "${site.target}" (${hashes.length} SHA-256 script hashes, no unsafe-inline/unsafe-eval)`);
+        }
+      }
+    }
+  }
+
+  if (updatedCount > 0) {
+    fs.writeFileSync(firebaseJsonPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+  }
+}
+
+syncStrictCspInFirebaseJson();
+
+console.log('✓ Both out-storefront and out-admin are ready for deployment!');

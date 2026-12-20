@@ -3,7 +3,9 @@ import fs from "fs";
 import path from "path";
 
 // Generate consistent build ID for client-server update detection
-const buildId = Date.now().toString();
+const buildId =
+  (globalThis as Record<string, any>).__PREORDER_BUILD_ID__ ||
+  ((globalThis as Record<string, any>).__PREORDER_BUILD_ID__ = Date.now().toString());
 
 try {
   const publicDir = path.join(__dirname, 'public');
@@ -35,6 +37,10 @@ const nextConfig: NextConfig = {
       {
         protocol: 'https',
         hostname: 'frxgqrhaqjywdlowhdac.supabase.co',
+      },
+      {
+        protocol: 'https',
+        hostname: 'pub-1888cf4e11cb486781c3f90e3a3f38a3.r2.dev',
       },
     ],
   },

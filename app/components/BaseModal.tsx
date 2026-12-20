@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useBackButton } from '@/app/lib/backStack';
 
 interface BaseModalProps {
   isOpen: boolean;
@@ -16,6 +17,7 @@ interface BaseModalProps {
   width?: string;
   bodyClassName?: string;
   className?: string;
+  overlayClassName?: string;
 }
 
 export function BaseModal({
@@ -32,7 +34,10 @@ export function BaseModal({
   width = 'w-full',
   bodyClassName = 'p-4 sm:p-5 bg-slate-50/50 dark:bg-slate-900/50',
   className = '',
+  overlayClassName = 'p-2 sm:p-4',
 }: BaseModalProps) {
+  useBackButton(isOpen, onClose);
+
   useEffect(() => {
     if (isOpen) {
       const originalStyle = window.getComputedStyle(document.body).overflow;
@@ -52,7 +57,7 @@ export function BaseModal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[150] flex items-center justify-center p-2 sm:p-4 bg-black/40 backdrop-blur-sm"
+          className={`fixed inset-0 z-[150] flex items-center justify-center ${overlayClassName} bg-black/40 backdrop-blur-sm`}
           onClick={onClose}
         >
           <motion.div
@@ -67,14 +72,14 @@ export function BaseModal({
             {(title || icon || headerRight || headerBottom) && (
               <div className="flex flex-col border-b border-slate-100 dark:border-slate-800 shrink-0">
                 {(title || icon || headerRight) && (
-                  <div className="flex items-center justify-between px-5 pt-5 pb-4">
-                    <div className="flex items-center gap-3">
+                  <div className="flex items-center justify-between px-4 sm:px-5 pt-3.5 sm:pt-5 pb-3 sm:pb-4">
+                    <div className="flex items-center gap-3 min-w-0">
                       {icon && (
                         <div className="w-10 h-10 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-center text-teal-500 dark:text-teal-400 shrink-0">
                           {icon}
                         </div>
                       )}
-                      <div>
+                      <div className="min-w-0">
                         {typeof title === 'string' ? (
                           <h3 className="text-lg font-extrabold text-slate-800 dark:text-white leading-tight">
                             {title}
@@ -88,7 +93,7 @@ export function BaseModal({
                       {headerRight}
                       <button
                         onClick={onClose}
-                        className="w-10 h-10 flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                        className="w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
                       >
                         <svg viewBox="0 0 24 24" fill="none" strokeWidth={2.5} stroke="currentColor" className="w-5 h-5 sm:w-6 sm:h-6">
                           <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -98,7 +103,7 @@ export function BaseModal({
                   </div>
                 )}
                 {headerBottom && (
-                  <div className="px-5 pb-4">
+                  <div className="px-4 sm:px-5 pb-3.5 sm:pb-4">
                     {headerBottom}
                   </div>
                 )}

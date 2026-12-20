@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d9488" />
+      <stop offset="50%" stop-color="#059669" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    <linearGradient id="bagGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#ccfbf1" />
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#000000" flood-opacity="0.35" />
+    </filter>
+  </defs>
+  
+  <!-- Background Rounded Rect -->
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+  
+  <!-- Decorative Accent Glow Rings -->
+  <circle cx="410" cy="90" r="100" fill="#2dd4bf" opacity="0.15" />
+  <circle cx="90" cy="420" r="120" fill="#10b981" opacity="0.15" />
+
+  <!-- Main Store Icon Graphic -->
+  <g filter="url(#shadow)" transform="translate(64, 64)">
+    <!-- Store Roof / Awning -->
+    <path d="M 52 140 L 80 72 C 86 58 100 48 116 48 L 268 48 C 284 48 298 58 304 72 L 332 140 Z" fill="url(#bagGrad)" />
+    
+    <!-- Roof details stripes -->
+    <path d="M 112 48 L 102 140" stroke="#0d9488" stroke-width="8" stroke-linecap="round" opacity="0.3" />
+    <path d="M 192 48 L 192 140" stroke="#0d9488" stroke-width="8" stroke-linecap="round" opacity="0.3" />
+    <path d="M 272 48 L 282 140" stroke="#0d9488" stroke-width="8" stroke-linecap="round" opacity="0.3" />
+
+    <!-- Store Awning Scallops -->
+    <path d="M 52 140 C 52 158 66 172 84 172 C 102 172 116 158 116 140 C 116 158 130 172 148 172 C 166 172 180 158 180 140 C 180 158 194 172 212 172 C 230 172 244 158 244 140 C 244 158 258 172 276 172 C 294 172 308 158 308 140 C 308 158 322 172 332 172 C 344 172 352 162 352 150 L 332 140 Z" fill="#ffffff" />
+
+    <!-- Store Body Building -->
+    <rect x="74" y="164" width="236" height="168" rx="20" fill="url(#bagGrad)" />
+
+    <!-- Door -->
+    <path d="M 152 332 L 152 232 C 152 220 162 210 174 210 L 210 210 C 222 210 232 220 232 232 L 232 332 Z" fill="#0d9488" />
+    <circle cx="218" cy="272" r="5" fill="#fef08a" />
+
+    <!-- Window -->
+    <rect x="96" y="210" width="38" height="54" rx="8" fill="#14b8a6" opacity="0.35" />
+    <rect x="250" y="210" width="38" height="54" rx="8" fill="#14b8a6" opacity="0.35" />
+
+    <!-- Shopping Star Badge -->
+    <circle cx="296" cy="94" r="32" fill="#fbbf24" filter="url(#shadow)" />
+    <path d="M 296 74 L 302 88 L 317 89 L 305 100 L 309 114 L 296 106 L 283 114 L 287 100 L 275 89 L 290 88 Z" fill="#ffffff" />
+  </g>
+</svg>

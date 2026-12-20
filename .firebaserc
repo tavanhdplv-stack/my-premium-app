@@ -1,0 +1,18 @@
+{
+  "projects": {
+    "default": "myshop-preorder"
+  },
+  "targets": {
+    "myshop-preorder": {
+      "hosting": {
+        "storefront": [
+          "namfon-shop"
+        ],
+        "admin": [
+          "myshop-preorder"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}

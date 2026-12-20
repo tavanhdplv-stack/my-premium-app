@@ -20,14 +20,27 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
-    const stored = localStorage.getItem('theme') as Theme | null;
-    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const initial = stored ?? (prefersDark ? 'dark' : 'light');
-    setThemeState(initial);
-    document.documentElement.classList.toggle('dark', initial === 'dark');
+    const isStorefront = typeof window !== 'undefined' && (
+      window.location.hostname.includes('namfon-shop') ||
+      window.location.pathname.includes('/storefront')
+    );
 
-    const storedZoom = localStorage.getItem('appZoom');
-    const initialZoom = storedZoom ? parseInt(storedZoom, 10) : 50; // User wants default 50%
+    if (isStorefront) {
+      setThemeState('light');
+      document.documentElement.classList.remove('dark');
+      try {
+        localStorage.setItem('theme', 'light');
+      } catch (e) {}
+    } else {
+      const stored = localStorage.getItem('theme') as Theme | null;
+      // Default to clean light mode unless user explicitly selected 'dark'
+      const initial = stored === 'dark' ? 'dark' : 'light';
+      setThemeState(initial);
+      document.documentElement.classList.toggle('dark', initial === 'dark');
+    }
+
+    const storedZoom = isStorefront ? null : localStorage.getItem('appZoom');
+    const initialZoom = isStorefront ? 100 : (storedZoom ? parseInt(storedZoom, 10) : 100);
     setAppZoomState(initialZoom);
     document.documentElement.style.fontSize = `${(initialZoom / 100) * 16}px`;
     // Clean up old zoom property if exists
@@ -37,6 +50,18 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setTheme = (next: Theme) => {
+    const isStorefront = typeof window !== 'undefined' && (
+      window.location.hostname.includes('namfon-shop') ||
+      window.location.pathname.includes('/storefront')
+    );
+    if (isStorefront) {
+      setThemeState('light');
+      document.documentElement.classList.remove('dark');
+      try {
+        localStorage.setItem('theme', 'light');
+      } catch (e) {}
+      return;
+    }
     setThemeState(next);
     localStorage.setItem('theme', next);
     document.documentElement.classList.toggle('dark', next === 'dark');

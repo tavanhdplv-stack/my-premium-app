@@ -1,0 +1,316 @@
+'use client';
+
+import React, { useState } from 'react';
+import { normalizeLaoPhone, resolvePrimaryAndBackupPhones } from '@/app/lib/phoneUtils';
+import { computeOrderNumbers } from '@/app/lib/companyFinance';
+import { BaseModal } from '../BaseModal';
+import {
+  PencilIcon,
+  TrashIcon,
+  EyeIcon,
+  TruckIcon,
+  BanknotesIcon,
+  CheckIcon,
+  ScissorsIcon,
+} from '@heroicons/react/24/outline';
+import { Order } from './orderListTypes';
+
+export function OrderActionModal({
+  order,
+  isOpen,
+  onClose,
+  onEdit,
+  onSplitOrder,
+  onViewBill,
+  onDelete,
+  onSavePhones,
+  onSaveDeposit,
+  canEditPhones = true,
+}: {
+  order: Order;
+  isOpen: boolean;
+  onClose: () => void;
+  onEdit?: () => void;
+  onSplitOrder?: () => void;
+  onViewBill: () => void;
+  onDelete?: () => void;
+  onSavePhones: (orderId: string, phone: string, customerPhone: string) => Promise<void>;
+  onSaveDeposit: (orderId: string, depositAmount: number) => Promise<void>;
+  canEditPhones?: boolean;
+}) {
+  const [customerPhone, setCustomerPhone] = useState(() => normalizeLaoPhone(order.customer_phone));
+  const [waPhone, setWaPhone] = useState(() => normalizeLaoPhone(order.phone));
+  const [showEditWa, setShowEditWa] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const [depositInput, setDepositInput] = useState<string>(() => {
+    return order.deposit ? String(order.deposit) : '';
+  });
+  const [isSavingDeposit, setIsSavingDeposit] = useState(false);
+
+  const totalSales = computeOrderNumbers(order).sales;
+  const existingDeposit = Math.max(0, Number(order.deposit) || 0);
+  const rawDepositDigits = depositInput.replace(/[^0-9]/g, '');
+  const isFullTransferQuickMode = existingDeposit === 0 && rawDepositDigits === '' && totalSales > 0;
+  const currentDepositNum = Number(rawDepositDigits) || 0;
+  const remainingBalance = Math.max(0, totalSales - currentDepositNum);
+
+  const handleSave = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setIsSaving(true);
+    const resolved = resolvePrimaryAndBackupPhones(waPhone, customerPhone);
+    await onSavePhones(order.id, resolved.phone, resolved.customerPhone);
+    setIsSaving(false);
+    onClose();
+  };
+
+  const handleSaveDeposit = async (overrideAmount?: number) => {
+    setIsSavingDeposit(true);
+    const amount =
+      typeof overrideAmount === 'number'
+        ? Math.max(0, overrideAmount)
+        : isFullTransferQuickMode
+        ? totalSales
+        : Number(rawDepositDigits) || 0;
+    await onSaveDeposit(order.id, amount);
+    setIsSavingDeposit(false);
+    onClose();
+  };
+
+  return (
+    <BaseModal
+      isOpen={isOpen}
+      onClose={onClose}
+      title="ຈັດການອໍເດີ"
+      maxWidth="max-w-[21rem]"
+      width="w-full"
+      bodyClassName="p-4 flex flex-col gap-3"
+    >
+      {/* Quick Phone Input Box (Editable only when allowed) */}
+      {canEditPhones ? (
+      <div className="bg-gradient-to-b from-sky-50/80 to-blue-50/50 dark:from-sky-950/30 dark:to-blue-950/20 p-3.5 rounded-2xl border border-sky-200/80 dark:border-sky-800/50 flex flex-col gap-2.5 shadow-sm">
+        <div className="flex items-center justify-between">
+          <span className="flex items-center gap-1.5 text-xs font-bold text-sky-800 dark:text-sky-300">
+            <TruckIcon className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <span>ເບີຂົນສົ່ງ / ສຳຮອງ</span>
+          </span>
+          {order.customer_phone ? (
+            <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300 bg-sky-100 dark:bg-sky-500/20 px-2 py-0.5 rounded-full border border-sky-300/60 dark:border-sky-500/30">
+              ບັນທຶກແລ້ວ
+            </span>
+          ) : (
+            <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-200/60 dark:border-amber-500/30">
+              ຍັງບໍ່ມີເບີຂົນສົ່ງ
+            </span>
+          )}
+        </div>
+
+        {/* Input + Save Button */}
+        <div className="flex items-center gap-2">
+          <input
+            type="tel"
+            inputMode="numeric"
+            value={customerPhone}
+            onChange={(e) => setCustomerPhone(e.target.value)}
+            onBlur={() => setCustomerPhone(prev => normalizeLaoPhone(prev))}
+            placeholder="ໃສ່ເບີ 20XXXXXXXX..."
+            className="flex-1 min-w-0 px-3 py-2 text-sm font-semibold bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500 text-slate-800 dark:text-slate-100 placeholder-slate-400 shadow-sm"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleSave();
+              }
+            }}
+          />
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={handleSave}
+            className="px-3.5 py-2 bg-sky-600 hover:bg-sky-700 active:scale-95 text-white text-xs font-bold rounded-xl shadow-md shadow-sky-500/20 transition-all disabled:opacity-50 whitespace-nowrap flex items-center gap-1"
+          >
+            {isSaving ? (
+              <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+            ) : (
+              <CheckIcon className="w-4 h-4 stroke-[2.5]" />
+            )}
+            <span>ບັນທຶກ</span>
+          </button>
+        </div>
+
+        {/* Info & WhatsApp section */}
+        <div className="pt-1.5 border-t border-sky-100 dark:border-sky-900/40 flex flex-col gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 truncate">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512" fill="currentColor" className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0">
+                <path d="M380.9 97.1C339 55.1 283.2 32 223.9 32c-122.4 0-222 99.6-222 222 0 39.1 10.2 77.3 29.6 111L0 480l117.7-30.9c32.4 17.7 68.9 27 106.1 27h.1c122.3 0 224.1-99.6 224.1-222 0-59.3-25.2-115-67.1-157zm-157 341.6c-33.2 0-65.7-8.9-94-25.7l-6.7-4-69.8 18.3L72 359.2l-4.4-7c-18.5-29.4-28.2-63.3-28.2-98.2 0-101.7 82.8-184.5 184.6-184.5 49.3 0 95.6 19.2 130.4 54.1 34.8 34.9 56.2 81.2 56.1 130.5 0 101.8-84.9 184.6-186.6 184.6zm101.2-138.2c-5.5-2.8-32.8-16.2-37.9-18-5.1-1.9-8.8-2.8-12.5 2.8-3.7 5.6-14.3 18-17.6 21.8-3.2 3.7-6.5 4.2-12 1.4-32.6-16.3-54-29.1-75.5-66-5.7-9.8 5.7-9.1 16.3-30.3 1.8-3.7.9-6.9-.5-9.7-1.4-2.8-12.5-30.1-17.1-41.2-4.5-10.8-9.1-9.3-12.5-9.5-3.2-.2-6.9-.2-10.6-.2-3.7 0-9.7 1.4-14.8 6.9-5.1 5.6-19.4 19-19.4 46.3 0 27.3 19.9 53.7 22.6 57.4 2.8 3.7 39.1 59.7 94.8 83.8 35.2 15.2 49 16.5 66.6 13.9 10.7-1.6 32.8-13.4 37.4-26.4 4.6-13 4.6-24.1 3.2-26.4-1.3-2.5-5-3.9-10.5-6.6z" />
+              </svg>
+              <span className="text-emerald-600 dark:text-emerald-400 font-bold">WA ຫຼັກ:</span>
+              <span className="font-mono text-slate-700 dark:text-slate-300 font-semibold">{waPhone || '—'}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowEditWa(!showEditWa)}
+              className="text-emerald-600 dark:text-emerald-400 hover:underline text-[10px] font-semibold shrink-0"
+            >
+              {showEditWa ? 'ເຊື່ອງ' : 'ແກ້ໄຂເບີ WA'}
+            </button>
+          </div>
+
+          {showEditWa && (
+            <div className="mt-1 flex items-center gap-2">
+              <input
+                type="tel"
+                value={waPhone}
+                onChange={(e) => setWaPhone(e.target.value)}
+                onBlur={() => setWaPhone(prev => normalizeLaoPhone(prev))}
+                placeholder="ເບີ WhatsApp (20XXXXXXXX)"
+                className="flex-1 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-800 dark:text-slate-100 font-medium"
+              />
+              <button
+                type="button"
+                onClick={handleSave}
+                className="px-2.5 py-1.5 bg-emerald-600 text-white text-[11px] font-bold rounded-lg hover:bg-emerald-700 active:scale-95"
+              >
+                ບັນທຶກ
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+      ) : (
+        <div className="bg-slate-50 dark:bg-slate-800/70 px-3.5 py-2.5 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+          <span className="shrink-0">🔒</span>
+          <span>
+            ອໍເດີເກົ່າ / ອໍເດີຂອງຜູ້ອື່ນ — ສາມາດ <strong>ເພີ່ມມັດຈຳ</strong>, ເບິ່ງບິນ ແລະ ປ່ຽນສະຖານະໄດ້ (ແກ້ໄຂລາຍການ/ລາຄາ/ເບີໂທບໍ່ໄດ້)
+          </span>
+        </div>
+      )}
+
+      {/* Quick Deposit Input Box */}
+      <div className="bg-gradient-to-b from-amber-50/80 to-orange-50/50 dark:from-amber-950/30 dark:to-orange-950/20 p-3.5 rounded-2xl border border-amber-200/80 dark:border-amber-800/50 flex flex-col gap-2.5 shadow-sm">
+        <div className="flex items-center justify-between">
+          <span className="flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+            <BanknotesIcon className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+            <span>ໂອນເງິນມັດຈຳ</span>
+          </span>
+          {Number(order.deposit) > 0 ? (
+            <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-500/20 px-2 py-0.5 rounded-full border border-amber-300/60 dark:border-amber-500/30 tabular-nums">
+              ມັດຈຳ: {Number(order.deposit).toLocaleString()} ₭
+            </span>
+          ) : (
+            <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full border border-slate-200 dark:border-slate-700">
+              ຍັງບໍ່ມີມັດຈຳ
+            </span>
+          )}
+        </div>
+
+        {/* Input + Save / Full-Transfer Button */}
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1 min-w-0">
+            <input
+              type="text"
+              inputMode="numeric"
+              value={rawDepositDigits ? Number(rawDepositDigits).toLocaleString('en-US') : ''}
+              onChange={(e) => {
+                const raw = e.target.value.replace(/[^0-9]/g, '');
+                setDepositInput(raw);
+              }}
+              placeholder={isFullTransferQuickMode ? 'ໃສ່ມັດຈຳ ຫຼື ກົດໂອນເຕັມ...' : 'ໃສ່ຈຳນວນເງິນມັດຈຳ...'}
+              className="w-full px-3 py-2 pr-7 text-sm font-bold bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 text-slate-800 dark:text-slate-100 placeholder-slate-400 shadow-sm text-right tabular-nums"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleSaveDeposit();
+                }
+              }}
+            />
+            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-amber-600 dark:text-amber-400 pointer-events-none">
+              ₭
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={isSavingDeposit}
+            onClick={() => handleSaveDeposit()}
+            className={`px-3.5 py-2 active:scale-95 text-white text-xs font-bold rounded-xl shadow-md transition-all disabled:opacity-50 whitespace-nowrap flex items-center gap-1 cursor-pointer ${
+              isFullTransferQuickMode
+                ? 'bg-emerald-500 hover:bg-emerald-600 shadow-emerald-500/25'
+                : 'bg-amber-500 hover:bg-amber-600 shadow-amber-500/20'
+            }`}
+          >
+            {isSavingDeposit ? (
+              <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+            ) : (
+              <CheckIcon className="w-4 h-4 stroke-[2.5]" />
+            )}
+            <span>{isFullTransferQuickMode ? 'ໂອນເຕັມ' : 'ບັນທຶກ'}</span>
+          </button>
+        </div>
+
+        {/* One-tap Full Transfer shortcut when order already has a partial deposit */}
+        {existingDeposit > 0 && existingDeposit < totalSales && (
+          <button
+            type="button"
+            disabled={isSavingDeposit}
+            onClick={() => handleSaveDeposit(totalSales)}
+            className="w-full py-1.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 border border-emerald-200/80 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50"
+          >
+            <CheckIcon className="w-3.5 h-3.5 stroke-[2.5]" />
+            <span>ໂອນເຕັມຈຳນວນ ({totalSales.toLocaleString()} ₭)</span>
+          </button>
+        )}
+
+        {/* Info */}
+        <div className="pt-1.5 border-t border-amber-100 dark:border-amber-900/40 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+          <span>
+            ຍອດລວມ: <strong className="font-mono text-slate-700 dark:text-slate-200">{totalSales.toLocaleString()} ₭</strong>
+          </span>
+          <span>
+            ຍັງເຫຼືອ: <strong className={`font-mono ${remainingBalance > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{remainingBalance > 0 ? `${remainingBalance.toLocaleString()} ₭` : 'ຄົບແລ້ວ'}</strong>
+          </span>
+        </div>
+      </div>
+
+      <div className="border-t border-slate-100 dark:border-slate-800 my-0.5" />
+
+      {/* Action buttons */}
+      <div className="flex flex-col gap-2">
+        {onSplitOrder && (
+          <button
+            type="button"
+            onClick={() => { onClose(); onSplitOrder(); }}
+            className="w-full flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl text-sm font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 transition-colors border border-indigo-200/70 dark:border-indigo-500/30 shadow-sm cursor-pointer"
+          >
+            <ScissorsIcon className="w-4 h-4" /> ແຍກອໍເດີ (Split Order)
+          </button>
+        )}
+        {onEdit && (
+          <button
+            onClick={() => { onClose(); onEdit(); }}
+            className="w-full flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-200 bg-amber-50 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 hover:text-amber-700 dark:hover:text-amber-400 transition-colors border border-amber-100/50 dark:border-amber-500/20 shadow-sm"
+          >
+            <PencilIcon className="w-4 h-4" /> ແກ້ໄຂລາຍການທັງໝົດ
+          </button>
+        )}
+        <button
+          onClick={() => { onClose(); onViewBill(); }}
+          className="w-full flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-200 bg-teal-50 dark:bg-teal-500/10 hover:bg-teal-100 dark:hover:bg-teal-500/20 hover:text-teal-700 dark:hover:text-teal-400 transition-colors border border-teal-100/50 dark:border-teal-500/20 shadow-sm"
+        >
+          <EyeIcon className="w-4 h-4" /> ເບິ່ງບິນ
+        </button>
+        {onDelete && (
+          <button
+            onClick={() => { onClose(); onDelete(); }}
+            className="w-full flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl text-sm font-bold text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-colors border border-rose-100/50 dark:border-rose-500/20 shadow-sm"
+          >
+            <TrashIcon className="w-4 h-4" /> ລຶບອໍເດີ
+          </button>
+        )}
+      </div>
+    </BaseModal>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// ULTRA-FAST ZERO-ALLOCATION ORDER SEARCH MATCHER (Sub-Millisecond Speed)
+// ═══════════════════════════════════════════════════════════════════════

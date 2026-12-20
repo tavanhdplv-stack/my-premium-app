@@ -1,0 +1,1075 @@
+// app/lib/authUtils.ts
+// Authentication and account management backed directly by Supabase `notes` table (`___SHOP_USER_*`, `___STAFF_LOGIN_*`).
+
+import { supabase, syncSupabaseRealtimeAuth } from '@/app/lib/supabase';
+import { getDefaultPermissionsForRole } from '@/app/lib/staffUtils';
+import { fetchWithTimeout } from '@/app/lib/fetchWithTimeout';
+import { getAdminSessionJwt, setAdminSessionJwt } from '@/app/lib/sessionToken';
+
+export const SESSION_KEY = 'admin_phone_session';
+export const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days session
+const USER_NOTE_PREFIX = '___SHOP_USER_';
+const STAFF_LOGIN_PREFIX = '___STAFF_LOGIN_';
+const PRIMARY_ADMIN_PHONE = '2055796816';
+const AUTH_SESSION_URL = (() => {
+  const base = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  return base ? `${base}/functions/v1/auth-session` : '';
+})();
+const SUPABASE_ANON_KEY = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+
+let authSessionUnavailableUntil = 0;
+
+type EdgeAuthResult<T = any> =
+  | { kind: 'ok'; data: T }
+  | { kind: 'rejected'; status: number; error: string }
+  | { kind: 'unavailable' };
+
+/**
+ * Calls the Supabase `auth-session` Edge Function in Dual-Mode:
+ * - Returns `ok` when the server accepts the request (and issues/verifies a signed HS256 JWT).
+ * - Returns `rejected` on explicit 4xx auth/rate-limit rejections (never bypassed by legacy fallback).
+ * - Returns `unavailable` ONLY when the Edge Function is not deployed yet (404/5xx/network error),
+ *   allowing zero-downtime fallback to the legacy `notes` table before RLS cutover.
+ */
+async function callAuthSessionEdge<T = any>(
+  action: string,
+  payload: Record<string, unknown> = {},
+  opts?: { token?: string | null; bypassUnavailableCache?: boolean }
+): Promise<EdgeAuthResult<T>> {
+  if (!AUTH_SESSION_URL || !SUPABASE_ANON_KEY) {
+    return { kind: 'unavailable' };
+  }
+  if (!opts?.bypassUnavailableCache && Date.now() < authSessionUnavailableUntil) {
+    return { kind: 'unavailable' };
+  }
+
+  const bearer = opts?.token || getAdminSessionJwt() || SUPABASE_ANON_KEY;
+  try {
+    const res = await fetchWithTimeout(
+      AUTH_SESSION_URL,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${bearer}`,
+        },
+        body: JSON.stringify({ action, ...payload }),
+      },
+      8_000
+    );
+
+    if (res.status === 404 || res.status >= 500) {
+      authSessionUnavailableUntil = Date.now() + 5 * 60_000;
+      return { kind: 'unavailable' };
+    }
+
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) {
+      authSessionUnavailableUntil = 0;
+      return { kind: 'ok', data: data as T };
+    }
+
+    return {
+      kind: 'rejected',
+      status: res.status,
+      error: typeof data?.error === 'string' && data.error ? data.error : 'Authentication rejected',
+    };
+  } catch {
+    authSessionUnavailableUntil = Date.now() + 5 * 60_000;
+    return { kind: 'unavailable' };
+  }
+}
+
+export type StaffRole = 'sales' | 'warehouse' | 'manager';
+
+export interface StaffPermissions {
+  canViewCostProfit: boolean;
+  canViewWallet: boolean;
+  canViewDashboard: boolean;
+  canDeleteOrder: boolean;
+  canManageStock: boolean;
+  canManageExpenses: boolean;
+  canManageAgents: boolean;
+  canEditOtherOrders?: boolean;
+}
+
+export interface UserAccount {
+  phone: string;
+  shopName: string;
+  shopSlug: string;
+  pinHash: string;
+  createdAt: string;
+  allowStorefront?: boolean;
+  allowChatRoom?: boolean;
+  dbLimitMb?: number;
+  imgLimitMb?: number;
+  excessFeeLak?: number;
+  superAdminOriginPhone?: string;
+  isStaff?: boolean;
+  staffId?: string;
+  staffName?: string;
+  staffRole?: StaffRole;
+  staffPermissions?: StaffPermissions;
+  ownerPhone?: string;
+}
+
+export function cleanPhoneNumber(raw: string): string {
+  let cleaned = (raw || '').replace(/\D/g, '');
+  if (cleaned.startsWith('856')) cleaned = cleaned.substring(3);
+  if (cleaned.startsWith('0')) cleaned = cleaned.substring(1);
+  if (cleaned.length === 8) cleaned = '20' + cleaned;
+  return cleaned;
+}
+
+export async function hashPin(pin: string, salt: string = 'preorder_salt_'): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + pin));
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function verifyPinWithSalts(pin: string, storedHash: string, salts: string[]): Promise<boolean> {
+  if (!storedHash) return false;
+  for (const s of salts) {
+    const h = await hashPin(pin, s);
+    if (h === storedHash) return true;
+  }
+  return false;
+}
+
+function normalizeOwnerAccount(acc: any, noteTitle?: string): UserAccount {
+  const rawPhone = acc?.phone || (noteTitle ? noteTitle.replace(USER_NOTE_PREFIX, '') : '');
+  const phone = cleanPhoneNumber(String(rawPhone));
+  const rawSlug = String(acc?.shopSlug || '').trim().toLowerCase();
+  const shopSlug =
+    rawSlug === 'namfon' || phone === PRIMARY_ADMIN_PHONE || rawSlug === PRIMARY_ADMIN_PHONE
+      ? 'namfon'
+      : rawSlug || `shop_${phone.slice(-6)}`;
+  return {
+    phone,
+    shopName: String(acc?.shopName || (shopSlug === 'namfon' ? 'ຮ້ານ ນໍ້າຝົນ' : 'PreOrder')),
+    shopSlug,
+    pinHash: String(acc?.pinHash || ''),
+    createdAt: String(acc?.createdAt || new Date().toISOString()),
+    allowStorefront: shopSlug === 'namfon' ? true : Boolean(acc?.allowStorefront),
+    allowChatRoom: shopSlug === 'namfon' || phone === PRIMARY_ADMIN_PHONE ? true : Boolean(acc?.allowChatRoom),
+    dbLimitMb: Number(acc?.dbLimitMb) || (shopSlug === 'namfon' ? 500 : 50),
+    imgLimitMb: Number(acc?.imgLimitMb) || (shopSlug === 'namfon' ? 1000 : 100),
+    excessFeeLak: acc?.excessFeeLak !== undefined ? Number(acc.excessFeeLak) : (shopSlug === 'namfon' ? 0 : 50000),
+  };
+}
+
+function formatAuthDbError(err: any): string {
+  const msg = String(err?.message || err || '').toLowerCase();
+  if (
+    msg.includes('exceed_') ||
+    msg.includes('egress') ||
+    msg.includes('restricted') ||
+    msg.includes('quota') ||
+    msg.includes('402')
+  ) {
+    return 'ຖານຂໍ້ມູນ Supabase ຖືກຈຳກັດຊົ່ວຄາວ (ໂຄຕ້າ Cached Egress / ການໃຊ້ງານເຕັມ) ກະລຸນາກວດສອບໃນ Supabase Dashboard';
+  }
+  return 'ບໍ່ສາມາດເຊື່ອມຕໍ່ຖານຂໍ້ມູນໄດ້ ກະລຸນາລອງໃໝ່ອີກຄັ້ງ';
+}
+
+async function fetchOwnerNoteRow(
+  phoneRaw: string,
+  throwOnError = false
+): Promise<{ id: any; title: string; account: UserAccount } | null> {
+  const clean = cleanPhoneNumber(phoneRaw);
+  if (!clean) return null;
+
+  const { data: exact, error: exactErr } = await supabase
+    .from('notes')
+    .select('id, title, content')
+    .eq('title', `${USER_NOTE_PREFIX}${clean}`)
+    .maybeSingle();
+
+  if (exactErr && throwOnError) throw exactErr;
+
+  if (exact?.content) {
+    try {
+      return { id: exact.id, title: exact.title, account: normalizeOwnerAccount(JSON.parse(exact.content), exact.title) };
+    } catch {}
+  }
+
+  const { data: allRows, error: allErr } = await supabase
+    .from('notes')
+    .select('id, title, content')
+    .like('title', `${USER_NOTE_PREFIX}%`);
+
+  if (allErr && throwOnError) throw allErr;
+
+  for (const row of allRows || []) {
+    if (!row?.content) continue;
+    try {
+      const parsed = normalizeOwnerAccount(JSON.parse(row.content), row.title);
+      if (parsed.phone === clean) {
+        return { id: row.id, title: row.title, account: parsed };
+      }
+    } catch {}
+  }
+  return null;
+}
+
+export function getStaffLoginNoteTitles(phoneRaw: string): string[] {
+  const clean = cleanPhoneNumber(phoneRaw);
+  if (!clean) return [];
+  return [`${STAFF_LOGIN_PREFIX}${clean}___`, `${STAFF_LOGIN_PREFIX}${clean}`];
+}
+
+async function fetchStaffLoginRow(
+  phoneRaw: string,
+  throwOnError = false
+): Promise<any | null> {
+  const clean = cleanPhoneNumber(phoneRaw);
+  if (!clean) return null;
+
+  const titles = getStaffLoginNoteTitles(clean);
+  const { data: exactRows, error: exactErr } = await supabase
+    .from('notes')
+    .select('title, content')
+    .in('title', titles);
+
+  if (exactErr && throwOnError) throw exactErr;
+
+  if (Array.isArray(exactRows) && exactRows.length > 0) {
+    // Prefer canonical ___STAFF_LOGIN_<phone>___ format when both exist
+    const preferred =
+      exactRows.find((r) => r.title === titles[0] && r.content) ||
+      exactRows.find((r) => r.content);
+    if (preferred?.content) {
+      try {
+        return JSON.parse(preferred.content);
+      } catch {}
+    }
+  }
+
+  // Fallback 1: scan ___STAFF_LOGIN_% notes for normalized phone match
+  const { data: loginRows, error: loginErr } = await supabase
+    .from('notes')
+    .select('title, content')
+    .like('title', `${STAFF_LOGIN_PREFIX}%`);
+
+  if (loginErr && throwOnError) throw loginErr;
+
+  for (const row of loginRows || []) {
+    if (!row?.content) continue;
+    try {
+      const parsed = JSON.parse(row.content);
+      if (parsed && cleanPhoneNumber(String(parsed.phone || '')) === clean) {
+        return parsed;
+      }
+    } catch {}
+  }
+
+  // Fallback 2: scan ___STAFF_ROSTER_% notes in case login note was missing/out-of-sync
+  const { data: rosterRows, error: rosterErr } = await supabase
+    .from('notes')
+    .select('title, content')
+    .like('title', '___STAFF_ROSTER_%');
+
+  if (rosterErr && throwOnError) throw rosterErr;
+
+  for (const row of rosterRows || []) {
+    if (!row?.content) continue;
+    try {
+      const list = JSON.parse(row.content);
+      if (!Array.isArray(list)) continue;
+      const found = list.find(
+        (m: any) => m && cleanPhoneNumber(String(m.phone || '')) === clean
+      );
+      if (found) return found;
+    } catch {}
+  }
+
+  return null;
+}
+
+export async function loginAdminOrStaff(
+  phoneRaw: string,
+  pinRaw: string
+): Promise<{ success: boolean; error?: string; account?: UserAccount }> {
+  const clean = cleanPhoneNumber(phoneRaw);
+  const cleanPin = (pinRaw || '').replace(/\D/g, '');
+  if (!clean || clean.length < 8 || cleanPin.length < 4) {
+    return { success: false, error: 'ກະລຸນາໃສ່ເບີໂທ ແລະ ລະຫັດ PIN ໃຫ້ຖືກຕ້ອງ' };
+  }
+
+  try {
+    // 0. Prefer server-verified Auth Session Edge Function when deployed (issues signed HS256 JWT + server rate limiting)
+    const edgeRes = await callAuthSessionEdge<{ ok: true; token: string; account: UserAccount }>(
+      'login_admin',
+      { phone: clean, pin: cleanPin },
+      { token: SUPABASE_ANON_KEY, bypassUnavailableCache: true }
+    );
+    if (edgeRes.kind === 'ok' && edgeRes.data.token && edgeRes.data.account) {
+      setAdminSessionJwt(edgeRes.data.token);
+      syncSupabaseRealtimeAuth(edgeRes.data.token);
+      return { success: true, account: edgeRes.data.account };
+    }
+    if (edgeRes.kind === 'rejected') {
+      return { success: false, error: edgeRes.error };
+    }
+    // Edge Function unavailable (pre-cutover): clear any stale JWT and fall back to legacy notes auth
+    setAdminSessionJwt(null);
+    syncSupabaseRealtimeAuth(null);
+
+    // 1. Check Shop Owner Account
+    const ownerRow = await fetchOwnerNoteRow(clean, true);
+    if (ownerRow) {
+      const valid = await verifyPinWithSalts(cleanPin, ownerRow.account.pinHash, [
+        `preorder_salt_${clean}_`,
+        'preorder_salt_',
+      ]);
+      if (!valid) {
+        return { success: false, error: 'ລະຫັດ PIN ບໍ່ຖືກຕ້ອງ!' };
+      }
+      const acc = { ...ownerRow.account, pinHash: '' };
+      if (acc.shopSlug === 'namfon' || acc.phone === PRIMARY_ADMIN_PHONE) {
+        acc.superAdminOriginPhone = PRIMARY_ADMIN_PHONE;
+      }
+      return { success: true, account: acc };
+    }
+
+    // 2. Check Staff Account (supports ___STAFF_LOGIN_<phone>___, legacy key, and roster fallback)
+    const staff = await fetchStaffLoginRow(clean, true);
+
+    if (staff) {
+      if (staff.status === 'paused') {
+        return { success: false, error: 'ບັນຊີພະນັກງານນີ້ຖືກລະງັບຊົ່ວຄາວ ກະລຸນາຕິດຕໍ່ເຈົ້າຂອງຮ້ານ' };
+      }
+      const storedPhoneClean = cleanPhoneNumber(String(staff.phone || clean));
+      const salts = Array.from(
+        new Set([
+          `staff_salt_${clean}_`,
+          ...(storedPhoneClean ? [`staff_salt_${storedPhoneClean}_`] : []),
+          `preorder_salt_${clean}_`,
+          'preorder_salt_',
+        ])
+      );
+      const valid = await verifyPinWithSalts(cleanPin, String(staff.pinHash || ''), salts);
+      if (!valid) {
+        return { success: false, error: 'ລະຫັດ PIN ບໍ່ຖືກຕ້ອງ!' };
+      }
+      const role = (['sales', 'warehouse', 'manager'].includes(staff.role) ? staff.role : 'sales') as StaffRole;
+      return {
+        success: true,
+        account: {
+          phone: clean,
+          shopName: staff.shopName || 'PreOrder',
+          shopSlug: staff.shopSlug || 'namfon',
+          pinHash: '',
+          createdAt: staff.createdAt || new Date().toISOString(),
+          allowStorefront: false,
+          allowChatRoom: false,
+          isStaff: true,
+          staffId: staff.id || staff.staffId,
+          staffName: staff.name || 'ພະນັກງານ',
+          staffRole: role,
+          staffPermissions: { ...getDefaultPermissionsForRole(role), ...(staff.permissions || {}) },
+          ownerPhone: staff.ownerPhone || '',
+        },
+      };
+    }
+
+    return { success: false, error: 'ບໍ່ພົບເບີໂທລະສັບນີ້ໃນລະບົບ ກະລຸນາຕິດຕໍ່ແອັດມິນ' };
+  } catch (err) {
+    return { success: false, error: formatAuthDbError(err) };
+  }
+}
+
+export async function verifyExistingAdminSession(): Promise<{
+  valid: boolean;
+  networkError?: boolean;
+  account?: UserAccount;
+}> {
+  if (typeof window === 'undefined') return { valid: false };
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return { valid: false };
+    const session = JSON.parse(raw);
+    if (!session?.phone || Date.now() - Number(session.ts || 0) >= SESSION_TTL) {
+      return { valid: false };
+    }
+    const clean = cleanPhoneNumber(session.phone);
+
+    // If a signed session JWT is stored, verify against auth-session Edge Function first
+    const existingJwt = getAdminSessionJwt();
+    if (existingJwt) {
+      const edgeRes = await callAuthSessionEdge<{ ok: true; account: UserAccount }>(
+        'verify_session',
+        {},
+        { token: existingJwt, bypassUnavailableCache: true }
+      );
+      if (edgeRes.kind === 'ok' && edgeRes.data.account) {
+        syncSupabaseRealtimeAuth(existingJwt);
+        return { valid: true, account: edgeRes.data.account };
+      }
+      if (edgeRes.kind === 'rejected' && (edgeRes.status === 401 || edgeRes.status === 403)) {
+        setAdminSessionJwt(null);
+        syncSupabaseRealtimeAuth(null);
+        return { valid: false };
+      }
+    } else {
+      // If auth-session Edge Function is active, require a signed JWT so RLS-protected tables never render empty
+      const probe = await callAuthSessionEdge<{ ok: true; allowed: boolean }>(
+        'check_storefront_allowed',
+        { shopSlug: 'namfon' },
+        { token: SUPABASE_ANON_KEY }
+      );
+      if (probe.kind === 'ok') {
+        return { valid: false };
+      }
+    }
+
+    if (session.isStaff) {
+      const staff = await fetchStaffLoginRow(clean, true);
+      if (!staff) return { valid: false };
+      if (staff.status === 'paused') return { valid: false };
+      const role = (['sales', 'warehouse', 'manager'].includes(staff.role) ? staff.role : 'sales') as StaffRole;
+      return {
+        valid: true,
+        account: {
+          phone: clean,
+          shopName: staff.shopName || session.shopName || 'PreOrder',
+          shopSlug: staff.shopSlug || session.shopSlug || 'namfon',
+          pinHash: '',
+          createdAt: staff.createdAt || new Date().toISOString(),
+          allowStorefront: false,
+          allowChatRoom: false,
+          isStaff: true,
+          staffId: staff.id || staff.staffId,
+          staffName: staff.name || 'ພະນັກງານ',
+          staffRole: role,
+          staffPermissions: { ...getDefaultPermissionsForRole(role), ...(staff.permissions || {}) },
+          ownerPhone: staff.ownerPhone || '',
+        },
+      };
+    }
+
+    const ownerRow = await fetchOwnerNoteRow(clean, true);
+    if (!ownerRow) return { valid: false };
+    const acc = { ...ownerRow.account, pinHash: '' };
+    if (localStorage.getItem('superAdminOriginPhone') === PRIMARY_ADMIN_PHONE || acc.shopSlug === 'namfon') {
+      acc.superAdminOriginPhone = PRIMARY_ADMIN_PHONE;
+    }
+    return { valid: true, account: acc };
+  } catch {
+    return { valid: true, networkError: true };
+  }
+}
+
+export async function impersonateShopSession(
+  shopSlug: string
+): Promise<{ success: boolean; error?: string; account?: UserAccount }> {
+  const existingJwt = getAdminSessionJwt();
+  if (existingJwt) {
+    const edgeRes = await callAuthSessionEdge<{ ok: true; token: string; account: UserAccount }>(
+      'impersonate_shop',
+      { shopSlug },
+      { token: existingJwt }
+    );
+    if (edgeRes.kind === 'ok' && edgeRes.data.token && edgeRes.data.account) {
+      setAdminSessionJwt(edgeRes.data.token);
+      syncSupabaseRealtimeAuth(edgeRes.data.token);
+      return { success: true, account: edgeRes.data.account };
+    }
+    if (edgeRes.kind === 'rejected') {
+      return { success: false, error: edgeRes.error };
+    }
+  }
+
+  const all = await listAllShopAccounts();
+  const target = all.find((a) => a.shopSlug === shopSlug);
+  if (!target) {
+    return { success: false, error: 'ບໍ່ພົບຮ້ານຄ້າທີ່ຕ້ອງການສະຫຼັບ' };
+  }
+  return { success: true, account: { ...target, pinHash: '', superAdminOriginPhone: PRIMARY_ADMIN_PHONE } };
+}
+
+export async function returnToPrimaryAdminSession(): Promise<{
+  success: boolean;
+  account?: UserAccount;
+}> {
+  const existingJwt = getAdminSessionJwt();
+  if (existingJwt) {
+    const edgeRes = await callAuthSessionEdge<{ ok: true; token: string; account: UserAccount }>(
+      'return_primary',
+      {},
+      { token: existingJwt }
+    );
+    if (edgeRes.kind === 'ok' && edgeRes.data.token && edgeRes.data.account) {
+      setAdminSessionJwt(edgeRes.data.token);
+      syncSupabaseRealtimeAuth(edgeRes.data.token);
+      return { success: true, account: edgeRes.data.account };
+    }
+    if (edgeRes.kind === 'rejected') {
+      return { success: false };
+    }
+  }
+
+  const row = await fetchOwnerNoteRow(PRIMARY_ADMIN_PHONE);
+  if (!row) return { success: false };
+  return { success: true, account: { ...row.account, pinHash: '', superAdminOriginPhone: PRIMARY_ADMIN_PHONE } };
+}
+
+export async function changeUserPin(
+  phoneRaw: string,
+  oldPin: string,
+  newPin: string
+): Promise<{ success: boolean; message: string }> {
+  if (newPin.length < 4 || newPin.length > 6) {
+    return { success: false, message: 'ລະຫັດ PIN ໃໝ່ຕ້ອງເປັນຕົວເລກ 4-6 ຕົວ' };
+  }
+  const existingJwt = getAdminSessionJwt();
+  if (existingJwt) {
+    const edgeRes = await callAuthSessionEdge<{ ok: true; message?: string }>(
+      'change_pin',
+      { oldPin, newPin },
+      { token: existingJwt }
+    );
+    if (edgeRes.kind === 'ok') {
+      return { success: true, message: edgeRes.data.message || 'ປ່ຽນລະຫັດ PIN ສຳເລັດຮຽບຮ້ຍແລ້ວ!' };
+    }
+    if (edgeRes.kind === 'rejected') {
+      return { success: false, message: edgeRes.error };
+    }
+  }
+
+  const clean = cleanPhoneNumber(phoneRaw);
+  const row = await fetchOwnerNoteRow(clean);
+  if (!row) {
+    return { success: false, message: 'ບໍ່ພົບບັນຊີຜູ້ໃຊ້' };
+  }
+  const valid = await verifyPinWithSalts(oldPin, row.account.pinHash, [
+    `preorder_salt_${clean}_`,
+    'preorder_salt_',
+  ]);
+  if (!valid) {
+    return { success: false, message: 'ລະຫັດ PIN ປັດຈຸບັນບໍ່ຖືກຕ້ອງ' };
+  }
+  const newHash = await hashPin(newPin, `preorder_salt_${clean}_`);
+  const updated = { ...row.account, pinHash: newHash };
+  const { error } = await supabase
+    .from('notes')
+    .update({ content: JSON.stringify(updated) })
+    .eq('id', row.id);
+  if (error) {
+    return { success: false, message: 'ບໍ່ສາມາດປ່ຽນລະຫັດ PIN ໄດ້' };
+  }
+  return { success: true, message: 'ປ່ຽນລະຫັດ PIN ສຳເລັດຮຽບຮ້ຍແລ້ວ!' };
+}
+
+export async function changeUserPhone(
+  currentPhoneRaw: string,
+  newPhoneRaw: string,
+  currentPin: string
+): Promise<{ success: boolean; message: string; updatedAccount?: UserAccount }> {
+  const cleanOld = cleanPhoneNumber(currentPhoneRaw);
+  const cleanNew = cleanPhoneNumber(newPhoneRaw);
+  if (!cleanNew || cleanNew.length < 8) {
+    return { success: false, message: 'ກະລຸນາໃສ່ເບີໂທລະສັບໃໝ່ໃຫ້ຖືກຕ້ອງ (ຢ່າງໜ້ອຍ 8 ຕົວເລກ)' };
+  }
+
+  const existingJwt = getAdminSessionJwt();
+  if (existingJwt) {
+    const edgeRes = await callAuthSessionEdge<{
+      ok: true;
+      token?: string;
+      message?: string;
+      account?: UserAccount;
+    }>('change_phone', { newPhone: cleanNew, currentPin }, { token: existingJwt });
+    if (edgeRes.kind === 'ok' && edgeRes.data.account) {
+      if (edgeRes.data.token) {
+        setAdminSessionJwt(edgeRes.data.token);
+        syncSupabaseRealtimeAuth(edgeRes.data.token);
+      }
+      if (typeof window !== 'undefined') {
+        const sessionStr = localStorage.getItem(SESSION_KEY);
+        if (sessionStr) {
+          try {
+            const sess = JSON.parse(sessionStr);
+            sess.phone = cleanNew;
+            localStorage.setItem(SESSION_KEY, JSON.stringify(sess));
+          } catch {}
+        }
+        localStorage.setItem('shopPhone', cleanNew);
+      }
+      return {
+        success: true,
+        message: edgeRes.data.message || 'ປ່ຽນເບີໂທລະສັບສຳເລັດຮຽບຮ້ຍແລ້ວ!',
+        updatedAccount: edgeRes.data.account,
+      };
+    }
+    if (edgeRes.kind === 'rejected') {
+      return { success: false, message: edgeRes.error };
+    }
+  }
+
+  const row = await fetchOwnerNoteRow(cleanOld);
+  if (!row) return { success: false, message: 'ບໍ່ພົບບັນຊີປັດຈຸບັນ' };
+
+  const valid = await verifyPinWithSalts(currentPin, row.account.pinHash, [
+    `preorder_salt_${cleanOld}_`,
+    'preorder_salt_',
+  ]);
+  if (!valid) return { success: false, message: 'ລະຫັດ PIN ບໍ່ຖືກຕ້ອງ' };
+
+  const existingNew = await fetchOwnerNoteRow(cleanNew);
+  if (existingNew && existingNew.id !== row.id) {
+    return { success: false, message: 'ເບີໂທໃໝ່ນີ້ມີບັນຊີແລ້ວ' };
+  }
+
+  const newPinHash = await hashPin(currentPin, `preorder_salt_${cleanNew}_`);
+  const updatedAcc: UserAccount = { ...row.account, phone: cleanNew, pinHash: newPinHash };
+  const { error } = await supabase
+    .from('notes')
+    .update({
+      title: `${USER_NOTE_PREFIX}${cleanNew}`,
+      content: JSON.stringify(updatedAcc),
+    })
+    .eq('id', row.id);
+
+  if (error) return { success: false, message: 'ບໍ່ສາມາດປ່ຽນເບີໂທໄດ້' };
+
+  if (typeof window !== 'undefined') {
+    const sessionStr = localStorage.getItem(SESSION_KEY);
+    if (sessionStr) {
+      try {
+        const sess = JSON.parse(sessionStr);
+        sess.phone = cleanNew;
+        localStorage.setItem(SESSION_KEY, JSON.stringify(sess));
+      } catch {}
+    }
+    localStorage.setItem('shopPhone', cleanNew);
+  }
+
+  return {
+    success: true,
+    message: 'ປ່ຽນເບີໂທລະສັບສຳເລັດຮຽບຮ້ຍແລ້ວ!',
+    updatedAccount: { ...updatedAcc, pinHash: '' },
+  };
+}
+
+export async function listAllShopAccounts(): Promise<UserAccount[]> {
+  const existingJwt = getAdminSessionJwt();
+  if (existingJwt) {
+    const edgeRes = await callAuthSessionEdge<{ ok: true; accounts: UserAccount[] }>(
+      'list_shops',
+      {},
+      { token: existingJwt }
+    );
+    if (edgeRes.kind === 'ok' && Array.isArray(edgeRes.data.accounts)) {
+      return edgeRes.data.accounts;
+    }
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('notes')
+      .select('title, content')
+      .like('title', `${USER_NOTE_PREFIX}%`);
+    if (error || !data) return [];
+    const list: UserAccount[] = [];
+    for (const row of data) {
+      if (!row?.content) continue;
+      try {
+        const acc = normalizeOwnerAccount(JSON.parse(row.content), row.title);
+        list.push({ ...acc, pinHash: '' });
+      } catch {}
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+export async function createNewShopAccount(params: {
+  phone: string;
+  pin: string;
+  shopName: string;
+  shopSlug?: string;
+  allowStorefront?: boolean;
+  allowChatRoom?: boolean;
+  dbLimitMb?: number;
+  imgLimitMb?: number;
+  excessFeeLak?: number;
+}): Promise<{ success: boolean; message: string; account?: UserAccount }> {
+  const cleanPhone = cleanPhoneNumber(params.phone);
+  if (!cleanPhone || cleanPhone.length < 8) {
+    return { success: false, message: 'ກະລຸນາໃສ່ເບີໂທລະສັບໃຫ້ຖືກຕ້ອງ (ຢ່າງໜ້ອຍ 8 ຕົວເລກ)' };
+  }
+  const trimmedName = (params.shopName || '').trim();
+  if (!trimmedName) {
+    return { success: false, message: 'ກະລຸນາໃສ່ຊື່ຮ້ານຄ້າໃໝ່' };
+  }
+  const cleanPin = (params.pin || '').replace(/\D/g, '');
+  if (cleanPin.length < 4 || cleanPin.length > 6) {
+    return { success: false, message: 'ລະຫັດ PIN ຕ້ອງເປັນຕົວເລກ 4 ຫາ 6 ຕົວ' };
+  }
+
+  const existingJwt = getAdminSessionJwt();
+  if (existingJwt) {
+    const edgeRes = await callAuthSessionEdge<{ ok: true; account: UserAccount }>(
+      'create_shop',
+      {
+        phone: cleanPhone,
+        pin: cleanPin,
+        shopName: trimmedName,
+        shopSlug: params.shopSlug,
+        allowStorefront: Boolean(params.allowStorefront),
+        allowChatRoom: Boolean(params.allowChatRoom),
+        dbLimitMb: params.dbLimitMb ?? 50,
+        imgLimitMb: params.imgLimitMb ?? 100,
+        excessFeeLak: params.excessFeeLak ?? 50000,
+      },
+      { token: existingJwt }
+    );
+    if (edgeRes.kind === 'ok' && edgeRes.data.account) {
+      return {
+        success: true,
+        message: `ສ້າງຮ້ານຄ້າ "${edgeRes.data.account.shopName}" (@${edgeRes.data.account.shopSlug}) ສຳເລັດແລ້ວ!`,
+        account: edgeRes.data.account,
+      };
+    }
+    if (edgeRes.kind === 'rejected') {
+      return { success: false, message: edgeRes.error };
+    }
+  }
+
+  const existing = await fetchOwnerNoteRow(cleanPhone);
+  if (existing) {
+    return { success: false, message: 'ເບີໂທລະສັບນີ້ມີໃນລະບົບແລ້ວ' };
+  }
+
+  const cleanSlug =
+    (params.shopSlug || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') ||
+    `shop_${cleanPhone.slice(-6)}`;
+  if (await isShopSlugTaken(cleanSlug)) {
+    return { success: false, message: 'ລະຫັດຮ້ານ (Shop Slug) ນີ້ມີຜູ້ໃຊ້ແລ້ວ' };
+  }
+
+  const pinHash = await hashPin(cleanPin, `preorder_salt_${cleanPhone}_`);
+  const newAcc: UserAccount = {
+    phone: cleanPhone,
+    shopName: trimmedName,
+    shopSlug: cleanSlug,
+    pinHash,
+    createdAt: new Date().toISOString(),
+    allowStorefront: Boolean(params.allowStorefront),
+    allowChatRoom: Boolean(params.allowChatRoom),
+    dbLimitMb: params.dbLimitMb ?? 50,
+    imgLimitMb: params.imgLimitMb ?? 100,
+    excessFeeLak: params.excessFeeLak ?? 50000,
+  };
+
+  const { error } = await supabase
+    .from('notes')
+    .insert([{ title: `${USER_NOTE_PREFIX}${cleanPhone}`, content: JSON.stringify(newAcc) }]);
+
+  if (error) {
+    return { success: false, message: 'ເກີດຂໍ້ຜິດພາດໃນການສ້າງຮ້ານຄ້າໃໝ່' };
+  }
+
+  return {
+    success: true,
+    message: `ສ້າງຮ້ານຄ້າ "${trimmedName}" (@${cleanSlug}) ສຳເລັດແລ້ວ!`,
+    account: { ...newAcc, pinHash: '' },
+  };
+}
+
+export async function adminToggleShopStorefront(
+  targetPhoneRaw: string,
+  allow: boolean
+): Promise<{ success: boolean; message: string; account?: UserAccount }> {
+  const cleanPhone = cleanPhoneNumber(targetPhoneRaw);
+  if (cleanPhone === PRIMARY_ADMIN_PHONE) {
+    return { success: false, message: 'ຮ້ານຄ້າຫຼັກເປີດໃຊ້ໜ້າຮ້ານອອນລາຍຢູ່ສະເໝີ' };
+  }
+  const existingJwt = getAdminSessionJwt();
+  if (existingJwt) {
+    const edgeRes = await callAuthSessionEdge<{ ok: true; account: UserAccount }>(
+      'admin_toggle_flag',
+      { targetPhone: cleanPhone, allowStorefront: allow },
+      { token: existingJwt }
+    );
+    if (edgeRes.kind === 'ok' && edgeRes.data.account) {
+      return {
+        success: true,
+        message: allow
+          ? `ເປີດສິດໜ້າຮ້ານອອນລາຍໃຫ້ຮ້ານ "${edgeRes.data.account.shopName}" ແລ້ວ!`
+          : `ປິດສິດໜ້າຮ້ານອອນລາຍຂອງຮ້ານ "${edgeRes.data.account.shopName}" ແລ້ວ!`,
+        account: edgeRes.data.account,
+      };
+    }
+    if (edgeRes.kind === 'rejected') {
+      return { success: false, message: edgeRes.error };
+    }
+  }
+  const row = await fetchOwnerNoteRow(cleanPhone);
+  if (!row) return { success: false, message: 'ບໍ່ພົບບັນຊີຮ້ານຄ້າ' };
+  const updated = { ...row.account, allowStorefront: allow };
+  const { error } = await supabase.from('notes').update({ content: JSON.stringify(updated) }).eq('id', row.id);
+  if (error) return { success: false, message: 'ບໍ່ສາມາດບັນທຶກສິດການເປີດໜ້າຮ້ານອອນລາຍໄດ້' };
+  return {
+    success: true,
+    message: allow
+      ? `ເປີດສິດໜ້າຮ້ານອອນລາຍໃຫ້ຮ້ານ "${updated.shopName}" ແລ້ວ!`
+      : `ປິດສິດໜ້າຮ້ານອອນລາຍຂອງຮ້ານ "${updated.shopName}" ແລ້ວ!`,
+    account: { ...updated, pinHash: '' },
+  };
+}
+
+export async function adminToggleShopChat(
+  targetPhoneRaw: string,
+  allow: boolean
+): Promise<{ success: boolean; message: string; account?: UserAccount }> {
+  const cleanPhone = cleanPhoneNumber(targetPhoneRaw);
+  if (cleanPhone === PRIMARY_ADMIN_PHONE) {
+    return { success: false, message: 'ຮ້ານຄ້າຫຼັກມີສິດເຂົ້າເຖິງຫ້ອງແຊັດຢູ່ສະເໝີ' };
+  }
+  const existingJwt = getAdminSessionJwt();
+  if (existingJwt) {
+    const edgeRes = await callAuthSessionEdge<{ ok: true; account: UserAccount }>(
+      'admin_toggle_flag',
+      { targetPhone: cleanPhone, allowChatRoom: allow },
+      { token: existingJwt }
+    );
+    if (edgeRes.kind === 'ok' && edgeRes.data.account) {
+      return {
+        success: true,
+        message: allow
+          ? `ເປີດສິດຫ້ອງແຊັດໃຫ້ຮ້ານ "${edgeRes.data.account.shopName}" ແລ້ວ!`
+          : `ປິດສິດຫ້ອງແຊັດຂອງຮ້ານ "${edgeRes.data.account.shopName}" ແລ້ວ!`,
+        account: edgeRes.data.account,
+      };
+    }
+    if (edgeRes.kind === 'rejected') {
+      return { success: false, message: edgeRes.error };
+    }
+  }
+  const row = await fetchOwnerNoteRow(cleanPhone);
+  if (!row) return { success: false, message: 'ບໍ່ພົບບັນຊີຮ້ານຄ້າ' };
+  const updated = { ...row.account, allowChatRoom: allow };
+  const { error } = await supabase.from('notes').update({ content: JSON.stringify(updated) }).eq('id', row.id);
+  if (error) return { success: false, message: 'ບໍ່ສາມາດບັນທຶກສິດຫ້ອງແຊັດໄດ້' };
+  return {
+    success: true,
+    message: allow
+      ? `ເປີດສິດຫ້ອງແຊັດໃຫ້ຮ້ານ "${updated.shopName}" ແລ້ວ!`
+      : `ປິດສິດຫ້ອງແຊັດຂອງຮ້ານ "${updated.shopName}" ແລ້ວ!`,
+    account: { ...updated, pinHash: '' },
+  };
+}
+
+export async function isStorefrontAllowedForShop(shopSlugRaw: string): Promise<boolean> {
+  const cleanSlug = (shopSlugRaw || 'namfon').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  if (
+    !cleanSlug ||
+    cleanSlug === 'namfon' ||
+    cleanSlug === 'main_settings' ||
+    cleanSlug === '2055796816' ||
+    cleanSlug === '02055796816'
+  ) {
+    return true;
+  }
+
+  try {
+    const edgeRes = await callAuthSessionEdge<{ ok: true; allowed: boolean }>(
+      'check_storefront_allowed',
+      { shopSlug: cleanSlug },
+      { token: SUPABASE_ANON_KEY }
+    );
+    if (edgeRes.kind === 'ok' && typeof edgeRes.data.allowed === 'boolean') {
+      return edgeRes.data.allowed;
+    }
+    const accounts = await listAllShopAccounts();
+    const matched = accounts.find((a) => a.shopSlug === cleanSlug);
+    return matched?.allowStorefront === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function adminUpdateShopQuota(params: {
+  targetPhoneRaw: string;
+  dbLimitMb: number;
+  imgLimitMb: number;
+  excessFeeLak: number;
+}): Promise<{ success: boolean; message: string; account?: UserAccount }> {
+  const cleanPhone = cleanPhoneNumber(params.targetPhoneRaw);
+  const existingJwt = getAdminSessionJwt();
+  if (existingJwt) {
+    const edgeRes = await callAuthSessionEdge<{ ok: true }>(
+      'admin_update_quota',
+      {
+        targetPhone: cleanPhone,
+        dbLimitMb: params.dbLimitMb,
+        imgLimitMb: params.imgLimitMb,
+        excessFeeLak: params.excessFeeLak,
+      },
+      { token: existingJwt }
+    );
+    if (edgeRes.kind === 'ok') {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('storageQuotaUpdated'));
+      }
+      return {
+        success: true,
+        message: 'ອັບເດດໂຄຕ້າພື້ນທີ່ຂອງຮ້ານຄ້າຮຽບຮ້ຍແລ້ວ!',
+      };
+    }
+    if (edgeRes.kind === 'rejected') {
+      return { success: false, message: edgeRes.error };
+    }
+  }
+  const row = await fetchOwnerNoteRow(cleanPhone);
+  if (!row) return { success: false, message: 'ບໍ່ພົບບັນຊີຮ້ານຄ້າ' };
+
+  const updated = {
+    ...row.account,
+    dbLimitMb: params.dbLimitMb,
+    imgLimitMb: params.imgLimitMb,
+    excessFeeLak: params.excessFeeLak,
+  };
+  const { error } = await supabase.from('notes').update({ content: JSON.stringify(updated) }).eq('id', row.id);
+  if (error) {
+    return { success: false, message: 'ບໍ່ສາມາດບັນທຶກການກຳນົດພື້ນທີ່ຮ້ານຄ້າໄດ້' };
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('storageQuotaUpdated'));
+  }
+  return {
+    success: true,
+    message: 'ອັບເດດໂຄຕ້າພື້ນທີ່ຂອງຮ້ານຄ້າຮຽບຮ້ຍແລ້ວ!',
+    account: { ...updated, pinHash: '' },
+  };
+}
+
+export async function getShopQuotaConfig(shopSlugRaw: string): Promise<{
+  dbLimitMb: number;
+  imgLimitMb: number;
+  excessFeeLak: number;
+  isPrimary: boolean;
+}> {
+  const cleanSlug = (shopSlugRaw || 'namfon').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  const isPrimary =
+    !cleanSlug ||
+    cleanSlug === 'namfon' ||
+    cleanSlug === 'main_settings' ||
+    cleanSlug === '2055796816' ||
+    cleanSlug === '02055796816';
+
+  const defaultCfg = {
+    dbLimitMb: isPrimary ? 500 : 50,
+    imgLimitMb: isPrimary ? 1000 : 100,
+    excessFeeLak: isPrimary ? 0 : 50000,
+    isPrimary,
+  };
+
+  try {
+    const existingJwt = getAdminSessionJwt();
+    if (existingJwt) {
+      const edgeRes = await callAuthSessionEdge<{
+        ok: true;
+        quota: { dbLimitMb: number; imgLimitMb: number; excessFeeLak: number; isPrimary: boolean };
+      }>('get_shop_quota', {}, { token: existingJwt });
+      if (edgeRes.kind === 'ok' && edgeRes.data.quota) {
+        return edgeRes.data.quota;
+      }
+    }
+    const accounts = await listAllShopAccounts();
+    const matched = accounts.find((a) =>
+      isPrimary ? a.shopSlug === 'namfon' || a.phone === PRIMARY_ADMIN_PHONE : a.shopSlug === cleanSlug
+    );
+    if (matched) {
+      return {
+        dbLimitMb: Number(matched.dbLimitMb) || defaultCfg.dbLimitMb,
+        imgLimitMb: Number(matched.imgLimitMb) || defaultCfg.imgLimitMb,
+        excessFeeLak: matched.excessFeeLak !== undefined ? Number(matched.excessFeeLak) : defaultCfg.excessFeeLak,
+        isPrimary,
+      };
+    }
+  } catch {}
+
+  return defaultCfg;
+}
+
+export async function adminResetShopPin(
+  targetPhoneRaw: string,
+  newPinRaw: string
+): Promise<{ success: boolean; message: string }> {
+  const cleanPhone = cleanPhoneNumber(targetPhoneRaw);
+  const cleanPin = (newPinRaw || '').replace(/\D/g, '');
+  if (cleanPin.length < 4 || cleanPin.length > 6) {
+    return { success: false, message: 'ລະຫັດ PIN ໃໝ່ຕ້ອງເປັນຕົວເລກ 4 ຫາ 6 ຕົວ' };
+  }
+  const existingJwt = getAdminSessionJwt();
+  if (existingJwt) {
+    const edgeRes = await callAuthSessionEdge<{ ok: true }>(
+      'admin_reset_pin',
+      { targetPhone: cleanPhone, newPin: cleanPin },
+      { token: existingJwt }
+    );
+    if (edgeRes.kind === 'ok') {
+      return { success: true, message: 'ປ່ຽນລະຫັດ PIN ຂອງຮ້ານຄ້າຮຽບຮ້ຍແລ້ວ!' };
+    }
+    if (edgeRes.kind === 'rejected') {
+      return { success: false, message: edgeRes.error };
+    }
+  }
+  const row = await fetchOwnerNoteRow(cleanPhone);
+  if (!row) return { success: false, message: 'ບໍ່ພົບບັນຊີຮ້ານຄ້າ' };
+  const newHash = await hashPin(cleanPin, `preorder_salt_${cleanPhone}_`);
+  const updated = { ...row.account, pinHash: newHash };
+  const { error } = await supabase.from('notes').update({ content: JSON.stringify(updated) }).eq('id', row.id);
+  if (error) return { success: false, message: 'ບໍ່ສາມາດບັນທຶກລະຫັດ PIN ໃໝ່ໄດ້' };
+  return { success: true, message: 'ປ່ຽນລະຫັດ PIN ຂອງຮ້ານຄ້າຮຽບຮ້ຍແລ້ວ!' };
+}
+
+export async function deleteShopAccount(
+  targetPhoneRaw: string
+): Promise<{ success: boolean; message: string }> {
+  const cleanPhone = cleanPhoneNumber(targetPhoneRaw);
+  if (cleanPhone === PRIMARY_ADMIN_PHONE) {
+    return { success: false, message: 'ບໍ່ສາມາດລຶບບັນຊີຮ້ານຄ້າຫຼັກຂອງຜູ້ດູແລລະບົບໄດ້' };
+  }
+  const existingJwt = getAdminSessionJwt();
+  if (existingJwt) {
+    const edgeRes = await callAuthSessionEdge<{ ok: true }>(
+      'delete_shop',
+      { targetPhone: cleanPhone },
+      { token: existingJwt }
+    );
+    if (edgeRes.kind === 'ok') {
+      return { success: true, message: 'ລຶບບັນຊີຮ້ານຄ້າອອກຈາກລະບົບຮຽບຮ້ຍແລ້ວ' };
+    }
+    if (edgeRes.kind === 'rejected') {
+      return { success: false, message: edgeRes.error };
+    }
+  }
+  const row = await fetchOwnerNoteRow(cleanPhone);
+  if (!row) return { success: false, message: 'ບໍ່ພົບບັນຊີຮ້ານຄ້າ' };
+  const { error } = await supabase.from('notes').delete().eq('id', row.id);
+  if (error) return { success: false, message: 'ເກີດຂໍ້ຜິດພາດໃນການລຶບບັນຊີຮ້ານຄ້າ' };
+  return { success: true, message: 'ລຶບບັນຊີຮ້ານຄ້າອອກຈາກລະບົບຮຽບຮ້ຍແລ້ວ' };
+}
+
+export async function getAdminContactPhone(): Promise<string> {
+  return PRIMARY_ADMIN_PHONE;
+}
+
+export async function isShopSlugTaken(slugRaw: string, excludePhoneRaw?: string): Promise<boolean> {
+  const cleanSlug = (slugRaw || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  if (!cleanSlug) return false;
+  try {
+    const excl = cleanPhoneNumber(excludePhoneRaw || '');
+    const accounts = await listAllShopAccounts();
+    return accounts.some((a) => a.shopSlug === cleanSlug && (!excl || a.phone !== excl));
+  } catch {
+    return false;
+  }
+}

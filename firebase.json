@@ -1,0 +1,250 @@
+{
+  "hosting": [
+    {
+      "target": "admin",
+      "public": "out-admin",
+      "cleanUrls": true,
+      "ignore": [
+        "firebase.json",
+        "**/.*",
+        "**/node_modules/**"
+      ],
+      "rewrites": [
+        {
+          "source": "/shipping",
+          "destination": "/shipping.html"
+        },
+        {
+          "source": "/shipping/**",
+          "destination": "/shipping.html"
+        },
+        {
+          "source": "/order-items",
+          "destination": "/order-items.html"
+        },
+        {
+          "source": "/order-items/**",
+          "destination": "/order-items.html"
+        },
+        {
+          "source": "/shop-manager",
+          "destination": "/shop-manager.html"
+        },
+        {
+          "source": "/shop-manager/**",
+          "destination": "/shop-manager.html"
+        },
+        {
+          "source": "/agent",
+          "destination": "/agent.html"
+        },
+        {
+          "source": "/agent/**",
+          "destination": "/agent.html"
+        },
+        {
+          "source": "/stock",
+          "destination": "/stock.html"
+        },
+        {
+          "source": "/stock/**",
+          "destination": "/stock.html"
+        },
+        {
+          "source": "**",
+          "destination": "/index.html"
+        }
+      ],
+      "headers": [
+        {
+          "source": "**",
+          "headers": [
+            {
+              "key": "X-Content-Type-Options",
+              "value": "nosniff"
+            },
+            {
+              "key": "X-Frame-Options",
+              "value": "SAMEORIGIN"
+            },
+            {
+              "key": "X-XSS-Protection",
+              "value": "1; mode=block"
+            },
+            {
+              "key": "Strict-Transport-Security",
+              "value": "max-age=63072000; includeSubDomains; preload"
+            },
+            {
+              "key": "Referrer-Policy",
+              "value": "strict-origin-when-cross-origin"
+            },
+            {
+              "key": "Permissions-Policy",
+              "value": "camera=(self), microphone=(), geolocation=()"
+            },
+            {
+              "key": "Content-Security-Policy",
+              "value": "default-src 'self'; script-src 'self' 'sha256-+kSyKqxPVOlpZ2f9BRDeE2sbt2GDg60jJJ9O04uZgfw=' 'sha256-DQeIV9k6k6pbCVrTw4O/WOZfTZBgXJtgQ5I7SBhwjUc=' 'sha256-DqW3O26uwHKgd2yiFyhrLwlscU7ls65CSky1SqjUtI8=' 'sha256-IO36BqtojufbY8IRWAoaQEVFRQKGTEuIN0CFeiRn76k=' 'sha256-Nu8Yroj7GnsJKhWotaXeXyyzCSC3+fsTwhe/s4kCxSw=' 'sha256-OBTN3RiyCV4Bq7dFqZ5a2pAXjnCcCYeTJMO2I/LYKeo=' 'sha256-XIMEnD29hP0sjGFvAyAe/YA0NcoHvFlhH3C2EgaLAk8=' 'sha256-nZml83UhTL6nxZ7uPX2skkvMDYSY7RSEP6pLKvAaJwE=' 'sha256-oR1WXIsL4fo9fsi0Jl9vzDKBScygrGryMiGeEzN0HgY=' 'sha256-v9FVignC9xa6q0HPcYNUmWoQi89929XgRyiblGOiKxo=' 'sha256-zzIxQDgnPILfuQxwY4Ql+WG9WKPxJ3zBq6bsoCU+d88='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.workers.dev https://*.r2.dev https://graph.facebook.com https://*.facebook.com https://open.tiktokapis.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests"
+            }
+          ]
+        },
+        {
+          "source": "**/*.@(eot|otf|ttf|ttc|woff|woff2|font.css)",
+          "headers": [
+            {
+              "key": "Access-Control-Allow-Origin",
+              "value": "*"
+            }
+          ]
+        },
+        {
+          "source": "**/*.@(jpg|jpeg|gif|png|svg|webp|avif|woff|woff2|js|css)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "public, max-age=31536000, immutable"
+            }
+          ]
+        },
+        {
+          "source": "**/*.@(html|json|rsc)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            }
+          ]
+        },
+        {
+          "source": "/@(version.txt|sw.js)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "target": "storefront",
+      "public": "out-storefront",
+      "cleanUrls": true,
+      "ignore": [
+        "firebase.json",
+        "**/.*",
+        "**/node_modules/**"
+      ],
+      "rewrites": [
+        {
+          "source": "/shipping",
+          "destination": "/shipping.html"
+        },
+        {
+          "source": "/shipping/**",
+          "destination": "/shipping.html"
+        },
+        {
+          "source": "/order-items",
+          "destination": "/order-items.html"
+        },
+        {
+          "source": "/order-items/**",
+          "destination": "/order-items.html"
+        },
+        {
+          "source": "/agent",
+          "destination": "/agent.html"
+        },
+        {
+          "source": "/agent/**",
+          "destination": "/agent.html"
+        },
+        {
+          "source": "/stock",
+          "destination": "/stock.html"
+        },
+        {
+          "source": "/stock/**",
+          "destination": "/stock.html"
+        },
+        {
+          "source": "**",
+          "destination": "/index.html"
+        }
+      ],
+      "headers": [
+        {
+          "source": "**",
+          "headers": [
+            {
+              "key": "X-Content-Type-Options",
+              "value": "nosniff"
+            },
+            {
+              "key": "X-Frame-Options",
+              "value": "SAMEORIGIN"
+            },
+            {
+              "key": "X-XSS-Protection",
+              "value": "1; mode=block"
+            },
+            {
+              "key": "Strict-Transport-Security",
+              "value": "max-age=63072000; includeSubDomains; preload"
+            },
+            {
+              "key": "Referrer-Policy",
+              "value": "strict-origin-when-cross-origin"
+            },
+            {
+              "key": "Permissions-Policy",
+              "value": "camera=(self), microphone=(), geolocation=()"
+            },
+            {
+              "key": "Content-Security-Policy",
+              "value": "default-src 'self'; script-src 'self' 'sha256-DqW3O26uwHKgd2yiFyhrLwlscU7ls65CSky1SqjUtI8=' 'sha256-IO36BqtojufbY8IRWAoaQEVFRQKGTEuIN0CFeiRn76k=' 'sha256-Nu8Yroj7GnsJKhWotaXeXyyzCSC3+fsTwhe/s4kCxSw=' 'sha256-OBTN3RiyCV4Bq7dFqZ5a2pAXjnCcCYeTJMO2I/LYKeo=' 'sha256-XIMEnD29hP0sjGFvAyAe/YA0NcoHvFlhH3C2EgaLAk8=' 'sha256-nZml83UhTL6nxZ7uPX2skkvMDYSY7RSEP6pLKvAaJwE=' 'sha256-oR1WXIsL4fo9fsi0Jl9vzDKBScygrGryMiGeEzN0HgY=' 'sha256-v9FVignC9xa6q0HPcYNUmWoQi89929XgRyiblGOiKxo='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.workers.dev https://*.r2.dev; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests"
+            }
+          ]
+        },
+        {
+          "source": "**/*.@(eot|otf|ttf|ttc|woff|woff2|font.css)",
+          "headers": [
+            {
+              "key": "Access-Control-Allow-Origin",
+              "value": "*"
+            }
+          ]
+        },
+        {
+          "source": "**/*.@(jpg|jpeg|gif|png|svg|webp|avif|woff|woff2|js|css)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "public, max-age=31536000, immutable"
+            }
+          ]
+        },
+        {
+          "source": "**/*.@(html|json|rsc)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            }
+          ]
+        },
+        {
+          "source": "/@(version.txt|sw.js)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

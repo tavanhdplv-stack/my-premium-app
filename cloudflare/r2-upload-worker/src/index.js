@@ -1,0 +1,619 @@
+/**
+ * Cloudflare Worker: Hardened R2 image upload/delete + OpenAI proxy (preorder-images).
+ * Security controls:
+ * - Strict Origin allowlist (CORS + request validation)
+ * - HMAC-SHA256 JWT session verification (AUTH_JWT_SECRET / SUPABASE_JWT_SECRET)
+ * - Shop-scoped R2 key namespaces (<shop_id>/... & public-slips/<shop_id>/...)
+ * - Auth checked before per-IP rate limiting
+ * - Pre-buffer Content-Length enforcement + binary magic-byte verification
+ */
+
+const ALLOWED_TYPES = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/png': 'png',
+  'image/gif': 'gif',
+};
+
+const DEFAULT_PUBLIC_URL = 'https://pub-1888cf4e11cb486781c3f90e3a3f38a3.r2.dev';
+const DEFAULT_ALLOWED_ORIGINS =
+  'https://myshop-preorder.web.app,https://myshop-preorder.firebaseapp.com,https://namfon-shop.web.app,https://namfon-shop.firebaseapp.com';
+const ALLOWED_AI_MODELS = new Set(['gpt-4o-mini', 'gpt-4.1-mini']);
+const MAX_AI_TOKENS = 2000;
+const MAX_BYTES = 10 * 1024 * 1024; // 10 MB (authenticated upload)
+const MAX_PUBLIC_BYTES = 5 * 1024 * 1024; // 5 MB (public slip upload)
+
+const rateLimitStore = new Map();
+
+function checkRateLimit(request, action, maxRequests, windowMs = 60_000) {
+  const ip =
+    request.headers.get('CF-Connecting-IP') ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown';
+  const key = `${action}:${ip}`;
+  const now = Date.now();
+  const cutoff = now - windowMs;
+
+  if (rateLimitStore.size > 2000) {
+    for (const [k, timestamps] of rateLimitStore.entries()) {
+      const active = timestamps.filter((t) => t > cutoff);
+      if (active.length === 0) rateLimitStore.delete(k);
+      else rateLimitStore.set(k, active);
+    }
+  }
+
+  const history = (rateLimitStore.get(key) || []).filter((t) => t > cutoff);
+  if (history.length >= maxRequests) {
+    const oldest = history[0] || now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    return { allowed: false, retryAfterSec };
+  }
+
+  history.push(now);
+  rateLimitStore.set(key, history);
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function base64UrlToUint8Array(b64url) {
+  const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function decodeJwtPayload(b64url) {
+  const bytes = base64UrlToUint8Array(b64url);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+function sanitizeShopSlug(raw) {
+  const clean = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '');
+  return clean && clean.length <= 40 ? clean : null;
+}
+
+async function verifySessionJwt(request, env) {
+  const secret = env.AUTH_JWT_SECRET || env.SUPABASE_JWT_SECRET || '';
+  if (!secret) {
+    return { ok: false, status: 503, error: 'Worker session auth not configured' };
+  }
+
+  const authHeader = request.headers.get('Authorization') || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'Missing session token' };
+  }
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    return { ok: false, status: 401, error: 'Malformed session token' };
+  }
+
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const sigBytes = base64UrlToUint8Array(parts[2]);
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      sigBytes,
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
+    );
+    if (!valid) {
+      return { ok: false, status: 401, error: 'Invalid session signature' };
+    }
+
+    const claims = decodeJwtPayload(parts[1]);
+    if (!claims || typeof claims.exp !== 'number' || claims.exp * 1000 <= Date.now()) {
+      return { ok: false, status: 401, error: 'Session expired' };
+    }
+    const shopId = sanitizeShopSlug(claims.shop_id);
+    if (!shopId) {
+      return { ok: false, status: 403, error: 'Missing shop scope in session' };
+    }
+    return { ok: true, claims: { ...claims, shop_id: shopId } };
+  } catch {
+    return { ok: false, status: 401, error: 'Session verification failed' };
+  }
+}
+
+function timingSafeEqualStr(a, b) {
+  const enc = new TextEncoder();
+  const ba = enc.encode(String(a || ''));
+  const bb = enc.encode(String(b || ''));
+  if (ba.length === 0 || ba.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ba.length; i++) {
+    diff |= ba[i] ^ bb[i];
+  }
+  return diff === 0;
+}
+
+/**
+ * Dual-mode authentication:
+ * 1) Primary: HMAC-SHA256 session JWT via `Authorization: Bearer <token>` (never downgraded if header is present)
+ * 2) Transitional fallback: timing-safe `X-Upload-Key` ONLY when `env.UPLOAD_KEY` is still bound on the Worker.
+ *    Removing `UPLOAD_KEY` after Supabase Auth JWT cutover enforces 100% strict JWT-only mode automatically.
+ */
+async function authenticateRequest(request, env) {
+  const authHeader = request.headers.get('Authorization') || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const jwtRes = await verifySessionJwt(request, env);
+    return jwtRes.ok ? { ...jwtRes, mode: 'jwt' } : jwtRes;
+  }
+
+  const configuredUploadKey = typeof env.UPLOAD_KEY === 'string' ? env.UPLOAD_KEY.trim() : '';
+  if (configuredUploadKey) {
+    const providedKey = (request.headers.get('X-Upload-Key') || '').trim();
+    if (providedKey && timingSafeEqualStr(providedKey, configuredUploadKey)) {
+      const shopId = sanitizeShopSlug(request.headers.get('X-Shop-Id')) || 'namfon';
+      return {
+        ok: true,
+        mode: 'legacy_key',
+        claims: {
+          shop_id: shopId,
+          app_role: shopId === 'namfon' ? 'primary_admin' : 'shop_owner',
+        },
+      };
+    }
+    return { ok: false, status: 401, error: 'Missing or invalid session credentials' };
+  }
+
+  return verifySessionJwt(request, env);
+}
+
+function detectImageMagicMime(buffer) {
+  if (!buffer || buffer.byteLength < 12) return null;
+  const b = new Uint8Array(buffer, 0, 12);
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (
+    b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 &&
+    b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a
+  ) return 'image/png';
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38 && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61) {
+    return 'image/gif';
+  }
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function getAllowedOrigins(env) {
+  return (env.ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGINS)
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+}
+
+function getCorsHeaders(request, env) {
+  const origin = request.headers.get('Origin') || '';
+  const allowedList = getAllowedOrigins(env);
+  const isAllowed = Boolean(origin && allowedList.includes(origin));
+  return {
+    'Access-Control-Allow-Origin': isAllowed ? origin : (allowedList[0] || ''),
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Shop-Id, X-Upload-Key',
+    'Access-Control-Max-Age': '86400',
+    'Vary': 'Origin',
+  };
+}
+
+function checkAllowedOrigin(request, env, corsHeaders) {
+  const origin = request.headers.get('Origin') || '';
+  const allowedList = getAllowedOrigins(env);
+  if (allowedList.length > 0 && (!origin || !allowedList.includes(origin))) {
+    return jsonResponse({ ok: false, error: 'Origin not allowed' }, 403, corsHeaders);
+  }
+  return null;
+}
+
+function jsonResponse(body, status, corsHeaders, extraHeaders = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+      ...corsHeaders,
+      ...extraHeaders,
+    },
+  });
+}
+
+function normalizeR2Key(input, publicBase) {
+  if (typeof input !== 'string') return null;
+  let k = input.trim();
+  if (!k) return null;
+  if (publicBase && k.startsWith(publicBase + '/')) {
+    k = k.slice(publicBase.length + 1);
+  } else if (/^https?:\/\//i.test(k)) {
+    try {
+      const parsed = new URL(k);
+      if (publicBase && parsed.origin !== new URL(publicBase).origin) return null;
+      k = parsed.pathname.replace(/^\/+/, '');
+    } catch {
+      return null;
+    }
+  }
+  try {
+    k = decodeURIComponent(k).replace(/^\/+/, '');
+  } catch {
+    return null;
+  }
+  if (!k || k.includes('..') || k.length > 300) return null;
+  return k;
+}
+
+function isKeyOwnedByShop(key, shopId, appRole) {
+  if (key.startsWith(`${shopId}/`) || key.startsWith(`public-slips/${shopId}/`)) {
+    return true;
+  }
+  // Legacy unprefixed keys (YYYY/MM/...) are restricted exclusively to primary_admin
+  if (appRole === 'primary_admin' && /^\d{4}\/\d{2}\//.test(key)) {
+    return true;
+  }
+  return false;
+}
+
+async function readImagePayloadWithLimit(request, maxBytes, corsHeaders) {
+  const contentLength = Number(request.headers.get('Content-Length') || 0);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes + 64 * 1024) {
+    return { errorResponse: jsonResponse({ ok: false, error: 'Image too large' }, 413, corsHeaders) };
+  }
+
+  const reqContentType = (request.headers.get('Content-Type') || '').toLowerCase();
+  let fileBuffer;
+  let declaredMime = '';
+
+  if (reqContentType.includes('multipart/form-data')) {
+    const formData = await request.formData();
+    const file = formData.get('file');
+    if (!file || typeof file === 'string') {
+      return { errorResponse: jsonResponse({ ok: false, error: 'Missing file field' }, 400, corsHeaders) };
+    }
+    if (file.size > maxBytes) {
+      return { errorResponse: jsonResponse({ ok: false, error: 'Image too large' }, 413, corsHeaders) };
+    }
+    declaredMime = (file.type || 'image/jpeg').toLowerCase().split(';')[0].trim();
+    fileBuffer = await file.arrayBuffer();
+  } else {
+    declaredMime = reqContentType.split(';')[0].trim() || 'image/jpeg';
+    fileBuffer = await request.arrayBuffer();
+  }
+
+  if (!fileBuffer || fileBuffer.byteLength === 0) {
+    return { errorResponse: jsonResponse({ ok: false, error: 'Empty image payload' }, 400, corsHeaders) };
+  }
+  if (fileBuffer.byteLength > maxBytes) {
+    return { errorResponse: jsonResponse({ ok: false, error: 'Image too large' }, 413, corsHeaders) };
+  }
+
+  const magicMime = detectImageMagicMime(fileBuffer);
+  if (!magicMime || !ALLOWED_TYPES[magicMime]) {
+    return {
+      errorResponse: jsonResponse(
+        { ok: false, error: `Invalid or unsupported image signature (${declaredMime || 'unknown'})` },
+        415,
+        corsHeaders
+      ),
+    };
+  }
+  return { fileBuffer, magicMime };
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const corsHeaders = getCorsHeaders(request, env);
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+
+    if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/health')) {
+      const authModes = [];
+      if (env.AUTH_JWT_SECRET || env.SUPABASE_JWT_SECRET) authModes.push('jwt');
+      if (env.UPLOAD_KEY) authModes.push('legacy-key-dual-mode');
+      return jsonResponse(
+        {
+          ok: true,
+          service: 'preorder-r2-upload',
+          authModes,
+          security: ['cors-origin', 'jwt-session-auth', 'shop-key-isolation', 'magic-byte-validation'],
+        },
+        200,
+        corsHeaders
+      );
+    }
+
+    if (request.method === 'GET' && url.pathname === '/usage') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+
+      const auth = await authenticateRequest(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
+        return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
+      }
+
+      const rl = checkRateLimit(request, `usage:${auth.claims.shop_id}`, 30, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      try {
+        const cursorParam = (url.searchParams.get('cursor') || '').trim();
+        const listOpts = { limit: 1000 };
+        if (cursorParam) listOpts.cursor = cursorParam;
+        // Non-primary shops can only inspect their own shop prefix
+        if (auth.claims.app_role !== 'primary_admin') {
+          listOpts.prefix = `${auth.claims.shop_id}/`;
+        }
+        const listed = await env.IMAGES_BUCKET.list(listOpts);
+        let bytes = 0;
+        const objects = Array.isArray(listed?.objects) ? listed.objects : [];
+        for (const obj of objects) {
+          bytes += Number(obj?.size) || 0;
+        }
+        const truncated = Boolean(listed?.truncated);
+        const nextCursor = truncated && typeof listed?.cursor === 'string' ? listed.cursor : null;
+        return jsonResponse(
+          { ok: true, bytes, files: objects.length, truncated, nextCursor },
+          200,
+          corsHeaders
+        );
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'usage_error', shop: auth.claims.shop_id, msg: String(err?.message || err) }));
+        return jsonResponse({ ok: false, error: 'Usage lookup failed' }, 500, corsHeaders);
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/ai/chat') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+
+      const auth = await authenticateRequest(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
+        return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
+      }
+
+      const rl = checkRateLimit(request, `ai_chat:${auth.claims.shop_id}`, 20, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      if (!env.OPENAI_API_KEY) {
+        return jsonResponse({ ok: false, error: 'AI service not configured' }, 503, corsHeaders);
+      }
+
+      try {
+        const body = await request.json();
+        const rawMessages = Array.isArray(body?.messages) ? body.messages.slice(-30) : [];
+        const messages = rawMessages
+          .filter(
+            (m) =>
+              m &&
+              typeof m.content === 'string' &&
+              m.content.trim().length > 0 &&
+              (m.role === 'user' || m.role === 'assistant' || m.role === 'system')
+          )
+          .map((m, idx) => ({
+            role: m.role === 'system' && idx > 0 ? 'user' : m.role,
+            content: m.content.slice(0, 8000),
+          }));
+
+        if (messages.length === 0) {
+          return jsonResponse({ ok: false, error: 'Missing valid messages array' }, 400, corsHeaders);
+        }
+
+        const model =
+          typeof body?.model === 'string' && ALLOWED_AI_MODELS.has(body.model)
+            ? body.model
+            : 'gpt-4o-mini';
+        const safeMaxTokens =
+          typeof body?.max_tokens === 'number' && Number.isFinite(body.max_tokens)
+            ? Math.min(MAX_AI_TOKENS, Math.max(1, Math.round(body.max_tokens)))
+            : 1000;
+
+        const upstream = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${env.OPENAI_API_KEY}`,
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            temperature: typeof body?.temperature === 'number' ? Math.min(2, Math.max(0, body.temperature)) : 0.7,
+            max_tokens: safeMaxTokens,
+          }),
+          signal: AbortSignal.timeout(25_000),
+        });
+
+        const data = await upstream.json();
+        if (!upstream.ok) {
+          return jsonResponse({ ok: false, error: 'Upstream AI request failed' }, upstream.status >= 500 ? 502 : upstream.status, corsHeaders);
+        }
+
+        const reply = data?.choices?.[0]?.message?.content?.trim() || '';
+        return jsonResponse({ ok: true, reply }, 200, corsHeaders);
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'ai_chat_error', shop: auth.claims.shop_id, msg: String(err?.message || err) }));
+        return jsonResponse({ ok: false, error: 'AI proxy failed' }, 500, corsHeaders);
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/delete') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+
+      const auth = await authenticateRequest(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
+        return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
+      }
+
+      const rl = checkRateLimit(request, `delete:${auth.claims.shop_id}`, 30, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      try {
+        const body = await request.json();
+        const rawList = [];
+        if (typeof body?.key === 'string') rawList.push(body.key);
+        if (typeof body?.url === 'string') rawList.push(body.url);
+        if (Array.isArray(body?.keys)) rawList.push(...body.keys);
+        if (Array.isArray(body?.urls)) rawList.push(...body.urls);
+
+        const publicBase = (env.PUBLIC_URL || DEFAULT_PUBLIC_URL).replace(/\/+$/, '');
+        const parsedKeys = rawList
+          .filter((item) => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => normalizeR2Key(item, publicBase));
+
+        if (parsedKeys.some((k) => k === null)) {
+          return jsonResponse({ ok: false, error: 'Invalid image key or URL' }, 400, corsHeaders);
+        }
+
+        const uniqueKeys = Array.from(new Set(parsedKeys)).slice(0, 50);
+        if (uniqueKeys.length === 0) {
+          return jsonResponse({ ok: true, deleted: 0 }, 200, corsHeaders);
+        }
+
+        const unauthorized = uniqueKeys.filter(
+          (k) => !isKeyOwnedByShop(k, auth.claims.shop_id, auth.claims.app_role)
+        );
+        if (unauthorized.length > 0) {
+          return jsonResponse({ ok: false, error: 'Forbidden: key outside shop scope' }, 403, corsHeaders);
+        }
+
+        await env.IMAGES_BUCKET.delete(uniqueKeys);
+        return jsonResponse({ ok: true, deleted: uniqueKeys.length, keys: uniqueKeys }, 200, corsHeaders);
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'delete_error', shop: auth.claims.shop_id, msg: String(err?.message || err) }));
+        return jsonResponse({ ok: false, error: 'Delete failed' }, 500, corsHeaders);
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/upload') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+
+      const auth = await authenticateRequest(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+
+      const rl = checkRateLimit(request, `upload:${auth.claims.shop_id}`, 60, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      try {
+        const parsed = await readImagePayloadWithLimit(request, MAX_BYTES, corsHeaders);
+        if (parsed.errorResponse) return parsed.errorResponse;
+
+        const ext = ALLOWED_TYPES[parsed.magicMime];
+        const now = new Date();
+        const yyyy = now.getUTCFullYear();
+        const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+        const rand = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+        const key = `${auth.claims.shop_id}/${yyyy}/${mm}/${Date.now()}-${rand}.${ext}`;
+
+        await env.IMAGES_BUCKET.put(key, parsed.fileBuffer, {
+          httpMetadata: {
+            contentType: parsed.magicMime,
+            cacheControl: 'public, max-age=31536000, immutable',
+          },
+        });
+
+        const publicBase = (env.PUBLIC_URL || DEFAULT_PUBLIC_URL).replace(/\/+$/, '');
+        return jsonResponse({ ok: true, key, url: `${publicBase}/${key}`, size: parsed.fileBuffer.byteLength }, 200, corsHeaders);
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'upload_error', shop: auth.claims.shop_id, msg: String(err?.message || err) }));
+        return jsonResponse({ ok: false, error: 'Upload failed' }, 500, corsHeaders);
+      }
+    }
+
+    // Scoped public upload for unauthenticated storefront slips & customer order-item photos
+    if (request.method === 'POST' && url.pathname === '/upload-public') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+
+      const rl = checkRateLimit(request, 'upload_public', 20, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      const shopId = sanitizeShopSlug(request.headers.get('X-Shop-Id')) || 'namfon';
+      try {
+        const parsed = await readImagePayloadWithLimit(request, MAX_PUBLIC_BYTES, corsHeaders);
+        if (parsed.errorResponse) return parsed.errorResponse;
+
+        const ext = ALLOWED_TYPES[parsed.magicMime];
+        const now = new Date();
+        const yyyy = now.getUTCFullYear();
+        const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+        const rand = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+        const key = `public-slips/${shopId}/${yyyy}/${mm}/${Date.now()}-${rand}.${ext}`;
+
+        await env.IMAGES_BUCKET.put(key, parsed.fileBuffer, {
+          httpMetadata: {
+            contentType: parsed.magicMime,
+            cacheControl: 'public, max-age=31536000, immutable',
+          },
+        });
+
+        const publicBase = (env.PUBLIC_URL || DEFAULT_PUBLIC_URL).replace(/\/+$/, '');
+        return jsonResponse({ ok: true, key, url: `${publicBase}/${key}`, size: parsed.fileBuffer.byteLength }, 200, corsHeaders);
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'upload_public_error', shop: shopId, msg: String(err?.message || err) }));
+        return jsonResponse({ ok: false, error: 'Upload failed' }, 500, corsHeaders);
+      }
+    }
+
+    return jsonResponse({ ok: false, error: 'Not found' }, 404, corsHeaders);
+  },
+};
