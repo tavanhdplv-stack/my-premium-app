@@ -76,7 +76,7 @@ export async function fetchCustomLaoBranches(options?: {
     try {
       const { data, error } = await supabase
         .from('lao_transport_branches')
-        .select('id, village, district, province, transport')
+        .select('id, village, district, province, transport, shop_id, created_at')
         .order('created_at', { ascending: false })
         .limit(2000);
 
@@ -92,6 +92,8 @@ export async function fetchCustomLaoBranches(options?: {
           district: stripDistrictPrefix(String(row.district || '')),
           province: stripProvincePrefix(String(row.province || '')),
           transport: typeof row.transport === 'string' ? row.transport : null,
+          shop_id: typeof row.shop_id === 'string' ? row.shop_id : null,
+          created_at: typeof row.created_at === 'string' ? row.created_at : null,
         }))
         .filter((r) => r.village.length >= 2 && r.district.length >= 2 && r.province.length >= 2);
 
@@ -176,8 +178,10 @@ export async function saveCustomLaoBranch(input: {
           district: data.district,
           province: data.province,
           transport: data.transport,
+          shop_id: (data as Record<string, unknown>).shop_id as string | null | undefined ?? shopId,
+          created_at: (data as Record<string, unknown>).created_at as string | null | undefined ?? new Date().toISOString(),
         }
-      : normalizedEntry;
+      : { ...normalizedEntry, shop_id: shopId, created_at: new Date().toISOString() };
 
     upsertIntoCache(saved);
     return { ok: true, branch: saved };
@@ -185,6 +189,95 @@ export async function saveCustomLaoBranch(input: {
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'ບັນທຶກສາຂາໃໝ່ບໍ່ສຳເລັດ',
+    };
+  }
+}
+
+/**
+ * Update an existing learned Laos transport branch (used by Primary Admin Branch Manager).
+ */
+export async function updateCustomLaoBranch(
+  id: string,
+  input: {
+    village: string;
+    district: string;
+    province: string;
+    transport?: string | null;
+  }
+): Promise<{ ok: boolean; branch?: CustomLaoBranch; error?: string }> {
+  const village = cleanVillageForDirectory(input.village);
+  const district = stripDistrictPrefix(input.district);
+  const province = stripProvincePrefix(input.province);
+  const transport = input.transport ? input.transport.trim() || null : null;
+
+  if (!id || village.length < 2 || district.length < 2 || province.length < 2) {
+    return { ok: false, error: 'ຂໍ້ມູນບ້ານ/ສາຂາ, ເມືອງ ແລະ ແຂວງ ຍັງບໍ່ຄົບ' };
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('lao_transport_branches')
+      .update({ village, district, province, transport })
+      .eq('id', id)
+      .select('id, village, district, province, transport, shop_id, created_at')
+      .maybeSingle();
+
+    if (error) {
+      if (error.code === '23505') {
+        return { ok: false, error: 'ມີສາຂານີ້ຢູ່ໃນຖານຂໍ້ມູນແລ້ວ' };
+      }
+      return { ok: false, error: error.message || 'ແກ້ໄຂບໍ່ສຳເລັດ' };
+    }
+
+    const updated: CustomLaoBranch = data
+      ? {
+          id: data.id,
+          village: data.village,
+          district: data.district,
+          province: data.province,
+          transport: data.transport,
+          shop_id: data.shop_id,
+          created_at: data.created_at,
+        }
+      : { id, village, district, province, transport };
+
+    const nextList = getCachedCustomLaoBranches().map((item) =>
+      item.id === id ? { ...item, ...updated } : item
+    );
+    writeLocalCache(nextList);
+    return { ok: true, branch: updated };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'ແກ້ໄຂບໍ່ສຳເລັດ',
+    };
+  }
+}
+
+/**
+ * Delete a learned Laos transport branch by ID (used by Primary Admin Branch Manager).
+ */
+export async function deleteCustomLaoBranch(
+  id: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!id) return { ok: false, error: 'Missing branch ID' };
+  try {
+    const { error } = await supabase
+      .from('lao_transport_branches')
+      .delete()
+      .eq('id', id);
+
+    if (error) {
+      return { ok: false, error: error.message || 'ລຶບບໍ່ສຳເລັດ' };
+    }
+
+    const nextList = getCachedCustomLaoBranches().filter((item) => item.id !== id);
+    writeLocalCache(nextList);
+    return { ok: true };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'ລຶບບໍ່ສຳເລັດ',
     };
   }
 }

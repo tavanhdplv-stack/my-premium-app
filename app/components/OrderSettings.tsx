@@ -1,9 +1,11 @@
 'use client';
 
 import React from 'react';
+import dynamic from 'next/dynamic';
 import { CheckCircle, XCircle, PlusCircle, Users, Loader2 } from 'lucide-react';
-import OrderStaff from '@/app/components/OrderStaff';
 import { useOrderSettingsState, type OrderSettingsProps } from './order-settings/useOrderSettingsState';
+
+const OrderStaff = dynamic(() => import('@/app/components/OrderStaff'), { ssr: false });
 import { SettingsHubView } from './order-settings/SettingsHubView';
 import { SettingsNewShopTab } from './order-settings/SettingsNewShopTab';
 import { SettingsShopsListTab } from './order-settings/SettingsShopsListTab';

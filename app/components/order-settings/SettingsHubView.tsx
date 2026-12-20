@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import dynamic from 'next/dynamic';
 import {
   Phone,
   Loader2,
@@ -14,16 +15,26 @@ import {
   CloudUpload,
   LayoutGrid,
   BarChart3,
+  Database,
 } from 'lucide-react';
 import { STAFF_ROLE_META } from '@/app/lib/staffUtils';
 import { logoutAdmin, returnToPrimaryAdmin } from '@/app/components/PhoneAuth';
 import WhatsAppIcon from '@/app/storefront/components/WhatsAppIcon';
 import { getWhatsAppUrl } from '@/app/lib/phoneUtils';
 import type { OrderSettingsCtx } from './useOrderSettingsState';
-import { LegacyImageRescueModal } from './LegacyImageRescueModal';
+
+const LegacyImageRescueModal = dynamic(
+  () => import('./LegacyImageRescueModal').then((m) => m.LegacyImageRescueModal),
+  { ssr: false }
+);
+const LaoBranchesManagerModal = dynamic(
+  () => import('./LaoBranchesManagerModal').then((m) => m.LaoBranchesManagerModal),
+  { ssr: false }
+);
 
 export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
   const [showLegacyRescueModal, setShowLegacyRescueModal] = useState(false);
+  const [showBranchesManagerModal, setShowBranchesManagerModal] = useState(false);
   const {
     currentUser,
     activeTab,
@@ -514,6 +525,30 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
 
               <button
                 type="button"
+                onClick={() => setShowBranchesManagerModal(true)}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-violet-50/60 dark:hover:bg-violet-500/10 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5 min-w-0 text-left">
+                  <Database className="w-5 h-5 text-violet-600 dark:text-violet-400 shrink-0 ml-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-[14px] sm:text-[15px] font-semibold text-slate-800 dark:text-slate-100 truncate">
+                      ຈັດການຖານຂໍ້ມູນສາຂາຂົນສົ່ງລາວ
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      ເບິ່ງ, ເພີ່ມ, ແກ້ໄຂ ຫຼື ລຶບສາຂາທີ່ລະບົບຮຽນຮູ້ໄວ້
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[10px] font-black">
+                    ADMIN
+                  </span>
+                  <ChevronRightIcon />
+                </div>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowLegacyRescueModal(true)}
                 className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-amber-50/60 dark:hover:bg-amber-500/10 transition-colors cursor-pointer"
               >
@@ -623,10 +658,17 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
         </div>
       )}
 
-      {(isPrimaryAdmin || isSuperAdminOrigin) && !isStaffSession && (
+      {(isPrimaryAdmin || isSuperAdminOrigin) && !isStaffSession && showLegacyRescueModal && (
         <LegacyImageRescueModal
           isOpen={showLegacyRescueModal}
           onClose={() => setShowLegacyRescueModal(false)}
+        />
+      )}
+
+      {(isPrimaryAdmin || isSuperAdminOrigin) && !isStaffSession && showBranchesManagerModal && (
+        <LaoBranchesManagerModal
+          isOpen={showBranchesManagerModal}
+          onClose={() => setShowBranchesManagerModal(false)}
         />
       )}
     </>

@@ -39,10 +39,13 @@ import {
   QrCode,
   Sun, Moon, Settings, Bell, Store, UserRound, BadgeCheck,
 } from 'lucide-react';
-import OtherServicesSection from '@/app/components/OtherServicesSection';
 import { ServiceCard, ServiceGrid } from './ServiceCard';
 import { HomeLandscape } from './HomeLandscape';
 import { ServiceIcon, type ServiceIconName } from './ServiceIcon';
+
+const OtherServicesSection = dynamic(() => import('@/app/components/OtherServicesSection'), {
+  ssr: false,
+});
 import styles from './Home.module.css';
 const OrderQrScannerModal = dynamic(
   () => import('@/app/components/OrderQrScannerModal').then((m) => m.OrderQrScannerModal),

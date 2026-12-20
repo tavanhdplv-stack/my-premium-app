@@ -451,6 +451,8 @@ export interface CustomLaoBranch {
   district: string;
   province: string;
   transport?: string | null;
+  shop_id?: string | null;
+  created_at?: string | null;
 }
 
 export interface LaoAddressSuggestion {
