@@ -26,7 +26,7 @@ import {
   Database,
 } from 'lucide-react';
 import { supabase } from '@/app/lib/supabase';
-import { fetchAllOrders } from '@/app/lib/orderFetch';
+import { fetchBillsOrders } from '@/app/lib/orderFetch';
 import { copyToClipboard } from '@/app/lib/clipboard';
 import {
   filterOrdersForCurrentShop,
@@ -246,6 +246,9 @@ export default function OrderBills({
   onOpenInList?: (search: string) => void;
 }) {
   const [orders, setOrders] = useState<BillOrder[]>([]);
+  const [hasMorePrintedHistory, setHasMorePrintedHistory] = useState(false);
+  const [loadingFullHistory, setLoadingFullHistory] = useState(false);
+  const [includeAllHistory, setIncludeAllHistory] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -343,21 +346,26 @@ export default function OrderBills({
   const isNamfon = isNamfonAlias(shopSlug);
 
   const loadData = useCallback(
-    async (silent = false) => {
+    async (silent = false, forceFullHistory?: boolean) => {
       if (!silent) setLoading(true);
       else setRefreshing(true);
+      const wantFullHistory = forceFullHistory ?? includeAllHistory;
       try {
         const settingKey = isNamfon
           ? '___SYSTEM_SETTINGS___'
           : `___SYSTEM_SETTINGS_${shopSlug}___`;
 
         const [ordersRes, settingsRes, loadedBranches] = await Promise.all([
-          fetchAllOrders(silent ? {} : { cacheTtlMs: 12_000 }),
+          fetchBillsOrders<BillOrder>({
+            includeAllPrintedHistory: wantFullHistory,
+            cacheTtlMs: silent ? 0 : 30_000,
+          }),
           supabase.from('notes').select('content').eq('title', settingKey).maybeSingle(),
           fetchCustomLaoBranches({ force: silent }),
         ]);
 
         setCustomBranches(loadedBranches);
+        setHasMorePrintedHistory(Boolean(ordersRes.hasMorePrinted));
         const shopOrders = filterOrdersForCurrentShop(ordersRes.data || []) as BillOrder[];
         setOrders(shopOrders);
         const validSet = new Set(shopOrders.map((o) => o.id));
@@ -402,9 +410,10 @@ export default function OrderBills({
       } finally {
         setLoading(false);
         setRefreshing(false);
+        setLoadingFullHistory(false);
       }
     },
-    [isNamfon, shopSlug]
+    [isNamfon, shopSlug, includeAllHistory]
   );
 
   const hasLoadedRef = useRef(false);
@@ -2048,6 +2057,24 @@ export default function OrderBills({
               className="px-6 py-2 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 shadow-xs hover:bg-slate-50 cursor-pointer active:scale-95"
             >
               ໂຫຼດເພີ່ມເຕີມ ({visibleCount} / {filteredOrders.length})
+            </button>
+          </div>
+        )}
+
+        {hasMorePrintedHistory && statusTab !== 'pending' && (
+          <div className="flex justify-center pt-3">
+            <button
+              type="button"
+              disabled={loadingFullHistory}
+              onClick={() => {
+                setLoadingFullHistory(true);
+                setIncludeAllHistory(true);
+                void loadData(true, true);
+              }}
+              className="px-5 py-2 rounded-full bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs font-extrabold text-blue-700 dark:text-blue-300 shadow-2xs hover:bg-blue-100 cursor-pointer active:scale-95 disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              {loadingFullHistory && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>ໂຫຼດປະຫວັດບິນເກົ່າເພີ່ມ</span>
             </button>
           </div>
         )}

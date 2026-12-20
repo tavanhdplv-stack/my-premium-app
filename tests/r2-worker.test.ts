@@ -157,6 +157,61 @@ describe('Cloudflare R2 Upload Worker authorization and shop key scoping', () =>
     assert.ok(allowHeaders.includes('Authorization'));
     assert.ok(allowHeaders.includes('X-Shop-Id'));
     assert.ok(allowHeaders.includes('X-Upload-Key'));
+    assert.ok(allowHeaders.includes('X-Public-Upload-Token'));
+  });
+
+  it('requires valid signed X-Public-Upload-Token on /upload-public and ignores spoofed X-Shop-Id', async () => {
+    const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+
+    // 1. Missing token -> 401
+    const noTokReq = new Request('https://worker.example/upload-public', {
+      method: 'POST',
+      headers: { Origin: ALLOWED_ORIGIN, 'Content-Type': 'image/png', 'X-Shop-Id': 'shop_a' },
+      body: validPng,
+    });
+    assert.equal((await worker.fetch(noTokReq, mockEnv)).status, 401);
+
+    // 2. Normal admin session JWT (wrong purpose) -> 401
+    const adminJwt = await signTestJwt(
+      { shop_id: 'shop_a', app_role: 'shop_owner', exp: Math.floor(Date.now() / 1000) + 300 },
+      SECRET
+    );
+    const wrongPurposeReq = new Request('https://worker.example/upload-public', {
+      method: 'POST',
+      headers: {
+        Origin: ALLOWED_ORIGIN,
+        'Content-Type': 'image/png',
+        'X-Public-Upload-Token': adminJwt,
+      },
+      body: validPng,
+    });
+    assert.equal((await worker.fetch(wrongPurposeReq, mockEnv)).status, 401);
+
+    // 3. Valid public_upload ticket -> 200 and R2 key strictly uses token's shop_id (ignores spoofed X-Shop-Id)
+    const pubTicket = await signTestJwt(
+      {
+        purpose: 'public_upload',
+        shop_id: 'shop_real',
+        order_id: '11111111-1111-4111-8111-111111111111',
+        exp: Math.floor(Date.now() / 1000) + 300,
+      },
+      SECRET
+    );
+    const okReq = new Request('https://worker.example/upload-public', {
+      method: 'POST',
+      headers: {
+        Origin: ALLOWED_ORIGIN,
+        'Content-Type': 'image/png',
+        'X-Shop-Id': 'spoofed_shop',
+        'X-Public-Upload-Token': pubTicket,
+      },
+      body: validPng,
+    });
+    const okRes = await worker.fetch(okReq, mockEnv);
+    assert.equal(okRes.status, 200);
+    const okJson = await okRes.json();
+    assert.equal(okJson.ok, true);
+    assert.ok(String(okJson.key).startsWith('public-slips/shop_real/'));
   });
 
   it('supports dual-mode X-Upload-Key only when UPLOAD_KEY is configured and never downgrades invalid Bearer JWT', async () => {

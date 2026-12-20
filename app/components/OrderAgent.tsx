@@ -250,7 +250,7 @@ export default function OrderAgent({
         fetchAgentPayouts(),
         fetchAgentCatalogProducts(),
         supabase.from('agents').select('*').order('created_at', { ascending: false }),
-        fetchAllOrders(silent ? {} : { cacheTtlMs: 12_000 }),
+        fetchAllOrders(silent ? {} : { cacheTtlMs: 45_000 }),
       ]);
       setSettings(cfg);
       setTempSettings(cfg);

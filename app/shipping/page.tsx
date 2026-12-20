@@ -146,6 +146,7 @@ interface OrderData {
 function ShippingContent() {
   const searchParams = useSearchParams();
   const orderId = searchParams.get('id') || searchParams.get('orderId') || '';
+  const publicToken = (searchParams.get('token') || '').trim();
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -269,6 +270,7 @@ function ShippingContent() {
       try {
         const { data: rpcData, error } = await supabase.rpc('get_public_order', {
           p_order_id: orderId,
+          ...(publicToken ? { p_token: publicToken } : {}),
         });
         const data = rpcData as any;
 
@@ -762,6 +764,7 @@ function ShippingContent() {
         p_deposit_claim_amount: shouldSubmitClaim ? parsedClaimAmount : null,
         p_deposit_claim_slip_url: shouldSubmitClaim ? claimedSlipUrl : null,
         p_auto_promote_preparing: true,
+        ...(publicToken ? { p_token: publicToken } : {}),
       });
 
       if (updateErr) {

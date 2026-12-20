@@ -102,6 +102,82 @@ export function dataUrlToBlob(dataUrl: string): Blob | null {
 const R2_UPLOAD_URL = (process.env.NEXT_PUBLIC_R2_UPLOAD_URL || '').trim();
 const R2_UPLOAD_PUBLIC_URL = R2_UPLOAD_URL ? R2_UPLOAD_URL.replace(/\/upload\/?$/, '/upload-public') : '';
 const R2_DELETE_URL = R2_UPLOAD_URL ? R2_UPLOAD_URL.replace(/\/upload\/?$/, '/delete') : '';
+const SUPABASE_URL_PUBLIC = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const SUPABASE_ANON_KEY_PUBLIC = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+
+const publicTicketCache = new Map<string, { ticket: string; expiresAt: number }>();
+
+function getPublicUploadContext(shopSlugFallback: string): {
+  purpose: 'shipping_slip' | 'order_items' | 'storefront_checkout';
+  orderId?: string;
+  token?: string;
+  shopId: string;
+} {
+  if (typeof window === 'undefined') {
+    return { purpose: 'storefront_checkout', shopId: shopSlugFallback || 'namfon' };
+  }
+  const pathname = window.location?.pathname || '/';
+  const params = new URLSearchParams(window.location?.search || '');
+  const orderId = (params.get('id') || params.get('orderId') || '').trim() || undefined;
+  const token = (params.get('token') || '').trim() || undefined;
+  const urlShop = (params.get('shop') || '').trim().toLowerCase();
+  const shopId = (urlShop || shopSlugFallback || 'namfon').replace(/[^a-z0-9_-]/g, '') || 'namfon';
+
+  if (pathname.startsWith('/shipping')) {
+    return { purpose: 'shipping_slip', orderId, token, shopId };
+  }
+  if (pathname.startsWith('/order-items')) {
+    return { purpose: 'order_items', orderId, token, shopId };
+  }
+  return { purpose: 'storefront_checkout', shopId };
+}
+
+async function fetchPublicUploadTicket(
+  shopSlugFallback: string,
+  forceRefresh = false
+): Promise<string | null> {
+  if (!SUPABASE_URL_PUBLIC) return null;
+  const ctx = getPublicUploadContext(shopSlugFallback);
+  const cacheKey = `${ctx.purpose}|${ctx.orderId || ''}|${ctx.shopId}`;
+  const now = Date.now();
+  if (!forceRefresh) {
+    const cached = publicTicketCache.get(cacheKey);
+    if (cached && cached.expiresAt - now > 60_000) {
+      return cached.ticket;
+    }
+  }
+
+  try {
+    const res = await fetchWithTimeout(
+      `${SUPABASE_URL_PUBLIC}/functions/v1/auth-session`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(SUPABASE_ANON_KEY_PUBLIC ? { apikey: SUPABASE_ANON_KEY_PUBLIC } : {}),
+        },
+        body: JSON.stringify({
+          action: 'public_upload_ticket',
+          purpose: ctx.purpose,
+          ...(ctx.orderId ? { orderId: ctx.orderId } : {}),
+          ...(ctx.token ? { token: ctx.token } : {}),
+          shopId: ctx.shopId,
+        }),
+      },
+      12_000
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.ok && typeof data.ticket === 'string' && data.ticket) {
+      const ttlMs = Math.max(60, Number(data.expiresIn) || 900) * 1000;
+      publicTicketCache.set(cacheKey, { ticket: data.ticket, expiresAt: now + ttlMs });
+      return data.ticket;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 function isPublicCustomerRoute(): boolean {
   if (typeof window === 'undefined') return false;
@@ -155,7 +231,12 @@ async function uploadBlobToR2(blob: Blob, shopSlugOverride?: string): Promise<st
       if (shopSlug) {
         headers['X-Shop-Id'] = shopSlug;
       }
-      if (!usePublicEndpoint && jwt) {
+      if (usePublicEndpoint) {
+        const ticket = await fetchPublicUploadTicket(shopSlug, attempt > 1);
+        if (ticket) {
+          headers['X-Public-Upload-Token'] = ticket;
+        }
+      } else if (jwt) {
         headers['Authorization'] = `Bearer ${jwt}`;
       }
 

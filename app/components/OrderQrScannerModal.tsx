@@ -20,6 +20,7 @@ import { BaseModal } from '@/app/components/BaseModal';
 import { ResilientImage } from '@/app/components/ResilientImage';
 import { ImageGalleryModal, type GalleryImage } from '@/app/components/ImageGalleryModal';
 import { fetchAllOrders } from '@/app/lib/orderFetch';
+import { supabase } from '@/app/lib/supabase';
 import { filterOrdersForCurrentShop } from '@/app/lib/shopFilter';
 import { getItemImageUrl } from '@/app/lib/uploadImage';
 import { parseOrderCodeFromQr } from '@/app/lib/bluetoothPrinter';
@@ -162,14 +163,31 @@ export function OrderQrScannerModal({
     setLookingUp(true);
 
     try {
-      const res = await fetchAllOrders();
-      const shopOrders = filterOrdersForCurrentShop(res.data || []) as ScannedOrder[];
       const upperCode = code.toUpperCase();
-      const found =
-        shopOrders.find((o) => String(o.id || '').toUpperCase() === upperCode) ||
-        shopOrders.find((o) => String(o.id || '').toUpperCase().endsWith(upperCode)) ||
-        shopOrders.find((o) => String(o.id || '').toUpperCase().includes(upperCode)) ||
-        null;
+      let found: ScannedOrder | null = null;
+
+      // Fast path: full UUID QR scans hit Postgres primary key directly (1 row instead of full table scan)
+      if (/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(upperCode)) {
+        const { data: singleRow } = await supabase
+          .from('orders')
+          .select('*')
+          .eq('id', code.toLowerCase())
+          .maybeSingle();
+        if (singleRow) {
+          const scoped = filterOrdersForCurrentShop([singleRow]) as ScannedOrder[];
+          found = scoped[0] || null;
+        }
+      }
+
+      if (!found) {
+        const res = await fetchAllOrders({ cacheTtlMs: 45_000 });
+        const shopOrders = filterOrdersForCurrentShop(res.data || []) as ScannedOrder[];
+        found =
+          shopOrders.find((o) => String(o.id || '').toUpperCase() === upperCode) ||
+          shopOrders.find((o) => String(o.id || '').toUpperCase().endsWith(upperCode)) ||
+          shopOrders.find((o) => String(o.id || '').toUpperCase().includes(upperCode)) ||
+          null;
+      }
 
       if (found) {
         setMatchedOrder(found);

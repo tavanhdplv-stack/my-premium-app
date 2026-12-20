@@ -15,7 +15,7 @@ import {
   Banknote,
 } from 'lucide-react';
 import { supabase } from '@/app/lib/supabase';
-import { fetchAllOrders } from '@/app/lib/orderFetch';
+import { fetchCodOrders } from '@/app/lib/orderFetch';
 import { filterOrdersForCurrentShop } from '@/app/lib/shopFilter';
 import { copyToClipboard } from '@/app/lib/clipboard';
 import { formatPhoneWithZero, getCopyablePhoneNumber } from '@/app/lib/phoneUtils';
@@ -123,7 +123,9 @@ export default function OrderCod({
     if (!silent) setLoading(true);
     else setRefreshing(true);
     try {
-      const ordersRes = await fetchAllOrders(silent ? {} : { cacheTtlMs: 12_000 });
+      const ordersRes = await fetchCodOrders<CodOrder>({
+        cacheTtlMs: silent ? 0 : 30_000,
+      });
       const shopOrders = filterOrdersForCurrentShop(ordersRes.data || []) as CodOrder[];
       setOrders(shopOrders);
       const validSet = new Set(shopOrders.map((o) => o.id));

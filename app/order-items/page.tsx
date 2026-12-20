@@ -73,6 +73,7 @@ function createEmptyItem(): SanitizedCustomerOrderItem {
 function OrderItemsContent() {
   const searchParams = useSearchParams();
   const orderId = searchParams.get('id') || searchParams.get('orderId') || '';
+  const publicToken = (searchParams.get('token') || '').trim();
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -141,6 +142,7 @@ function OrderItemsContent() {
       try {
         const { data: rpcData, error } = await supabase.rpc('get_public_order', {
           p_order_id: orderId,
+          ...(publicToken ? { p_token: publicToken } : {}),
         });
         const data = rpcData as any;
 
@@ -395,6 +397,7 @@ function OrderItemsContent() {
         p_order_id: order.id,
         p_items: serverSyncItems,
         p_submitted: true,
+        ...(publicToken ? { p_token: publicToken } : {}),
       });
 
       if (updateErr) {
@@ -598,6 +601,7 @@ function OrderItemsContent() {
         p_order_id: order.id,
         p_items: items,
         p_submitted: true,
+        ...(publicToken ? { p_token: publicToken } : {}),
       });
 
       if (updateErr) {

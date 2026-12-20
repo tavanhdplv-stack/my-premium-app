@@ -261,7 +261,7 @@ export default function OtherServicesSection({
       const settingKey = isPrimaryAdminView ? '___SYSTEM_SETTINGS___' : `___SYSTEM_SETTINGS_${shopSlug}___`;
 
       const [allOrdersRes, issueNotesRes, settingsNoteRes] = await Promise.all([
-        fetchAllOrders({ cacheTtlMs: 12_000 }),
+        fetchAllOrders({ cacheTtlMs: 45_000 }),
         supabase
           .from('notes')
           .select('id, title, content, created_at')

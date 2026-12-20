@@ -231,7 +231,7 @@ export default function OrderStaff({
         const [roster, payroll, ordersRes] = await Promise.all([
           fetchStaffRoster(shopSlug),
           fetchStaffPayroll(shopSlug),
-          fetchAllOrders(),
+          fetchAllOrders({ cacheTtlMs: 45_000 }),
         ]);
         setStaffList(roster);
         setPayrollList(payroll);

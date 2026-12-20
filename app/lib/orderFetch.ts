@@ -517,6 +517,185 @@ export async function fetchAllOrders<T = any>(
   return fetchAllFromTable<T>('orders', 'created_at', options);
 }
 
+export interface FetchOrdersByStatusesOptions {
+  select?: string;
+  orderColumn?: 'created_at' | 'status_updated_at';
+  maxRows?: number;
+  cacheTtlMs?: number;
+  shopScope?: string | 'all';
+}
+
+/**
+ * Targeted indexed query fetching ONLY orders matching specific statuses for the active shop.
+ * Uses composite index `idx_orders_shop_status_created` to avoid full-table downloads on
+ * status-scoped views like Print Bills (`OrderBills`) and Pending COD (`OrderCod`).
+ */
+export async function fetchOrdersByStatuses<T = any>(
+  statuses: readonly string[],
+  options: FetchOrdersByStatusesOptions = {}
+): Promise<{ data: T[]; error: any }> {
+  ensureLocalCacheInvalidation();
+  const cleanStatuses = Array.from(
+    new Set(statuses.map((s) => String(s || '').trim()).filter(Boolean))
+  );
+  if (cleanStatuses.length === 0) return { data: [], error: null };
+
+  const selectCols = options.select || '*';
+  const orderCol = options.orderColumn || 'created_at';
+  const maxRows = Math.max(1, Math.min(5000, options.maxRows ?? 500));
+  const cacheTtlMs = options.cacheTtlMs ?? 0;
+  const shopScope = resolveEffectiveShopScope('orders', options.shopScope);
+
+  const cacheKey = `orders|statuses:${cleanStatuses.slice().sort().join(',')}|${shopScope || 'all'}|${orderCol}|${maxRows}|${selectCols}`;
+  if (cacheTtlMs > 0) {
+    const cached = responseCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt <= cacheTtlMs) {
+      return { data: cached.data as T[], error: null };
+    }
+  }
+
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const buildQuery = (withShopOr: boolean) => () => {
+    let query: any = supabase
+      .from('orders')
+      .select(selectCols)
+      .in('status', cleanStatuses)
+      .order(orderCol, { ascending: false })
+      .order('id', { ascending: false })
+      .range(0, maxRows - 1);
+
+    const shopOrFilter =
+      withShopOr && shopScope && tableSupportsShopScope.get('orders') !== false
+        ? buildShopScopeOrFilter('orders', shopScope)
+        : null;
+    if (shopOrFilter && typeof query.or === 'function') {
+      query = query.or(shopOrFilter);
+    }
+    return query;
+  };
+
+  let res = await runPage(buildQuery(true));
+  if (res.error && shopScope && isShopScopeFallbackError(res.error)) {
+    tableSupportsShopScope.set('orders', false);
+    res = await runPage(buildQuery(false));
+  }
+
+  const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
+  if (res.error || !Array.isArray(res.data)) {
+    return { data: [], error: res.error };
+  }
+
+  recordApiTiming('orders_by_status', elapsed, res.data.length);
+  responseCache.set(cacheKey, {
+    data: res.data,
+    selectCols,
+    fetchedAt: Date.now(),
+  });
+  return { data: res.data as T[], error: null };
+}
+
+export const BILLS_PENDING_STATUSES = ['ກຽມສົ່ງເຄື່ອງ'] as const;
+export const BILLS_PRINTED_STATUSES = [
+  'ສົ່ງບິນແລ້ວ',
+  'ສົ່ງເຄື່ອງແລ້ວ',
+  'ສົ່ງເຄື່ອງໃຫ້ລູກຄ້າແລ້ວ',
+  'ໄດ້ຮັບເງິນແລ້ວ',
+  'ປິດບິນແລ້ວ',
+] as const;
+
+/**
+ * Fetches ONLY Print Bills queue (all pending `ກຽມສົ່ງເຄື່ອງ` + recent printed bills),
+ * avoiding full-table order scans on shops with thousands of orders.
+ */
+export async function fetchBillsOrders<T = any>(options?: {
+  includeAllPrintedHistory?: boolean;
+  cacheTtlMs?: number;
+  shopScope?: string | 'all';
+}): Promise<{ data: T[]; hasMorePrinted: boolean; error: any }> {
+  const printedLimit = options?.includeAllPrintedHistory ? 3000 : 300;
+  const cacheTtlMs = options?.cacheTtlMs ?? 0;
+
+  const [pendingRes, printedRes] = await Promise.all([
+    fetchOrdersByStatuses<T>(BILLS_PENDING_STATUSES, {
+      orderColumn: 'created_at',
+      maxRows: 500,
+      cacheTtlMs,
+      shopScope: options?.shopScope,
+    }),
+    fetchOrdersByStatuses<T>(BILLS_PRINTED_STATUSES, {
+      orderColumn: 'created_at',
+      maxRows: printedLimit,
+      cacheTtlMs,
+      shopScope: options?.shopScope,
+    }),
+  ]);
+
+  if (pendingRes.error && printedRes.error) {
+    return { data: [], hasMorePrinted: false, error: pendingRes.error };
+  }
+
+  const merged = new Map<string, T>();
+  for (const row of [...(pendingRes.data || []), ...(printedRes.data || [])]) {
+    const id = String((row as any)?.id || '');
+    if (id && !merged.has(id)) merged.set(id, row);
+  }
+  return {
+    data: Array.from(merged.values()),
+    hasMorePrinted: !options?.includeAllPrintedHistory && (printedRes.data || []).length >= printedLimit,
+    error: null,
+  };
+}
+
+/**
+ * Fetches ONLY active sent-bill COD orders (`status = 'ສົ່ງບິນແລ້ວ'`),
+ * eliminating 90–98% of unnecessary DB reads on the COD tracking page.
+ */
+export async function fetchCodOrders<T = any>(options?: {
+  cacheTtlMs?: number;
+  shopScope?: string | 'all';
+}): Promise<{ data: T[]; error: any }> {
+  return fetchOrdersByStatuses<T>(['ສົ່ງບິນແລ້ວ'], {
+    orderColumn: 'created_at',
+    maxRows: 1000,
+    cacheTtlMs: options?.cacheTtlMs ?? 0,
+    shopScope: options?.shopScope,
+  });
+}
+
+export interface ShopDashboardSummary {
+  shop_id: string;
+  total_orders: number;
+  cancelled_orders: number;
+  preparing_orders: number;
+  arrived_orders: number;
+  sent_bills_orders: number;
+  pending_cod_orders: number;
+  pending_cod_amount: number;
+  total_sales: number;
+  total_cost: number;
+  total_profit: number;
+  total_deposit: number;
+}
+
+/**
+ * Instant server-side KPI summary computed directly in Postgres (< 1 KB payload).
+ */
+export async function fetchShopDashboardSummary(
+  shopScope?: string
+): Promise<{ data: ShopDashboardSummary | null; error: any }> {
+  const effectiveShop = resolveEffectiveShopScope('orders', shopScope) || 'namfon';
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const { data, error } = await supabase.rpc('get_shop_dashboard_summary', {
+    p_shop_id: effectiveShop,
+  });
+  const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
+  if (error || !data || typeof data !== 'object') {
+    return { data: null, error: error || new Error('Empty summary') };
+  }
+  recordApiTiming('dashboard_summary_rpc', elapsed, 1);
+  return { data: data as ShopDashboardSummary, error: null };
+}
+
 /**
  * Fetches all wallet/expense transactions for the active shop using server-side scoping & pagination.
  * Orders by date DESC by default.

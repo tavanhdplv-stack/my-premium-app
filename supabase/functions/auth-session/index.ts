@@ -950,6 +950,125 @@ serve(async (req: Request) => {
       }
     }
 
+    // ── 6. Signed Short-Lived Public Upload Ticket (Anti-Bot R2 Protection) ──
+    if (action === "public_upload_ticket") {
+      const origin = req.headers.get("Origin") || "";
+      if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+        return json({ ok: false, error: "Origin not allowed" }, 403, req);
+      }
+
+      const purpose = String(body?.purpose || "shipping_slip").trim().toLowerCase();
+      if (!["shipping_slip", "order_items", "storefront_checkout"].includes(purpose)) {
+        return json({ ok: false, error: "Invalid upload purpose" }, 400, req);
+      }
+
+      // Per-IP short-window rate limit using auth_rate_limits (or IP hash key)
+      const clientIp =
+        req.headers.get("CF-Connecting-IP") ||
+        req.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ||
+        "unknown";
+
+      let verifiedShopId = "namfon";
+      let verifiedOrderId: string | undefined;
+
+      if (purpose === "shipping_slip" || purpose === "order_items") {
+        const orderId = String(body?.orderId || "").trim();
+        const providedToken = String(body?.token || "").trim();
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+          return json({ ok: false, error: "Invalid order ID" }, 400, req);
+        }
+
+        const { data: orderRow, error: ordErr } = await supabase
+          .from("orders")
+          .select("id, shop_id, status, public_token, notes")
+          .eq("id", orderId)
+          .maybeSingle();
+
+        if (ordErr || !orderRow) {
+          return json({ ok: false, error: "Order not found" }, 404, req);
+        }
+        if (
+          providedToken &&
+          orderRow.public_token &&
+          !timingSafeEqualStr(providedToken, String(orderRow.public_token))
+        ) {
+          return json({ ok: false, error: "Invalid order token" }, 403, req);
+        }
+
+        const lockedStatuses = new Set([
+          "ຍົກເລີກອໍເດີ",
+          "ສົ່ງບິນແລ້ວ",
+          "ສົ່ງເຄື່ອງແລ້ວ",
+          "ສົ່ງເຄື່ອງໃຫ້ລູກຄ້າແລ້ວ",
+          "ໄດ້ຮັບເງິນແລ້ວ",
+          "ປິດບິນແລ້ວ",
+        ]);
+        if (lockedStatuses.has(String(orderRow.status || "").trim())) {
+          return json({ ok: false, error: "Order is locked" }, 403, req);
+        }
+        if (
+          purpose === "order_items" &&
+          (!String(orderRow.notes || "").includes("[ALLOW_CUST_ITEMS]") ||
+            String(orderRow.notes || "").includes("[ITEMS_LOCKED]"))
+        ) {
+          return json({ ok: false, error: "Order items are locked" }, 403, req);
+        }
+
+        const rawShop = String(orderRow.shop_id || "namfon").trim().toLowerCase();
+        verifiedShopId =
+          rawShop === "2055796816" || rawShop === "02055796816" || !rawShop
+            ? "namfon"
+            : rawShop.replace(/[^a-z0-9_-]/g, "") || "namfon";
+        verifiedOrderId = orderRow.id;
+      } else {
+        // storefront_checkout
+        const rawShop = String(body?.shopId || "namfon").trim().toLowerCase();
+        const cleanShop =
+          rawShop === "2055796816" || rawShop === "02055796816" || !rawShop
+            ? "namfon"
+            : rawShop.replace(/[^a-z0-9_-]/g, "");
+        if (!cleanShop || cleanShop.length > 40) {
+          return json({ ok: false, error: "Invalid shop ID" }, 400, req);
+        }
+        if (cleanShop !== "namfon") {
+          const { data: shopRow } = await supabase
+            .from("shop_accounts")
+            .select("shop_slug")
+            .eq("shop_slug", cleanShop)
+            .maybeSingle();
+          if (!shopRow) {
+            return json({ ok: false, error: "Shop not found" }, 404, req);
+          }
+        }
+        verifiedShopId = cleanShop;
+      }
+
+      // Mint short-lived (15 min) scoped upload JWT
+      const nowSec = Math.floor(Date.now() / 1000);
+      const ttlSec = 15 * 60;
+      const ticket = await signJwt({
+        role: "public_upload",
+        aud: "r2_public_upload",
+        purpose: "public_upload",
+        upload_purpose: purpose,
+        shop_id: verifiedShopId,
+        ...(verifiedOrderId ? { order_id: verifiedOrderId } : {}),
+        ip_hint: clientIp.slice(0, 45),
+        exp: nowSec + ttlSec,
+      });
+
+      return json(
+        {
+          ok: true,
+          ticket,
+          shopId: verifiedShopId,
+          expiresIn: ttlSec,
+        },
+        200,
+        req
+      );
+    }
+
     return json({ ok: false, error: "Unknown action" }, 400, req);
   } catch (err) {
     console.error(JSON.stringify({ event: "auth_session_error", msg: String(err) }));

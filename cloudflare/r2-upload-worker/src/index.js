@@ -126,6 +126,64 @@ async function verifySessionJwt(request, env) {
   }
 }
 
+async function verifyPublicUploadToken(request, env) {
+  const secret = env.AUTH_JWT_SECRET || env.SUPABASE_JWT_SECRET || '';
+  if (!secret) {
+    return { ok: false, status: 503, error: 'Worker public upload auth not configured' };
+  }
+
+  const rawToken = (request.headers.get('X-Public-Upload-Token') || '').trim();
+  if (!rawToken) {
+    return { ok: false, status: 401, error: 'Missing public upload token' };
+  }
+  const parts = rawToken.split('.');
+  if (parts.length !== 3) {
+    return { ok: false, status: 401, error: 'Malformed public upload token' };
+  }
+
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const sigBytes = base64UrlToUint8Array(parts[2]);
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      sigBytes,
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
+    );
+    if (!valid) {
+      return { ok: false, status: 401, error: 'Invalid public upload token signature' };
+    }
+
+    const claims = decodeJwtPayload(parts[1]);
+    if (
+      !claims ||
+      claims.purpose !== 'public_upload' ||
+      typeof claims.exp !== 'number' ||
+      claims.exp * 1000 <= Date.now()
+    ) {
+      return { ok: false, status: 401, error: 'Public upload token expired or invalid' };
+    }
+    const shopId = sanitizeShopSlug(claims.shop_id);
+    if (!shopId) {
+      return { ok: false, status: 403, error: 'Missing shop scope in upload token' };
+    }
+    const orderId =
+      typeof claims.order_id === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(claims.order_id)
+        ? claims.order_id.toLowerCase()
+        : null;
+    return { ok: true, claims: { ...claims, shop_id: shopId, order_id: orderId } };
+  } catch {
+    return { ok: false, status: 401, error: 'Public upload token verification failed' };
+  }
+}
+
 function timingSafeEqualStr(a, b) {
   const enc = new TextEncoder();
   const ba = enc.encode(String(a || ''));
@@ -202,7 +260,7 @@ function getCorsHeaders(request, env) {
   return {
     'Access-Control-Allow-Origin': isAllowed ? origin : (allowedList[0] || ''),
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Shop-Id, X-Upload-Key',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Shop-Id, X-Upload-Key, X-Public-Upload-Token',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',
   };
@@ -573,21 +631,41 @@ export default {
     }
 
     // Scoped public upload for unauthenticated storefront slips & customer order-item photos
+    // Protected by signed short-lived X-Public-Upload-Token (minted by auth-session after verifying open order/shop)
     if (request.method === 'POST' && url.pathname === '/upload-public') {
       const originErr = checkAllowedOrigin(request, env, corsHeaders);
       if (originErr) return originErr;
 
-      const rl = checkRateLimit(request, 'upload_public', 20, 60_000);
-      if (!rl.allowed) {
+      const pubAuth = await verifyPublicUploadToken(request, env);
+      if (!pubAuth.ok) {
+        return jsonResponse({ ok: false, error: pubAuth.error }, pubAuth.status, corsHeaders);
+      }
+
+      const ipRl = checkRateLimit(request, 'upload_public_ip', 8, 60_000);
+      if (!ipRl.allowed) {
         return jsonResponse(
-          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          { ok: false, error: `Rate limit exceeded. Try again in ${ipRl.retryAfterSec}s` },
           429,
           corsHeaders,
-          { 'Retry-After': String(rl.retryAfterSec) }
+          { 'Retry-After': String(ipRl.retryAfterSec) }
         );
       }
 
-      const shopId = sanitizeShopSlug(request.headers.get('X-Shop-Id')) || 'namfon';
+      const scopeKey = pubAuth.claims.order_id
+        ? `upload_public_ord:${pubAuth.claims.order_id}`
+        : `upload_public_shop:${pubAuth.claims.shop_id}`;
+      const scopeLimit = pubAuth.claims.order_id ? 6 : 20;
+      const scopeRl = checkRateLimit(request, scopeKey, scopeLimit, 60_000);
+      if (!scopeRl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${scopeRl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(scopeRl.retryAfterSec) }
+        );
+      }
+
+      const shopId = pubAuth.claims.shop_id;
       try {
         const parsed = await readImagePayloadWithLimit(request, MAX_PUBLIC_BYTES, corsHeaders);
         if (parsed.errorResponse) return parsed.errorResponse;
