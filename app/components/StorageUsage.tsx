@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { supabase } from '@/app/lib/supabase';
 import { getCurrentShopSlug } from '@/app/lib/shopFilter';
 import { getShopQuotaConfig, getAdminContactPhone } from '@/app/lib/authUtils';
-import { Database, Image as ImageIcon, X, HardDrive, AlertTriangle, CheckCircle2, Sparkles, RefreshCw, Activity } from 'lucide-react';
+import { Database, Image as ImageIcon, X, HardDrive, AlertTriangle, CheckCircle2, Sparkles, RefreshCw, Activity, ChevronRight } from 'lucide-react';
 import WhatsAppIcon from '@/app/storefront/components/WhatsAppIcon';
 import { getWhatsAppUrl } from '@/app/lib/phoneUtils';
 import { fetchWithTimeout } from '@/app/lib/fetchWithTimeout';
@@ -123,7 +123,7 @@ async function getShopScopedImageUsage(shopSlug: string): Promise<{ bytes: numbe
 
 const emptySubscribe = () => () => {};
 
-export default function StorageUsage() {
+export default function StorageUsage({ variant = 'header' }: { variant?: 'header' | 'settings' }) {
   const [orderCount, setOrderCount] = useState<number>(0);
   const [dbUsedMb, setDbUsedMb] = useState<number>(0);
   const [imgUsedMb, setImgUsedMb] = useState<number>(0);
@@ -298,6 +298,23 @@ export default function StorageUsage() {
   const imgLabel = imgStorageStatus === 'ready' ? `${imgRemainingPct}%` : imgStorageStatus === 'loading' ? '...' : '—';
 
   if (loading) {
+    if (variant === 'settings') {
+      return (
+        <div className="bg-white dark:bg-[#152038] rounded-2xl border border-slate-100 dark:border-white/10 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.05)] px-4 py-3.5 flex items-center justify-between gap-3 animate-pulse">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-slate-200 dark:bg-slate-700 shrink-0" />
+            <div className="space-y-1.5">
+              <div className="w-36 h-3.5 bg-slate-200 dark:bg-slate-700 rounded-md" />
+              <div className="w-24 h-2.5 bg-slate-100 dark:bg-slate-800 rounded-md" />
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="w-12 h-5 bg-slate-200 dark:bg-slate-700 rounded-full" />
+            <div className="w-12 h-5 bg-slate-200 dark:bg-slate-700 rounded-full" />
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="h-9 sm:h-10 flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 bg-white/80 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 rounded-xl shadow-xs animate-pulse shrink-0">
         <div className="w-4 h-4 bg-slate-200 dark:bg-slate-700 rounded-md"></div>
@@ -311,6 +328,69 @@ export default function StorageUsage() {
 
   return (
     <>
+      {variant === 'settings' ? (
+        <div className="bg-white dark:bg-[#152038] rounded-2xl border border-slate-100 dark:border-white/10 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.05)] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => {
+              fetchUsage(false);
+              setModalOpen(true);
+            }}
+            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer active:scale-[0.995]"
+          >
+            <div className="flex items-center gap-3.5 min-w-0 text-left">
+              <div
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 shadow-xs ${
+                  isOverQuota
+                    ? 'bg-gradient-to-br from-rose-500 to-red-600 text-white'
+                    : isNearQuota
+                    ? 'bg-gradient-to-br from-amber-500 to-orange-500 text-white'
+                    : 'bg-gradient-to-br from-indigo-500 to-teal-500 text-white'
+                }`}
+              >
+                <HardDrive className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <span className="text-[14px] sm:text-[15px] font-bold text-slate-900 dark:text-white truncate block">
+                  ພື້ນທີ່ຖານຂໍ້ມູນ &amp; ຮູບພາບ
+                </span>
+                <span className="text-[11px] text-slate-400 dark:text-slate-400 truncate block mt-0.5">
+                  ເຫຼືອ DB {fmtMb(dbRemainingMb)} • ຮູບ {imgStorageStatus === 'ready' ? fmtMb(imgRemainingMb) : '...'}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold tabular-nums ${
+                  dbRemainingPct <= 10
+                    ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                    : dbRemainingPct <= 25
+                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                    : 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
+                }`}
+              >
+                <Database className="w-3 h-3" />
+                {dbRemainingPct}%
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold tabular-nums ${
+                  imgStorageStatus !== 'ready'
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-400'
+                    : imgRemainingPct <= 10
+                    ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                    : imgRemainingPct <= 25
+                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                    : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                <ImageIcon className="w-3 h-3" />
+                {imgLabel}
+              </span>
+              <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+            </div>
+          </button>
+        </div>
+      ) : (
       <button
         type="button"
         onClick={() => {
@@ -354,6 +434,7 @@ export default function StorageUsage() {
           <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping shrink-0" />
         )}
       </button>
+      )}
 
             {mounted &&
         modalOpen &&

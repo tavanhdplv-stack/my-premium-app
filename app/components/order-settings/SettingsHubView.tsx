@@ -31,6 +31,7 @@ const LaoBranchesManagerModal = dynamic(
   () => import('./LaoBranchesManagerModal').then((m) => m.LaoBranchesManagerModal),
   { ssr: false }
 );
+const StorageUsage = dynamic(() => import('../StorageUsage'), { ssr: false });
 
 export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
   const [showLegacyRescueModal, setShowLegacyRescueModal] = useState(false);
@@ -160,6 +161,9 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
             </button>
           </div>
           )}
+
+          {/* Storage & Database Quota Card (moved from top header into Settings) */}
+          <StorageUsage variant="settings" />
 
           {/* Card 2: Staff Management + Payment & QR / Storefront Rows (Owner Only) */}
           {!isStaffSession && (

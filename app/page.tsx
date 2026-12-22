@@ -35,7 +35,6 @@ const TabLoadingFallback = () => (
 );
 
 const OrderList = dynamic(() => import('./components/OrderList'), { loading: TabLoadingFallback });
-const StorageUsage = dynamic(() => import('./components/StorageUsage'));
 const OrderDashboard = dynamic(() => import('./components/OrderDashboard'), { loading: TabLoadingFallback });
 const OrderForm = dynamic(() => import('./components/OrderForm'), { loading: TabLoadingFallback });
 const OrderAgent = dynamic(() => import('./components/OrderAgent'), { loading: TabLoadingFallback });
@@ -278,6 +277,7 @@ export default function DashboardPage() {
   const [globalAnnouncement, setGlobalAnnouncement] = useState<string | null>(null);
   const [dismissedAnnouncement, setDismissedAnnouncement] = useState<string | null>(null);
   const [scrollPositions, setScrollPositions] = useState<Record<string, number>>({});
+  const [showScrollTop, setShowScrollTop] = useState(false);
   const [isInsideMobileChat, setIsInsideMobileChat] = useState(false);
   const [showChatComingSoon, setShowChatComingSoon] = useState(false);
   const [globalUnreadChatCount, setGlobalUnreadChatCount] = useState(0);
@@ -299,6 +299,40 @@ export default function DashboardPage() {
   useEffect(() => {
     editOrderIdRef.current = editOrderId;
   }, [editOrderId]);
+
+  const isScrollableMainTab =
+    activeTab !== 'home' && activeTab !== 'chat' && activeTab !== 'settings';
+
+  const handleMainScroll = React.useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      if (!isScrollableMainTab) return;
+      const nextShow = e.currentTarget.scrollTop > 360;
+      setShowScrollTop((prev) => (prev === nextShow ? prev : nextShow));
+    },
+    [isScrollableMainTab]
+  );
+
+  useEffect(() => {
+    const sync = () => {
+      const top = scrollContainerRef.current?.scrollTop || 0;
+      setShowScrollTop(isScrollableMainTab && top > 360);
+    };
+    const raf = window.requestAnimationFrame(sync);
+    const timer = window.setTimeout(sync, 90);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [activeTab, isScrollableMainTab]);
+
+  const handleScrollToTop = React.useCallback(() => {
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setScrollPositions((prev) => ({ ...prev, [activeTab]: 0 }));
+    setShowScrollTop(false);
+  }, [activeTab]);
 
   // Handle deep-link query params (?tab=chat&convoId=...) and Service Worker notification clicks
   useEffect(() => {
@@ -1321,7 +1355,31 @@ export default function DashboardPage() {
 
             {/* Mobile/Tablet Right Action Cluster — uniform h-9 / sm:h-10 */}
             <div className="flex lg:hidden items-center gap-1.5 sm:gap-2 shrink-0">
-              {activeTab !== 'chat' && <StorageUsage />}
+              <AnimatePresence>
+                {showScrollTop && isScrollableMainTab && (
+                  <motion.button
+                    key="mobile-scroll-top-pill"
+                    type="button"
+                    initial={{ opacity: 0, scale: 0.85, y: -4 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.85, y: -4 }}
+                    transition={{ duration: 0.18 }}
+                    onClick={handleScrollToTop}
+                    aria-label="ກັບໄປອໍເດີທຳອິດ"
+                    title="ກັບໄປເທິງສຸດ (ອໍເດີທຳອິດ)"
+                    className="h-9 sm:h-10 px-2.5 sm:px-3 rounded-full bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-600 hover:to-emerald-600 text-white shadow-md shadow-teal-500/25 ring-2 ring-white/80 dark:ring-[#17233b] flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shrink-0"
+                  >
+                    <span className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center shrink-0">
+                      <svg viewBox="0 0 24 24" fill="none" strokeWidth={2.8} stroke="currentColor" className="w-3.5 h-3.5">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 10.5L12 3m0 0l7.5 7.5M12 3v18" />
+                      </svg>
+                    </span>
+                    <span className="text-[11px] sm:text-xs font-extrabold tracking-tight whitespace-nowrap">
+                      {activeTab === 'list' ? 'ອໍເດີ #1' : 'ຂຶ້ນເທິງ'}
+                    </span>
+                  </motion.button>
+                )}
+              </AnimatePresence>
               {activeTab === 'list' ? (
                 <button
                   type="button"
@@ -1547,7 +1605,31 @@ export default function DashboardPage() {
 
           {/* Desktop Right Buttons */}
           <div className="hidden lg:flex items-center gap-2.5 shrink-0">
-            {activeTab !== 'chat' && <StorageUsage />}
+            <AnimatePresence>
+              {showScrollTop && isScrollableMainTab && (
+                <motion.button
+                  key="desktop-scroll-top-pill"
+                  type="button"
+                  initial={{ opacity: 0, scale: 0.88, y: -4 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.88, y: -4 }}
+                  transition={{ duration: 0.18 }}
+                  onClick={handleScrollToTop}
+                  aria-label="ກັບໄປອໍເດີທຳອິດ"
+                  title="ກັບໄປເທິງສຸດ (ອໍເດີທຳອິດ)"
+                  className="h-10 px-3.5 rounded-full bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-600 hover:to-emerald-600 text-white shadow-md shadow-teal-500/25 ring-2 ring-white/80 dark:ring-[#17233b] flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shrink-0"
+                >
+                  <span className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center shrink-0">
+                    <svg viewBox="0 0 24 24" fill="none" strokeWidth={2.8} stroke="currentColor" className="w-3.5 h-3.5">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 10.5L12 3m0 0l7.5 7.5M12 3v18" />
+                    </svg>
+                  </span>
+                  <span className="text-xs font-extrabold tracking-tight whitespace-nowrap">
+                    {activeTab === 'list' ? 'ອໍເດີ #1' : 'ຂຶ້ນເທິງ'}
+                  </span>
+                </motion.button>
+              )}
+            </AnimatePresence>
             {activeTab === 'list' ? (
               <button
                 type="button"
@@ -1627,6 +1709,7 @@ export default function DashboardPage() {
 
         <div 
           ref={scrollContainerRef}
+          onScroll={handleMainScroll}
           className={`flex-1 w-full max-w-full ${
             activeTab === 'chat'
               ? 'overflow-hidden flex flex-col min-h-0 px-0 sm:px-4 lg:px-8 py-0 sm:py-1 mx-0 sm:mx-4 mb-0 sm:mb-4 lg:rounded-b-[30px] glass !border-t-0 !border-x-0 sm:!border-x !shadow-none'
