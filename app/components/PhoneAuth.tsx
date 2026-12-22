@@ -22,7 +22,7 @@ interface PhoneAuthProps {
   onUnlocked: (account: UserAccount) => void;
 }
 
-function applySessionToStorage(acc: UserAccount) {
+export function applySessionToStorage(acc: UserAccount) {
   if (typeof window === 'undefined') return;
   const prevSlug = localStorage.getItem('shopSlug');
   if (prevSlug && prevSlug !== acc.shopSlug) {
@@ -86,6 +86,54 @@ function applySessionToStorage(acc: UserAccount) {
   localStorage.setItem('allowChatRoom', String(isAllowedChat));
 }
 
+export function restoreSavedSessionFromStorage(): UserAccount | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const sessionStr = localStorage.getItem(SESSION_KEY);
+    if (!sessionStr) return null;
+
+    const session = JSON.parse(sessionStr);
+    const ts = Number(session?.ts || 0);
+    if (!session || !session.phone || !Number.isFinite(ts) || Date.now() - ts >= SESSION_TTL) {
+      logoutAdmin(false);
+      return null;
+    }
+
+    const slug = session.shopSlug || 'namfon';
+    const isStaffSession = session.isStaff === true;
+    const isPrimaryOrigin =
+      !isStaffSession &&
+      (slug === 'namfon' ||
+        session.superAdminOriginPhone === '2055796816' ||
+        localStorage.getItem('superAdminOriginPhone') === '2055796816');
+
+    return {
+      phone: session.phone,
+      shopName: session.shopName || (slug === 'namfon' ? 'ຮ້ານ ນໍ້າຝົນ' : 'PreOrder'),
+      shopSlug: slug,
+      pinHash: '',
+      createdAt: session.createdAt || new Date().toISOString(),
+      allowStorefront: isStaffSession ? false : slug === 'namfon' ? true : session.allowStorefront === true,
+      allowChatRoom: isStaffSession ? false : slug === 'namfon' ? true : session.allowChatRoom === true,
+      superAdminOriginPhone: isPrimaryOrigin ? '2055796816' : undefined,
+      ...(isStaffSession
+        ? {
+            isStaff: true,
+            staffId: session.staffId,
+            staffName: session.staffName || 'ພະນັກງານ',
+            staffRole: session.staffRole || 'sales',
+            staffPermissions:
+              session.staffPermissions || getDefaultPermissionsForRole(session.staffRole || 'sales'),
+            ownerPhone: session.ownerPhone,
+          }
+        : {}),
+    };
+  } catch {
+    logoutAdmin(false);
+    return null;
+  }
+}
+
 export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
   const [loginPhone, setLoginPhone] = useState('');
   const [loginPin, setLoginPin] = useState('');
@@ -95,68 +143,36 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
 
   const loginPhoneRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    setTimeout(() => loginPhoneRef.current?.focus(), 150);
-  }, []);
-
-  // Restore saved session on mount & verify in background
+  // Restore saved session on mount & verify in background (fallback if parent did not pre-restore)
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    try {
-      const sessionStr = localStorage.getItem(SESSION_KEY);
-      if (sessionStr) {
-        const session = JSON.parse(sessionStr);
-        if (session && session.phone && Date.now() - session.ts < SESSION_TTL) {
-          const slug = session.shopSlug || 'namfon';
-          const isStaffSession = session.isStaff === true;
-          const isPrimaryOrigin =
-            !isStaffSession &&
-            (slug === 'namfon' ||
-              session.superAdminOriginPhone === '2055796816' ||
-              localStorage.getItem('superAdminOriginPhone') === '2055796816');
-
-          const optimisticAcc: UserAccount = {
-            phone: session.phone,
-            shopName: session.shopName || (slug === 'namfon' ? 'ຮ້ານ ນໍ້າຝົນ' : 'PreOrder'),
-            shopSlug: slug,
-            pinHash: '',
-            createdAt: session.createdAt || new Date().toISOString(),
-            allowStorefront: isStaffSession ? false : slug === 'namfon' ? true : session.allowStorefront === true,
-            allowChatRoom: isStaffSession ? false : slug === 'namfon' ? true : session.allowChatRoom === true,
-            superAdminOriginPhone: isPrimaryOrigin ? '2055796816' : undefined,
-            ...(isStaffSession
-              ? {
-                  isStaff: true,
-                  staffId: session.staffId,
-                  staffName: session.staffName || 'ພະນັກງານ',
-                  staffRole: session.staffRole || 'sales',
-                  staffPermissions:
-                    session.staffPermissions || getDefaultPermissionsForRole(session.staffRole || 'sales'),
-                  ownerPhone: session.ownerPhone,
-                }
-              : {}),
-          };
-          onUnlocked(optimisticAcc);
-
-          // Server-side verification for ALL accounts including primary admin
-          verifyExistingAdminSession()
-            .then((res) => {
-              if (!res.valid) {
-                logoutAdmin();
-                return;
-              }
-              if (res.account) {
-                applySessionToStorage(res.account);
-                onUnlocked(res.account);
-              }
-            })
-            .catch(() => {});
-          return;
-        }
-      }
-    } catch {
-      logoutAdmin(false);
+    let cancelled = false;
+    const optimisticAcc = restoreSavedSessionFromStorage();
+    if (optimisticAcc) {
+      onUnlocked(optimisticAcc);
+      verifyExistingAdminSession()
+        .then((res) => {
+          if (cancelled) return;
+          if (!res.valid) {
+            logoutAdmin();
+            return;
+          }
+          if (res.account) {
+            applySessionToStorage(res.account);
+            onUnlocked(res.account);
+          }
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
     }
+
+    const focusTimer = setTimeout(() => loginPhoneRef.current?.focus(), 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(focusTimer);
+    };
   }, [onUnlocked]);
 
   const triggerShake = () => {

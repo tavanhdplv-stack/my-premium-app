@@ -1,10 +1,21 @@
-name: CI Verification
+name: CI Verification & Deploy
 
 on:
   push:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      deploy_target:
+        description: 'Firebase Hosting target to deploy'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - admin
+          - storefront
 
 jobs:
   verify:
@@ -37,16 +48,36 @@ jobs:
       - name: Unit & security tests
         run: npm test
 
-      - name: Next.js static export build
-        run: npm run build
+      - name: Next.js static export build (Webpack)
+        run: npx next build --webpack
 
       - name: Prepare storefront & admin artifacts
         run: node prepare_storefront.js
+
+      - name: Sync version.txt with EMBEDDED_BUILD_ID
+        run: |
+          node -e "
+            const fs = require('fs');
+            const html = fs.readFileSync('out-admin/index.html', 'utf8');
+            const match = html.match(/EMBEDDED_BUILD_ID\s*=\s*\"(\d+)\"/);
+            if (!match) {
+              console.error('EMBEDDED_BUILD_ID not found in out-admin/index.html');
+              process.exit(1);
+            }
+            const id = match[1];
+            fs.writeFileSync('out-admin/version.txt', id, 'utf8');
+            fs.writeFileSync('out-storefront/version.txt', id, 'utf8');
+            console.log('Synced version.txt to build ID:', id);
+          "
 
       - name: Verify split static exports and no leaked secrets
         run: |
           test -d out-admin
           test -d out-storefront
+          test -f out-admin/index.html
+          test -f out-storefront/index.html
+          test -f out-admin/version.txt
+          test -f out-storefront/version.txt
           test ! -d out-storefront/orders
           test ! -d out-storefront/shop-manager
           node -e "
@@ -81,3 +112,137 @@ jobs:
       - name: Production dependency audit
         run: npm audit --omit=dev --audit-level=high
         continue-on-error: true
+
+  deploy:
+    name: Deploy to Firebase Hosting
+    needs: verify
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: firebase-deploy-${{ github.ref }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate required repository secrets
+        env:
+          HAS_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL != '' }}
+          HAS_SUPABASE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY != '' }}
+          HAS_R2_URL: ${{ secrets.NEXT_PUBLIC_R2_UPLOAD_URL != '' }}
+          HAS_FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MYSHOP_PREORDER != '' }}
+        run: |
+          missing=0
+          for var in HAS_SUPABASE_URL HAS_SUPABASE_KEY HAS_R2_URL HAS_FIREBASE_SA; do
+            if [ "${!var}" != "true" ]; then
+              echo "Missing required GitHub secret for check: $var"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Please add NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, NEXT_PUBLIC_R2_UPLOAD_URL, and FIREBASE_SERVICE_ACCOUNT_MYSHOP_PREORDER in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Next.js static export build (Webpack)
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_R2_UPLOAD_URL: ${{ secrets.NEXT_PUBLIC_R2_UPLOAD_URL }}
+          NEXT_PUBLIC_STOREFRONT_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_STOREFRONT_SUPABASE_URL }}
+          NEXT_PUBLIC_STOREFRONT_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_STOREFRONT_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_TIKTOK_CLIENT_KEY: ${{ secrets.NEXT_PUBLIC_TIKTOK_CLIENT_KEY }}
+        run: npx next build --webpack
+
+      - name: Prepare storefront & admin artifacts
+        run: node prepare_storefront.js
+
+      - name: Sync version.txt with EMBEDDED_BUILD_ID
+        run: |
+          node -e "
+            const fs = require('fs');
+            const html = fs.readFileSync('out-admin/index.html', 'utf8');
+            const match = html.match(/EMBEDDED_BUILD_ID\s*=\s*\"(\d+)\"/);
+            if (!match) {
+              console.error('EMBEDDED_BUILD_ID not found in out-admin/index.html');
+              process.exit(1);
+            }
+            const id = match[1];
+            fs.writeFileSync('out-admin/version.txt', id, 'utf8');
+            fs.writeFileSync('out-storefront/version.txt', id, 'utf8');
+            console.log('Synced version.txt to build ID:', id);
+          "
+
+      - name: Verify split static exports and no leaked secrets
+        run: |
+          test -d out-admin
+          test -d out-storefront
+          test -f out-admin/index.html
+          test -f out-storefront/index.html
+          test -f out-admin/version.txt
+          test -f out-storefront/version.txt
+          test ! -d out-storefront/orders
+          test ! -d out-storefront/shop-manager
+          node -e "
+            const fs = require('fs');
+            const path = require('path');
+            const forbidden = [
+              'NEXT_PUBLIC_R2_UPLOAD_KEY',
+              'NEXT_PUBLIC_FB_PAGE_ACCESS_TOKEN',
+              'SUPABASE_SERVICE_ROLE_KEY',
+              'META_APP_SECRET'
+            ];
+            function scan(dir) {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) scan(full);
+                else if (/\.(js|html|txt)$/i.test(ent.name)) {
+                  const content = fs.readFileSync(full, 'utf8');
+                  for (const key of forbidden) {
+                    if (content.includes(key)) {
+                      console.error('Forbidden secret identifier found in bundle:', key, full);
+                      process.exit(1);
+                    }
+                  }
+                }
+              }
+            }
+            scan('out-admin');
+            scan('out-storefront');
+            console.log('Bundle secret scan passed');
+          "
+
+      - name: Deploy to Firebase Hosting (myshop-preorder)
+        env:
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MYSHOP_PREORDER }}
+          DEPLOY_TARGET: ${{ github.event.inputs.deploy_target || 'all' }}
+        run: |
+          SA_FILE="$RUNNER_TEMP/firebase-sa.json"
+          printf '%s' "$FIREBASE_SA_JSON" > "$SA_FILE"
+          chmod 600 "$SA_FILE"
+          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
+
+          if [ "$DEPLOY_TARGET" = "admin" ]; then
+            ONLY_ARG="hosting:admin"
+          elif [ "$DEPLOY_TARGET" = "storefront" ]; then
+            ONLY_ARG="hosting:storefront"
+          else
+            ONLY_ARG="hosting"
+          fi
+
+          npx --yes firebase-tools@15 deploy --only "$ONLY_ARG" --project myshop-preorder --non-interactive
+
+      - name: Cleanup service account key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-sa.json"

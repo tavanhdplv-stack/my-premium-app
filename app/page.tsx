@@ -8,7 +8,14 @@ import { fetchAllOrders } from '@/app/lib/orderFetch';
 import ThemeToggle from './components/ThemeToggle';
 import OrderHome from './components/OrderHome';
 import homeStyles from './components/Home.module.css';
-import PhoneAuth, { logoutAdmin, returnToPrimaryAdmin, UserAccount } from './components/PhoneAuth';
+import PhoneAuth, {
+  logoutAdmin,
+  returnToPrimaryAdmin,
+  restoreSavedSessionFromStorage,
+  applySessionToStorage,
+  UserAccount,
+} from './components/PhoneAuth';
+import { verifyExistingAdminSession } from '@/app/lib/authUtils';
 import { filterOrdersForCurrentShop, isOrderForCurrentShop, getCurrentShopSlug, canAccessChatRoom } from '@/app/lib/shopFilter';
 import { getCustomerItemsCountFromNotes, getCustomerItemsTag } from '@/app/lib/orderLinkUtils';
 import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
@@ -444,12 +451,38 @@ export default function DashboardPage() {
     returnToPrimaryAdmin();
   };
 
+  // Restore saved session BEFORE setting appReady so PhoneAuth never flashes on startup
+  useEffect(() => {
+    let cancelled = false;
+    const savedAccount = restoreSavedSessionFromStorage();
+    if (savedAccount) {
+      setCurrentUser(savedAccount);
+      setPinUnlocked(true);
+      verifyExistingAdminSession()
+        .then((res) => {
+          if (cancelled) return;
+          if (!res.valid) {
+            logoutAdmin();
+            return;
+          }
+          if (res.account) {
+            applySessionToStorage(res.account);
+            setCurrentUser(res.account);
+          }
+        })
+        .catch(() => {});
+    }
+    setAppReady(true);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Lightweight count-only query — does NOT download all documents
   // Refreshes every 60 seconds so badge stays reasonably up to date
   useEffect(() => {
     // DO NOT block the UI waiting for Firebase. 
     // In areas with poor connection, getCountFromServer can hang for 10+ seconds.
-    setAppReady(true);
     if (!pinUnlocked) return;
     
     let cancelled = false;
