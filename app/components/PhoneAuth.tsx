@@ -246,123 +246,133 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
       className="fixed inset-0 z-[9999] overflow-y-auto overflow-x-hidden flex items-center justify-center p-4 sm:p-6 select-none"
       style={{
         background:
-          'linear-gradient(172deg, #d79c99 0%, #eab5ae 34%, #f4cdc4 56%, #d99f98 78%, #b97573 100%)',
+          'linear-gradient(168deg, #f7fbf9 0%, #eaf5f0 32%, #d7eee4 64%, #c2e3d6 100%)',
       }}
     >
-      {/* ─── ARTISTIC DESERT-ROSE HORIZON & GLOSSY 3D ORBS BACKDROP ─── */}
+      {/* ─── MODERN JAPANESE "KYOTO MORNING MIST" BACKDROP ─── */}
       <div className="fixed inset-0 pointer-events-none overflow-hidden">
-        {/* Soft horizon glow */}
+        {/* Subtle Washi paper micro-dot grain */}
         <div
-          className="absolute inset-x-0 top-[44%] h-40 opacity-65 blur-2xl"
+          className="absolute inset-0 opacity-[0.28]"
           style={{
-            background: 'radial-gradient(ellipse at center, rgba(255,237,232,0.85) 0%, transparent 72%)',
+            backgroundImage: 'radial-gradient(rgba(15, 118, 110, 0.14) 1px, transparent 1px)',
+            backgroundSize: '22px 22px',
           }}
         />
 
-        {/* Stylized distant mountain ridge silhouette */}
+        {/* Luminous soft morning sun disc (upper-right Zen balance) */}
+        <div
+          className="absolute -top-16 right-[-40px] sm:right-[10%] w-[260px] h-[260px] sm:w-[360px] sm:h-[360px] rounded-full opacity-90"
+          style={{
+            background:
+              'radial-gradient(circle at 42% 42%, rgba(255,255,255,0.95) 0%, rgba(236,253,245,0.72) 45%, rgba(167,243,208,0.22) 72%, transparent 100%)',
+          }}
+        />
+
+        {/* Soft ambient jade mist behind center card */}
+        <div
+          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[360px] h-[360px] sm:w-[540px] sm:h-[540px] rounded-full blur-3xl opacity-65"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(94, 234, 212, 0.28) 0%, rgba(16, 185, 129, 0.12) 48%, transparent 72%)',
+          }}
+        />
+
+        {/* Delicate Japanese ink-wash layered mountain ridges */}
         <svg
-          viewBox="0 0 1440 320"
+          viewBox="0 0 1440 360"
           preserveAspectRatio="none"
-          className="absolute inset-x-0 top-[30%] w-full h-[220px] sm:h-[260px] opacity-45"
+          className="absolute inset-x-0 bottom-0 w-full h-[230px] sm:h-[300px]"
         >
+          <defs>
+            <linearGradient id="jpMountFar" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#86c5b3" stopOpacity="0.42" />
+              <stop offset="100%" stopColor="#bce3d6" stopOpacity="0.12" />
+            </linearGradient>
+            <linearGradient id="jpMountMid" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#5da895" stopOpacity="0.34" />
+              <stop offset="100%" stopColor="#a7d7c8" stopOpacity="0.16" />
+            </linearGradient>
+            <linearGradient id="jpMountNear" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#2f8574" stopOpacity="0.22" />
+              <stop offset="100%" stopColor="#1f6357" stopOpacity="0.10" />
+            </linearGradient>
+          </defs>
+          {/* Far serene ridge */}
           <path
-            d="M0,210 L110,165 L185,180 L270,120 L355,155 L455,112 L530,145 L625,74 L705,135 L805,108 L890,155 L1010,122 L1130,168 L1270,130 L1370,158 L1440,140 L1440,320 L0,320 Z"
-            fill="#9b5c5b"
+            d="M0,210 Q180,120 380,175 T780,140 T1180,170 T1440,130 L1440,360 L0,360 Z"
+            fill="url(#jpMountFar)"
           />
+          {/* Mid misty ridge */}
           <path
-            d="M0,235 L160,198 L310,215 L470,176 L640,205 L790,165 L970,210 L1180,185 L1440,220 L1440,320 L0,320 Z"
-            fill="#ba7976"
-            opacity="0.7"
+            d="M0,255 Q240,180 510,225 T1020,195 T1440,220 L1440,360 L0,360 Z"
+            fill="url(#jpMountMid)"
+          />
+          {/* Near calm ridge */}
+          <path
+            d="M0,305 Q320,255 680,285 T1440,268 L1440,360 L0,360 Z"
+            fill="url(#jpMountNear)"
           />
         </svg>
 
-        {/* Reflective rose desert floor */}
-        <div
-          className="absolute inset-x-0 top-[53%] bottom-0"
-          style={{
-            background:
-              'linear-gradient(180deg, rgba(229,170,163,0.92) 0%, rgba(208,136,131,0.96) 52%, rgba(169,96,96,0.98) 100%)',
-          }}
-        />
-
-        {/* Foreground glossy mirror pool reflection */}
-        <div
-          className="absolute left-1/2 -translate-x-1/2 bottom-[4%] w-[320px] sm:w-[460px] h-[150px] sm:h-[190px] rounded-[50%] opacity-85"
-          style={{
-            background:
-              'radial-gradient(ellipse at 50% 42%, rgba(255,214,222,0.55) 0%, rgba(201,95,120,0.75) 55%, rgba(130,45,66,0.88) 100%)',
-            boxShadow: 'inset 0 8px 26px rgba(96,26,46,0.45), 0 0 40px rgba(255,212,216,0.28)',
-          }}
-        />
-
-        {/* Central luminous 3D coral-rose sphere behind the frosted glass card */}
-        <div
-          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-[58%] w-[260px] h-[260px] sm:w-[340px] sm:h-[340px] rounded-full"
-          style={{
-            background:
-              'radial-gradient(circle at 34% 26%, #fff1f2 0%, #f9a8b8 24%, #df6e87 60%, #9b3851 100%)',
-            boxShadow:
-              '0 28px 80px rgba(135,44,68,0.38), inset -18px -22px 45px rgba(110,28,50,0.45)',
-          }}
-        />
+        {/* Minimalist Japanese circular Enso-inspired subtle ring accent */}
+        <div className="hidden sm:block absolute left-[8%] bottom-[12%] w-44 h-44 rounded-full border border-teal-700/[0.08]" />
+        <div className="hidden sm:block absolute right-[12%] top-[14%] w-28 h-28 rounded-full border border-emerald-700/[0.08]" />
       </div>
 
-      {/* ─── BENTO FROSTED GLASS COMPOSITION ─── */}
+      {/* ─── MODERN JAPANESE ZEN GLASS COMPOSITION ─── */}
       <motion.div
-        initial={{ opacity: 0, scale: 0.94, y: 18 }}
+        initial={{ opacity: 0, scale: 0.96, y: 14 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ type: 'spring', stiffness: 300, damping: 28 }}
-        className="relative z-10 w-full max-w-[390px] md:max-w-[740px] flex flex-col md:flex-row items-stretch justify-center gap-4 my-auto"
+        transition={{ type: 'spring', stiffness: 280, damping: 28 }}
+        className="relative z-10 w-full max-w-[400px] md:max-w-[760px] flex flex-col md:flex-row items-stretch justify-center gap-4 my-auto"
       >
-        {/* LEFT COLUMN: Frosted Film Login Card + Matte Obsidian Card */}
-        <div className="w-full md:w-[375px] flex flex-col gap-3.5 shrink-0">
-          {/* ── FROSTED GLASS FILM LOGIN CARD ── */}
+        {/* LEFT COLUMN: Frosted Washi Login Card + Clean Suite Strip */}
+        <div className="w-full md:w-[400px] flex flex-col gap-3 shrink-0">
+          {/* ── FROSTED WASHI GLASS LOGIN CARD ── */}
           <motion.div
             animate={shake ? { x: [-8, 8, -6, 6, -4, 4, 0] } : {}}
             transition={{ duration: 0.4 }}
-            className="relative overflow-hidden rounded-[28px] p-6 sm:p-7 text-neutral-900"
+            className="relative overflow-hidden rounded-[28px] p-6 sm:p-7 text-slate-900"
             style={{
               background:
-                'linear-gradient(145deg, rgba(255,255,255,0.46) 0%, rgba(255,244,245,0.32) 55%, rgba(247,218,222,0.28) 100%)',
-              backdropFilter: 'blur(26px) saturate(150%)',
-              WebkitBackdropFilter: 'blur(26px) saturate(150%)',
-              border: '1px solid rgba(255,255,255,0.58)',
+                'linear-gradient(155deg, rgba(255,255,255,0.88) 0%, rgba(248,252,250,0.82) 55%, rgba(240,249,245,0.78) 100%)',
+              backdropFilter: 'blur(24px) saturate(160%)',
+              WebkitBackdropFilter: 'blur(24px) saturate(160%)',
+              border: '1px solid rgba(255,255,255,0.92)',
               boxShadow:
-                '0 24px 60px rgba(74, 24, 36, 0.22), inset 0 1px 1px rgba(255,255,255,0.75)',
+                '0 22px 54px -14px rgba(15, 76, 65, 0.14), 0 4px 16px -4px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255,255,255,0.95)',
             }}
           >
-            {/* Subtle top specular glass sheen */}
-            <div
-              className="pointer-events-none absolute -top-24 -left-16 w-64 h-64 rounded-full opacity-45"
-              style={{
-                background: 'radial-gradient(circle, rgba(255,255,255,0.75) 0%, transparent 70%)',
-              }}
-            />
+            {/* Delicate Japanese top hairline accent */}
+            <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-teal-400 via-emerald-500 to-teal-300 opacity-85" />
 
-            {/* Top bar */}
-            <div className="relative flex items-center justify-between mb-5">
-              <span className="text-[11px] font-semibold tracking-wide text-neutral-700/75">
-                PreOrder.app
-              </span>
-              <span className="text-xs font-semibold text-neutral-800/85 flex items-center gap-1">
+            {/* Top minimalist meta bar */}
+            <div className="relative flex items-center justify-between mb-6 pt-0.5">
+              <div className="inline-flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.55)]" />
+                <span className="text-[11.5px] font-bold tracking-wider uppercase text-teal-800/80">
+                  PreOrder.app
+                </span>
+              </div>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-teal-50/90 border border-teal-200/70 text-[10.5px] font-bold text-teal-700">
                 <Lock className="w-3 h-3" />
                 <span>Store Portal</span>
               </span>
             </div>
 
-            {/* Title row + Pill Badge */}
-            <div className="relative flex items-center justify-between gap-3 mb-5">
-              <div>
-                <h1 className="text-2xl sm:text-[26px] font-black tracking-tight text-neutral-900 leading-tight">
+            {/* Brand Emblem + Heading */}
+            <div className="relative flex items-center gap-3.5 mb-6">
+              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-teal-500 to-emerald-600 text-white flex items-center justify-center shadow-lg shadow-teal-600/20 ring-4 ring-teal-50 shrink-0">
+                <Store className="w-5.5 h-5.5 stroke-[2.1]" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-[24px] sm:text-[26px] font-black tracking-tight text-slate-900 leading-tight">
                   ເຂົ້າສູ່ລະບົບ
                 </h1>
-                <p className="text-[11px] font-medium text-neutral-700/80 mt-0.5">
+                <p className="text-xs font-medium text-slate-500 mt-0.5">
                   ລະບົບຈັດການອໍເດີ &amp; ຮ້ານຄ້າ
                 </p>
-              </div>
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-neutral-900/20 bg-white/30 backdrop-blur-sm text-[11px] font-bold text-neutral-900 shrink-0">
-                <Store className="w-3.5 h-3.5" />
-                <span>PreOrder</span>
               </div>
             </div>
 
@@ -373,183 +383,203 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
                   initial={{ opacity: 0, y: -6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0 }}
-                  className="relative text-xs font-bold text-rose-900 bg-rose-200/80 backdrop-blur-md border border-rose-400/50 rounded-2xl py-2.5 px-3.5 mb-3.5 text-center leading-relaxed shadow-sm"
+                  className="relative text-xs font-bold text-rose-700 bg-rose-50/95 border border-rose-200 rounded-2xl py-2.5 px-3.5 mb-4 text-center leading-relaxed shadow-2xs"
                 >
                   {error}
                 </motion.div>
               )}
             </AnimatePresence>
 
-            {/* Form */}
-            <form onSubmit={handleLogin} className="relative space-y-3">
-              {/* Phone Pill Input */}
-              <div className="relative flex items-center rounded-full bg-white/75 backdrop-blur-md border border-white/85 px-2.5 py-1.5 shadow-[inset_0_1px_2px_rgba(255,255,255,0.9),0_4px_14px_rgba(15,23,42,0.06)] focus-within:bg-white/92 focus-within:border-neutral-900/35 transition-all">
-                <div className="w-8 h-8 rounded-full bg-neutral-900/[0.06] flex items-center justify-center text-neutral-700 shrink-0">
-                  <Phone className="w-4 h-4" />
+            {/* Login Form */}
+            <form onSubmit={handleLogin} className="relative space-y-3.5">
+              {/* Phone Input */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold text-slate-500 pl-1">
+                  ເບີໂທລະສັບ
+                </label>
+                <div className="relative flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
+                  <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                    <Phone className="w-4 h-4" />
+                  </div>
+                  <input
+                    ref={loginPhoneRef}
+                    type="tel"
+                    inputMode="tel"
+                    value={loginPhone}
+                    onChange={(e) => {
+                      setLoginPhone(e.target.value);
+                      setError('');
+                    }}
+                    placeholder="020 xxxx xxxx"
+                    aria-label="ເບີໂທລະສັບຮ້ານຄ້າ ຫຼື ພະນັກງານ"
+                    className="w-full bg-transparent px-3 py-1.5 text-[15px] text-slate-900 font-semibold placeholder-slate-400 outline-none"
+                  />
                 </div>
-                <input
-                  ref={loginPhoneRef}
-                  type="tel"
-                  inputMode="tel"
-                  value={loginPhone}
-                  onChange={(e) => {
-                    setLoginPhone(e.target.value);
-                    setError('');
-                  }}
-                  placeholder="ເບີໂທ 020 xxxx xxxx"
-                  aria-label="ເບີໂທລະສັບຮ້ານຄ້າ ຫຼື ພະນັກງານ"
-                  className="w-full bg-transparent px-3 py-1.5 text-neutral-900 font-semibold placeholder-neutral-400 outline-none"
-                />
               </div>
 
-              {/* PIN Pill Input */}
-              <div className="relative flex items-center rounded-full bg-white/75 backdrop-blur-md border border-white/85 px-2.5 py-1.5 shadow-[inset_0_1px_2px_rgba(255,255,255,0.9),0_4px_14px_rgba(15,23,42,0.06)] focus-within:bg-white/92 focus-within:border-neutral-900/35 transition-all">
-                <div className="w-8 h-8 rounded-full bg-neutral-900/[0.06] flex items-center justify-center text-neutral-700 shrink-0">
-                  <KeyRound className="w-4 h-4" />
+              {/* PIN Input */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold text-slate-500 pl-1">
+                  ລະຫັດ PIN
+                </label>
+                <div className="relative flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
+                  <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                    <KeyRound className="w-4 h-4" />
+                  </div>
+                  <input
+                    type={showPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={6}
+                    value={loginPin}
+                    onChange={(e) => {
+                      setLoginPin(e.target.value.replace(/\D/g, ''));
+                      setError('');
+                    }}
+                    placeholder="ລະຫັດ PIN (4-6 ຕົວ)"
+                    aria-label="ລະຫັດ PIN"
+                    autoComplete="current-password"
+                    className="w-full bg-transparent px-3 py-1.5 text-[15px] text-slate-900 font-bold tracking-[0.22em] placeholder:tracking-normal placeholder:font-medium placeholder:text-sm placeholder-slate-400 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPin((v) => !v)}
+                    aria-label={showPin ? 'ເຊື່ອງລະຫັດ PIN' : 'ສະແດງລະຫັດ PIN'}
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-100/90 hover:bg-teal-50 text-[11px] font-bold text-slate-600 hover:text-teal-700 transition-colors shrink-0 cursor-pointer flex items-center gap-1"
+                  >
+                    {showPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span>{showPin ? 'ເຊື່ອງ' : 'ເບິ່ງ'}</span>
+                  </button>
                 </div>
-                <input
-                  type={showPin ? 'text' : 'password'}
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  maxLength={6}
-                  value={loginPin}
-                  onChange={(e) => {
-                    setLoginPin(e.target.value.replace(/\D/g, ''));
-                    setError('');
-                  }}
-                  placeholder="ລະຫັດ PIN (4-6 ຕົວ)"
-                  aria-label="ລະຫັດ PIN"
-                  autoComplete="current-password"
-                  className="w-full bg-transparent px-3 py-1.5 text-neutral-900 font-bold tracking-[0.22em] placeholder:tracking-normal placeholder:font-medium placeholder-neutral-400 outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPin((v) => !v)}
-                  aria-label={showPin ? 'ເຊື່ອງລະຫັດ PIN' : 'ສະແດງລະຫັດ PIN'}
-                  className="px-3 py-1 rounded-full bg-white/95 border border-neutral-200/80 text-[10.5px] font-bold text-neutral-700 hover:bg-neutral-900 hover:text-white transition-colors shrink-0 cursor-pointer flex items-center gap-1 shadow-2xs"
-                >
-                  {showPin ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                  <span>{showPin ? 'ເຊື່ອງ' : 'ເບິ່ງ'}</span>
-                </button>
               </div>
 
-              {/* Bottom description + Signature Black Capsule Arrow Button */}
-              <div className="pt-2.5 flex items-center justify-between gap-3">
-                <p className="text-[10.5px] leading-relaxed text-neutral-800/75 font-medium">
-                  ສະຫງວນສິດສະເພາະເຈົ້າຂອງຮ້ານ ແລະ ພະນັກງານທີ່ລົງທະບຽນໄວ້ເທົ່ານັ້ນ
-                </p>
-
+              {/* Clean Full-Width Unified Submit Button */}
+              <div className="pt-2">
                 <motion.button
-                  whileTap={canSubmit ? { scale: 0.95 } : undefined}
+                  whileTap={canSubmit ? { scale: 0.98 } : undefined}
                   type="submit"
                   disabled={!canSubmit}
                   aria-label="ເຂົ້າສູ່ລະບົບ"
-                  className="group relative inline-flex items-center shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                  className="group w-full h-12 px-5 rounded-2xl bg-gradient-to-r from-teal-600 via-emerald-600 to-teal-500 hover:from-teal-700 hover:via-emerald-700 hover:to-teal-600 text-white text-sm font-extrabold shadow-lg shadow-teal-600/25 flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-45 disabled:shadow-none disabled:cursor-not-allowed"
                 >
-                  <span className="h-10 px-4 rounded-full bg-neutral-900 group-hover:bg-neutral-800 text-white text-xs font-bold flex items-center justify-center shadow-lg shadow-neutral-900/25 transition-colors whitespace-nowrap">
-                    {loading ? 'ກຳລັງເຂົ້າ...' : 'ເຂົ້າລະບົບ'}
-                  </span>
-                  <span className="-ml-2 w-10 h-10 rounded-full bg-neutral-900 group-hover:bg-neutral-800 text-white flex items-center justify-center border-2 border-white/55 shadow-lg shadow-neutral-900/25 transition-transform group-hover:translate-x-0.5">
-                    {loading ? (
+                  {loading ? (
+                    <>
                       <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
-                    ) : (
-                      <ArrowRight className="w-4 h-4" />
-                    )}
-                  </span>
+                      <span>ກຳລັງເຂົ້າສູ່ລະບົບ...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>ເຂົ້າສູ່ລະບົບ</span>
+                      <ArrowRight className="w-4 h-4 stroke-[2.5] transition-transform duration-200 group-hover:translate-x-1" />
+                    </>
+                  )}
                 </motion.button>
               </div>
             </form>
 
-            {/* Footer micro-caption */}
-            <div className="relative mt-5 pt-3 border-t border-neutral-900/10 text-center">
-              <span className="text-[10.5px] font-semibold text-neutral-800/70">
-                🔒 Protected by PreOrder Session Auth
-              </span>
+            {/* Calm Centered Notice & Security Footer */}
+            <div className="relative mt-5 pt-4 border-t border-slate-200/70 space-y-1.5 text-center">
+              <p className="text-[11px] leading-relaxed text-slate-500 font-medium">
+                ສະຫງວນສິດສະເພາະເຈົ້າຂອງຮ້ານ ແລະ ພະນັກງານທີ່ລົງທະບຽນໄວ້ເທົ່ານັ້ນ
+              </p>
+              <div className="inline-flex items-center justify-center gap-1.5 text-[10.5px] font-semibold text-teal-700/80">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Protected by PreOrder Session Auth</span>
+              </div>
             </div>
           </motion.div>
 
-          {/* ── MATTE OBSIDIAN BOTTOM CARD ── */}
+          {/* ── SOFT WASHI SUITE STRIP (Harmonized with Theme) ── */}
           <div
-            className="rounded-[24px] px-6 py-5 bg-neutral-950/92 text-white border border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.32)] flex items-end justify-between gap-4"
-            style={{ backdropFilter: 'blur(18px)' }}
+            className="rounded-2xl px-5 py-3.5 text-slate-800 border border-white/85 shadow-[0_10px_28px_-10px_rgba(15,76,65,0.12)] flex items-center justify-between gap-3"
+            style={{
+              background: 'rgba(255, 255, 255, 0.72)',
+              backdropFilter: 'blur(18px)',
+              WebkitBackdropFilter: 'blur(18px)',
+            }}
           >
-            <div>
-              <h2 className="text-lg sm:text-xl font-bold tracking-tight text-white">
+            <div className="min-w-0">
+              <h2 className="text-sm font-extrabold tracking-tight text-slate-900">
                 PreOrder Suite
               </h2>
-              <p className="text-xs text-neutral-400 mt-0.5">
+              <p className="text-[11px] font-medium text-slate-500 mt-0.5 truncate">
                 ອໍເດີ · ສະຕັອກ · ປຣິ້ນບິນ · COD
               </p>
             </div>
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-neutral-300 shrink-0">
-              <ShieldCheck className="w-3.5 h-3.5 text-rose-300" />
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200/80 text-[10.5px] font-bold text-emerald-700 shrink-0">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
               <span>Multi-Shop</span>
             </span>
           </div>
         </div>
 
-        {/* RIGHT COLUMN (Desktop md+): Editorial Split Glass & White Card */}
+        {/* RIGHT COLUMN (Desktop md+): Japanese Zen Minimalist Editorial Card */}
         <div
-          className="hidden md:flex relative w-[340px] rounded-[30px] overflow-hidden bg-white/92 text-neutral-900 shadow-[0_28px_65px_rgba(74,24,36,0.22)] border border-white/80"
+          className="hidden md:flex relative w-[330px] rounded-[28px] overflow-hidden text-slate-900 shadow-[0_22px_54px_-14px_rgba(15,76,65,0.14)] border border-white/90"
+          style={{
+            background:
+              'linear-gradient(155deg, rgba(255,255,255,0.84) 0%, rgba(235,248,243,0.78) 100%)',
+            backdropFilter: 'blur(24px)',
+            WebkitBackdropFilter: 'blur(24px)',
+          }}
         >
-          {/* Floating rose orb on the right half behind the frosted split */}
+          {/* Serene matcha-jade orb accent */}
           <div
-            className="pointer-events-none absolute right-[-28px] top-1/2 -translate-y-1/2 w-[176px] h-[176px] rounded-full"
+            className="pointer-events-none absolute -right-10 top-1/2 -translate-y-1/2 w-[180px] h-[180px] rounded-full opacity-80"
             style={{
               background:
-                'radial-gradient(circle at 35% 30%, #ffe4e8 0%, #f79fb4 42%, #e06d88 85%, #bc4a67 100%)',
-              boxShadow: '0 16px 36px rgba(224,109,136,0.32)',
+                'radial-gradient(circle at 35% 32%, #ecfdf5 0%, #99f6e4 38%, #2dd4bf 75%, #0d9488 100%)',
+              boxShadow: '0 18px 40px rgba(13, 148, 136, 0.22)',
             }}
           />
 
-          {/* Left translucent frosted glass column */}
+          {/* Left translucent frosted column */}
           <div
-            className="relative z-10 w-[58%] h-full p-6 flex flex-col justify-between border-r border-white/70"
+            className="relative z-10 w-[62%] h-full p-6 flex flex-col justify-between border-r border-white/80"
             style={{
               background:
-                'linear-gradient(160deg, rgba(255,255,255,0.72) 0%, rgba(255,240,243,0.45) 100%)',
-              backdropFilter: 'blur(22px)',
-              WebkitBackdropFilter: 'blur(22px)',
+                'linear-gradient(165deg, rgba(255,255,255,0.78) 0%, rgba(240,253,250,0.55) 100%)',
+              backdropFilter: 'blur(20px)',
+              WebkitBackdropFilter: 'blur(20px)',
             }}
           >
             <div>
-              <div className="text-[38px] font-extrabold leading-none tracking-tight text-neutral-900">
+              <span className="inline-block text-[10px] font-extrabold uppercase tracking-[0.2em] text-teal-700/70 mb-2">
+                Workspace
+              </span>
+              <div className="text-[38px] font-black leading-none tracking-tight text-slate-900">
                 {dateInfo.month}
               </div>
-              <div className="text-[34px] font-light leading-tight tracking-tight text-neutral-400">
+              <div className="text-[32px] font-light leading-tight tracking-tight text-teal-700/45">
                 {dateInfo.year}
               </div>
             </div>
 
-            <div className="space-y-1 text-[11px] font-medium text-neutral-700">
-              <p className="font-bold text-neutral-900">ລະບົບຫຼັງບ້ານ</p>
+            <div className="space-y-1 text-[11px] font-medium text-slate-600">
+              <p className="font-extrabold text-slate-900">ລະບົບຫຼັງບ້ານ</p>
               <p>{dateInfo.fullDate}</p>
-              <p className="text-neutral-500">PreOrder Management</p>
+              <p className="text-slate-400">PreOrder Management</p>
             </div>
 
             <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-xl bg-neutral-900 text-white flex items-center justify-center text-[10px] font-black">
+              <div className="w-7 h-7 rounded-xl bg-gradient-to-br from-teal-500 to-emerald-600 text-white flex items-center justify-center text-[10px] font-black shadow-sm">
                 PO
               </div>
-              <span className="text-[11px] font-bold text-neutral-800">Namfon.shop</span>
+              <span className="text-[11px] font-bold text-slate-800">Namfon.shop</span>
             </div>
           </div>
 
-          {/* Right clean column */}
+          {/* Right clean airy column */}
           <div className="relative z-10 flex-1 p-6 flex flex-col justify-between items-end text-right">
-            <div className="text-[11px] font-medium text-neutral-600 leading-relaxed">
-              Glassmorphic
+            <div className="text-[11px] font-semibold text-teal-900/70 leading-relaxed">
+              Modern
               <br />
-              Workspace
+              Zen UI
             </div>
 
-            <div className="inline-flex items-center">
-              <span className="h-8 px-3 rounded-full bg-neutral-900 text-white text-[10px] font-bold flex items-center shadow-md">
-                Ready
-              </span>
-              <span className="-ml-1.5 w-8 h-8 rounded-full bg-neutral-900 text-white flex items-center justify-center border-2 border-white shadow-md">
-                <ArrowRight className="w-3.5 h-3.5" />
-              </span>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/90 border border-teal-200/80 text-teal-800 text-[10.5px] font-extrabold shadow-sm">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span>Ready</span>
             </div>
           </div>
         </div>
