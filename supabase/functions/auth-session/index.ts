@@ -440,6 +440,7 @@ serve(async (req: Request) => {
         return json({ ok: false, error: "ກະລຸນາໃສ່ເບີໂທ ຫຼື ອີເມວ ແລະ ລະຫັດຜ່ານໃຫ້ຖືກຕ້ອງ" }, 400, req);
       }
 
+      const expectedShopSlug = String(body?.expectedShopSlug || "").trim().toLowerCase();
       const rateKey = isEmailLogin ? `admin_email:${emailLookup}` : `admin:${phone}`;
       const rl = await checkAndBumpRateLimit(rateKey);
       if (rl.locked) {
@@ -453,6 +454,9 @@ serve(async (req: Request) => {
       const { data: owner } = await ownerQuery;
 
       if (owner) {
+        if (expectedShopSlug && String(owner.shop_slug || "").toLowerCase() !== expectedShopSlug) {
+          return json({ ok: false, error: "ເບີໂທ ຫຼື ອີເມວນີ້ບໍ່ກົງກັບຮ້ານຄ້າຂອງລິ້ງນີ້" }, 403, req);
+        }
         const res = await verifyStoredPin(secret, owner.pin_hash, [`preorder_salt_${owner.phone}_`, "preorder_salt_"]);
         if (!res.valid) {
           const fail = await recordFailedAttempt(rateKey);
@@ -482,6 +486,9 @@ serve(async (req: Request) => {
       if (!isEmailLogin) {
         const { data: staff } = await supabase.from("staff_accounts").select("*").eq("phone", phone).maybeSingle();
         if (staff) {
+          if (expectedShopSlug && String(staff.shop_slug || "").toLowerCase() !== expectedShopSlug) {
+            return json({ ok: false, error: "ເບີໂທນີ້ບໍ່ກົງກັບຮ້ານຄ້າຂອງລິ້ງນີ້" }, 403, req);
+          }
           if (staff.status === "paused") {
             return json({ ok: false, error: "ບັນຊີພະນັກງານນີ້ຖືກລະງັບຊົ່ວຄາວ ກະລຸນາຕິດຕໍ່ເຈົ້າຂອງຮ້ານ" }, 403, req);
           }
@@ -1343,7 +1350,35 @@ serve(async (req: Request) => {
         return json({ ok: false, error: "ບໍ່ພົບລິ້ງເຊີນນີ້ໃນລະບົບ ກະລຸນາຂໍລິ້ງໃໝ່ຈາກແອັດມິນ" }, 404, req);
       }
       if (invite.status === "used") {
-        return json({ ok: false, error: "ລິ້ງສະໝັກນີ້ຖືກໃຊ້ງານໄປແລ້ວ (1 ລິ້ງໃຊ້ໄດ້ພຽງ 1 ຄັ້ງ)" }, 410, req);
+        const usedSlug = String(invite.used_shop_slug || "").trim().toLowerCase();
+        if (usedSlug) {
+          const { data: linkedShop } = await supabase
+            .from("shop_accounts")
+            .select("shop_slug, shop_name")
+            .eq("shop_slug", usedSlug)
+            .maybeSingle();
+          if (linkedShop) {
+            return json(
+              {
+                ok: true,
+                state: "used_active",
+                shopSlug: linkedShop.shop_slug,
+                shopName: linkedShop.shop_name,
+              },
+              200,
+              req
+            );
+          }
+        }
+        return json(
+          {
+            ok: false,
+            code: "INVITE_SHOP_DELETED",
+            error: "ບັນຊີຮ້ານຄ້າຂອງລິ້ງນີ້ຖືກລຶບອອກຈາກລະບົບແລ້ວ ບໍ່ສາມາດໃຊ້ງານໄດ້",
+          },
+          410,
+          req
+        );
       }
       if (invite.status === "revoked") {
         return json({ ok: false, error: "ລິ້ງສະໝັກນີ້ຖືກຍົກເລີກໂດຍແອັດມິນແລ້ວ" }, 410, req);

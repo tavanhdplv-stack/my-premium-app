@@ -27,6 +27,7 @@ import {
   checkShopInvite,
   sendRegisterOtp,
   completeShopRegistration,
+  loginAdminOrStaff,
   cleanPhoneNumber,
 } from '@/app/lib/authUtils';
 import {
@@ -43,7 +44,14 @@ export default function InviteRegisterPage() {
   const [inviteToken, setInviteToken] = useState('');
   const [checkingInvite, setCheckingInvite] = useState(true);
   const [inviteDetails, setInviteDetails] = useState<PublicInviteDetails | null>(null);
+  const [usedActiveShop, setUsedActiveShop] = useState<{ shopSlug: string; shopName: string } | null>(null);
   const [inviteError, setInviteError] = useState('');
+
+  // Scoped shop login state (when opening an already-registered shop's invite link)
+  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [loginSecret, setLoginSecret] = useState('');
+  const [showLoginSecret, setShowLoginSecret] = useState(false);
+  const [loggingIn, setLoggingIn] = useState(false);
 
   // Registration form fields
   const [shopName, setShopName] = useState('');
@@ -77,17 +85,17 @@ export default function InviteRegisterPage() {
         if (!active) return;
         setInviteToken(token);
         if (!token) {
-          router.replace('/');
+          setInviteError('ບໍ່ພົບລະຫັດລິ້ງເຊີນ ກະລຸນາເປີດຈາກລິ້ງທີ່ແອັດມິນສົ່ງໃຫ້');
+          setCheckingInvite(false);
           return;
         }
         const res = await checkShopInvite(token);
         if (!active) return;
         if (res.valid && res.invite) {
           setInviteDetails(res.invite);
-        } else if (res.error && res.error.includes('ຖືກໃຊ້ງານໄປແລ້ວ')) {
-          // Invite already registered -> go straight to Login / App without scary error screen
-          router.replace('/');
-          return;
+        } else if (res.usedActiveShop) {
+          // Invite already registered & shop still exists -> show scoped Shop Login right here (never jump to Admin!)
+          setUsedActiveShop(res.usedActiveShop);
         } else {
           setInviteError(res.error || 'ລິ້ງເຊີນນີ້ບໍ່ສາມາດໃຊ້ງານໄດ້ແລ້ວ');
         }
@@ -102,7 +110,7 @@ export default function InviteRegisterPage() {
     return () => {
       active = false;
     };
-  }, [router]);
+  }, []);
 
   useEffect(() => {
     if (otpCooldown <= 0) return;
@@ -135,6 +143,36 @@ export default function InviteRegisterPage() {
       setError('ເກີດຂໍ້ຜິດພາດໃນການສົ່ງ OTP ກະລຸນາລອງໃໝ່');
     } finally {
       setSendingOtp(false);
+    }
+  };
+
+  const handleScopedShopLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!usedActiveShop) return;
+    setError('');
+    if (!loginIdentifier.trim()) {
+      setError('ກະລຸນາໃສ່ເບີໂທ ຫຼື Gmail ຂອງຮ້ານ');
+      return;
+    }
+    if (!loginSecret.trim() || loginSecret.trim().length < 4) {
+      setError('ກະລຸນາໃສ່ລະຫັດຜ່ານ ຫຼື PIN ໃຫ້ຖືກຕ້ອງ');
+      return;
+    }
+    setLoggingIn(true);
+    try {
+      const res = await loginAdminOrStaff(loginIdentifier, loginSecret, {
+        expectedShopSlug: usedActiveShop.shopSlug,
+      });
+      if (!res.success || !res.account) {
+        setError(res.error || 'ເບີໂທ/Gmail ຫຼື ລະຫັດຜ່ານບໍ່ຖືກຕ້ອງ');
+        return;
+      }
+      applySessionToStorage(res.account);
+      router.replace('/');
+    } catch {
+      setError('ເກີດຂໍ້ຜິດພາດໃນການເຂົ້າສູ່ລະບົບ ກະລຸນາລອງໃໝ່');
+    } finally {
+      setLoggingIn(false);
     }
   };
 
@@ -295,6 +333,112 @@ export default function InviteRegisterPage() {
                 ກຳລັງພາທ່ານເຂົ້າສູ່ລະບົບ...
               </p>
             </div>
+          ) : usedActiveShop ? (
+            <>
+              <div className="flex items-center gap-3.5 mb-6">
+                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-teal-500 to-emerald-600 text-white flex items-center justify-center shadow-lg shadow-teal-600/20 ring-4 ring-teal-50 shrink-0">
+                  <Store className="w-5 h-5 stroke-[2.1]" />
+                </div>
+                <div className="min-w-0">
+                  <h1 className="text-[22px] sm:text-2xl font-black tracking-tight text-slate-900 leading-tight truncate">
+                    ເຂົ້າສູ່ລະບົບ
+                  </h1>
+                  <p className="text-xs font-semibold text-teal-700 mt-0.5 truncate">
+                    {usedActiveShop.shopName}
+                  </p>
+                </div>
+              </div>
+
+              <AnimatePresence mode="wait">
+                {error && (
+                  <motion.div
+                    key="scoped-login-err"
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    className="text-xs font-bold text-rose-700 bg-rose-50/95 border border-rose-200 rounded-2xl py-2.5 px-3.5 mb-4 text-center leading-relaxed shadow-2xs"
+                  >
+                    {error}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <form onSubmit={handleScopedShopLogin} className="space-y-3.5">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-slate-500 pl-1">
+                    ເບີໂທ ຫຼື Gmail ຂອງຮ້ານ
+                  </label>
+                  <div className="flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
+                    <div className="w-8 h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                      <Phone className="w-4 h-4" />
+                    </div>
+                    <input
+                      type="text"
+                      value={loginIdentifier}
+                      onChange={(e) => {
+                        setLoginIdentifier(e.target.value);
+                        setError('');
+                      }}
+                      placeholder="020 xxxx xxxx ຫຼື example@gmail.com"
+                      className="w-full bg-transparent px-3 py-1 text-sm text-slate-900 font-semibold placeholder-slate-400 outline-none"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-slate-500 pl-1">
+                    ລະຫັດຜ່ານ / PIN
+                  </label>
+                  <div className="flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
+                    <div className="w-8 h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                      <KeyRound className="w-4 h-4" />
+                    </div>
+                    <input
+                      type={showLoginSecret ? 'text' : 'password'}
+                      value={loginSecret}
+                      onChange={(e) => {
+                        setLoginSecret(e.target.value);
+                        setError('');
+                      }}
+                      placeholder="••••••••"
+                      autoComplete="current-password"
+                      className="w-full bg-transparent px-3 py-1 text-sm text-slate-900 font-semibold placeholder-slate-400 outline-none"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowLoginSecret((v) => !v)}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-100/90 hover:bg-teal-50 text-[11px] font-bold text-slate-600 hover:text-teal-700 transition-colors shrink-0 cursor-pointer flex items-center gap-1"
+                    >
+                      {showLoginSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      <span>{showLoginSecret ? 'ເຊື່ອງ' : 'ເບິ່ງ'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pt-2">
+                  <motion.button
+                    whileTap={{ scale: 0.98 }}
+                    type="submit"
+                    disabled={loggingIn}
+                    className="group w-full h-12 px-5 rounded-2xl bg-gradient-to-r from-teal-600 via-emerald-600 to-teal-500 hover:from-teal-700 hover:via-emerald-700 hover:to-teal-600 text-white text-sm font-extrabold shadow-lg shadow-teal-600/25 flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-50 disabled:shadow-none"
+                  >
+                    {loggingIn ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>ກຳລັງເຂົ້າສູ່ລະບົບ...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>ເຂົ້າສູ່ລະບົບ</span>
+                        <ArrowRight className="w-4 h-4 stroke-[2.5] transition-transform duration-200 group-hover:translate-x-1" />
+                      </>
+                    )}
+                  </motion.button>
+                </div>
+              </form>
+            </>
           ) : inviteError || !inviteDetails ? (
             <div className="py-8 flex flex-col items-center text-center space-y-4">
               <div className="w-14 h-14 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center">

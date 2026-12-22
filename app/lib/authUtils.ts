@@ -305,13 +305,15 @@ async function fetchStaffLoginRow(
 
 export async function loginAdminOrStaff(
   identifierRaw: string,
-  secretRaw: string
+  secretRaw: string,
+  options?: { expectedShopSlug?: string }
 ): Promise<{ success: boolean; error?: string; account?: UserAccount }> {
   const trimmedId = (identifierRaw || '').trim();
   const emailLogin = isEmailIdentifier(trimmedId);
   const cleanEmail = emailLogin ? normalizeEmailInput(trimmedId) : '';
   const clean = emailLogin ? '' : cleanPhoneNumber(trimmedId);
   const secret = normalizeAuthSecret(secretRaw);
+  const expectedShopSlug = (options?.expectedShopSlug || '').trim().toLowerCase();
 
   if ((emailLogin && !isValidEmailAddress(cleanEmail)) || (!emailLogin && (!clean || clean.length < 8)) || !isValidLoginSecret(secret)) {
     return { success: false, error: 'ກະລຸນາໃສ່ເບີໂທ ຫຼື Gmail ແລະ ລະຫັດຜ່ານໃຫ້ຖືກຕ້ອງ' };
@@ -321,9 +323,12 @@ export async function loginAdminOrStaff(
     // 0. Prefer server-verified Auth Session Edge Function when deployed (issues signed HS256 JWT + server rate limiting)
     const edgeRes = await callAuthSessionEdge<{ ok: true; token: string; account: UserAccount }>(
       'login_admin',
-      emailLogin
-        ? { identifier: cleanEmail, password: secret }
-        : { identifier: clean, phone: clean, password: secret, pin: secret },
+      {
+        ...(emailLogin
+          ? { identifier: cleanEmail, password: secret }
+          : { identifier: clean, phone: clean, password: secret, pin: secret }),
+        ...(expectedShopSlug ? { expectedShopSlug } : {}),
+      },
       { token: SUPABASE_ANON_KEY, bypassUnavailableCache: true }
     );
     if (edgeRes.kind === 'ok' && edgeRes.data.token && edgeRes.data.account) {
@@ -1185,18 +1190,40 @@ export async function revokeShopInvite(
 
 export async function checkShopInvite(
   inviteToken: string
-): Promise<{ valid: boolean; invite?: PublicInviteDetails; error?: string }> {
+): Promise<{
+  valid: boolean;
+  invite?: PublicInviteDetails;
+  usedActiveShop?: { shopSlug: string; shopName: string };
+  error?: string;
+}> {
   const token = String(inviteToken || '').trim();
   if (!token) {
     return { valid: false, error: 'ບໍ່ພົບລະຫັດລິ້ງເຊີນ (Invite Token)' };
   }
-  const edgeRes = await callAuthSessionEdge<{ ok: true; invite: PublicInviteDetails }>(
+  const edgeRes = await callAuthSessionEdge<{
+    ok: true;
+    state?: string;
+    invite?: PublicInviteDetails;
+    shopSlug?: string;
+    shopName?: string;
+  }>(
     'check_shop_invite',
     { inviteToken: token },
     { token: SUPABASE_ANON_KEY, bypassUnavailableCache: true }
   );
-  if (edgeRes.kind === 'ok' && edgeRes.data.invite) {
-    return { valid: true, invite: edgeRes.data.invite };
+  if (edgeRes.kind === 'ok') {
+    if (edgeRes.data.state === 'used_active' && edgeRes.data.shopSlug) {
+      return {
+        valid: false,
+        usedActiveShop: {
+          shopSlug: edgeRes.data.shopSlug,
+          shopName: edgeRes.data.shopName || edgeRes.data.shopSlug,
+        },
+      };
+    }
+    if (edgeRes.data.invite) {
+      return { valid: true, invite: edgeRes.data.invite };
+    }
   }
   if (edgeRes.kind === 'rejected') {
     return { valid: false, error: edgeRes.error };
