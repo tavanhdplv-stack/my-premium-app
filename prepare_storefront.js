@@ -149,6 +149,32 @@ fs.cpSync(outDir, adminTargetDir, { recursive: true, force: true, filter: safeFi
 setupShopManagerDirectory(adminTargetDir);
 console.log('✓ Successfully created clean out-admin for admin deployment');
 
+// 2.5 Sync version.txt across public/out/out-admin/out-storefront with exact EMBEDDED_BUILD_ID in index.html
+function syncVersionTxtFromEmbeddedBuildId() {
+  const adminIndexPath = path.join(adminTargetDir, 'index.html');
+  if (!fs.existsSync(adminIndexPath)) return;
+  const html = fs.readFileSync(adminIndexPath, 'utf8');
+  const match = html.match(/EMBEDDED_BUILD_ID\s*=\s*"(\d+)"/);
+  if (!match) {
+    console.warn('Warning: EMBEDDED_BUILD_ID not found in out-admin/index.html; skipping version.txt sync');
+    return;
+  }
+  const embeddedBuildId = match[1];
+  for (const targetFile of [
+    path.join(__dirname, 'public', 'version.txt'),
+    path.join(outDir, 'version.txt'),
+    path.join(adminTargetDir, 'version.txt'),
+    path.join(storefrontTargetDir, 'version.txt'),
+  ]) {
+    if (fs.existsSync(path.dirname(targetFile))) {
+      fs.writeFileSync(targetFile, embeddedBuildId, 'utf8');
+    }
+  }
+  console.log(`✓ Synced version.txt to exact EMBEDDED_BUILD_ID (${embeddedBuildId}) across admin & storefront`);
+}
+
+syncVersionTxtFromEmbeddedBuildId();
+
 // 3. Generate strict SHA-256 CSP headers (no 'unsafe-inline' / 'unsafe-eval' in script-src)
 function collectInlineScriptHashes(rootDir) {
   const hashes = new Set();
