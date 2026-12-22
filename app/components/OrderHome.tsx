@@ -332,13 +332,6 @@ export default function OrderHome({ onNavigate, orderCount = 0, pendingNotify = 
     }
     return true;
   });
-  const [showHomeFinance, setShowHomeFinance] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      const curShop = (getCurrentShopSlug() || 'namfon').toLowerCase();
-      return localStorage.getItem(`showHomeFinance_${curShop}`) !== 'false';
-    }
-    return true;
-  });
   const [loading, setLoading] = useState(!cachedStats);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date>(() => new Date());
@@ -432,13 +425,16 @@ export default function OrderHome({ onNavigate, orderCount = 0, pendingNotify = 
     const channelName = `${financeOnly ? 'dashboard_finance_rt' : 'home_finance_rt'}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     let ch: ReturnType<typeof supabase.channel> | null = null;
     try {
-      ch = supabase
+      const baseCh = supabase
         .channel(channelName)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => setRefreshKey((k) => k + 1))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, () => setRefreshKey((k) => k + 1))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, () => setRefreshKey((k) => k + 1))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'wallets' }, () => setRefreshKey((k) => k + 1))
-        .subscribe();
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'stocks' }, () => setRefreshKey((k) => k + 1));
+      ch = financeOnly
+        ? baseCh
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, () => setRefreshKey((k) => k + 1))
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'wallets' }, () => setRefreshKey((k) => k + 1))
+            .subscribe()
+        : baseCh.subscribe();
     } catch {
       ch = null;
     }
@@ -466,9 +462,6 @@ export default function OrderHome({ onNavigate, orderCount = 0, pendingNotify = 
       if (detail?.shopSlug && detail.shopSlug.toLowerCase() !== curShop) return;
       if (typeof detail?.showOtherServices === 'boolean') {
         setShowOtherServices(detail.showOtherServices);
-      }
-      if (typeof detail?.showHomeFinance === 'boolean') {
-        setShowHomeFinance(detail.showHomeFinance);
       }
     };
     window.addEventListener('shop_display_settings_updated', handleDisplaySettingsUpdate);
@@ -519,17 +512,21 @@ export default function OrderHome({ onNavigate, orderCount = 0, pendingNotify = 
         const curShop = (typeof window !== 'undefined' ? (getCurrentShopSlug() || 'namfon') : 'namfon').toLowerCase();
         const shopSettingKey = curShop === 'namfon' ? '___SYSTEM_SETTINGS___' : `___SYSTEM_SETTINGS_${curShop}___`;
         
-        // Parallel queries with shared coalescing + short-TTL cache on period switches & tab navigation
+        // Parallel queries with shared coalescing + short-TTL cache (skip wallets/txns on Home tab)
         const [bannerRes, allOrdersRes, walletsRes, txnsRes, stocksRes, shopNoteRes] = await Promise.all([
-          supabase.from('notes').select('content').eq('title', '___BANNERS___').maybeSingle(),
+          financeOnly
+            ? Promise.resolve({ data: null })
+            : supabase.from('notes').select('content').eq('title', '___BANNERS___').maybeSingle(),
           fetchAllOrders(cacheOpts),
-          fetchAllWallets(cacheOpts),
-          fetchAllTransactions(cacheOpts),
+          financeOnly ? fetchAllWallets(cacheOpts) : Promise.resolve({ data: [] }),
+          financeOnly ? fetchAllTransactions(cacheOpts) : Promise.resolve({ data: [] }),
           fetchStockRows(undefined, cacheOpts),
-          supabase.from('notes').select('content').eq('title', shopSettingKey).maybeSingle()
+          financeOnly
+            ? Promise.resolve({ data: null })
+            : supabase.from('notes').select('content').eq('title', shopSettingKey).maybeSingle(),
         ]);
 
-        if (shopNoteRes.data?.content) {
+        if (!financeOnly && shopNoteRes.data?.content) {
           try {
             const sObj = JSON.parse(shopNoteRes.data.content);
             if (sObj.shopName) {
@@ -547,16 +544,12 @@ export default function OrderHome({ onNavigate, orderCount = 0, pendingNotify = 
             }
             const nextShowOther = sObj.showOtherServices !== false;
             setShowOtherServices(nextShowOther);
-            const nextShowFinance = sObj.showHomeFinance !== false;
-            setShowHomeFinance(nextShowFinance);
             if (typeof window !== 'undefined') {
               localStorage.setItem(`showOtherServices_${curShop}`, String(nextShowOther));
-              localStorage.setItem(`showHomeFinance_${curShop}`, String(nextShowFinance));
             }
           } catch {}
-        } else {
+        } else if (!financeOnly) {
           setShowOtherServices(true);
-          setShowHomeFinance(true);
         }
 
         const bannerData = bannerRes.data;
@@ -601,6 +594,14 @@ export default function OrderHome({ onNavigate, orderCount = 0, pendingNotify = 
         }).length;
         setReadyToShipTotal(nextReadyToShipCount);
         setHasLoadedOrders(true);
+
+        // Finance summary lives exclusively in Dashboard (financeOnly) — skip heavy KPI math on Home tab
+        if (!financeOnly) {
+          setLastUpdated(new Date());
+          setLoading(false);
+          setIsRefreshing(false);
+          return;
+        }
 
         // Unified Company Financials for the selected period (Order Cost + Stock Cost + Shipping + All Expenses)
         const periodFin = computePeriodCompanyFinancials({
@@ -832,7 +833,7 @@ export default function OrderHome({ onNavigate, orderCount = 0, pendingNotify = 
       }
     };
     loadStats();
-  }, [periodRange.start.toISOString(), periodRange.end.toISOString(), periodRange.isAll, refreshKey]);
+  }, [financeOnly, periodRange.start.toISOString(), periodRange.end.toISOString(), periodRange.isAll, refreshKey]);
 
   const activeBanners = globalBanners.length > 0 
     ? globalBanners.map((url, i) => ({ id: `custom_${i}`, isCustom: true, url, bg: '' }))
@@ -1224,8 +1225,8 @@ export default function OrderHome({ onNavigate, orderCount = 0, pendingNotify = 
         </>
       )}
 
-      {/* ── Financial Dashboard (Modern FinTech Luxury Style — Always shown in Dashboard; toggleable per shop on Home) ── */}
-      {(financeOnly || showHomeFinance) && (
+      {/* ── Financial Dashboard (Shown exclusively in Dashboard tab, not on Home) ── */}
+      {financeOnly && (
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.12 }} className="space-y-3">
         
         {/* Date Selector & Section Header */}
