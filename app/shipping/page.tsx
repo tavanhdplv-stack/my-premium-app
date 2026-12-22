@@ -2020,69 +2020,77 @@ function ShippingContent() {
               id="deposit-claim-section"
               className={`rounded-2xl border transition-all overflow-hidden ${
                 attemptedSubmit && !depositValidation.valid
-                  ? 'bg-rose-50/80 border-rose-400 ring-2 ring-rose-500/20'
+                  ? 'bg-white border-rose-400 ring-2 ring-rose-500/20 shadow-xs'
                   : parsedClaimAmount > 0 && claimedSlipUrl
-                  ? 'bg-emerald-50/60 border-emerald-300/90'
+                  ? 'bg-emerald-50/55 border-emerald-300/90 shadow-2xs'
                   : effectiveShowDeposit
-                  ? 'bg-rose-50/50 border-rose-300/90'
-                  : 'bg-rose-50/40 border-rose-200/90 hover:border-rose-300'
+                  ? 'bg-gradient-to-br from-white via-amber-50/35 to-orange-50/25 border-amber-300/90 ring-1 ring-amber-400/20 shadow-xs'
+                  : 'bg-gradient-to-br from-white via-amber-50/30 to-slate-50/40 border-slate-200/90 hover:border-amber-300/90 shadow-2xs'
               }`}
             >
               <button
                 type="button"
                 onClick={() => setShowDepositClaim((prev) => !prev)}
-                className="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left cursor-pointer"
+                className="w-full px-3.5 py-3 flex items-start justify-between gap-2.5 text-left cursor-pointer"
               >
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
                   <span
-                    className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 transition-colors ${
                       parsedClaimAmount > 0 && claimedSlipUrl
                         ? 'bg-emerald-500 text-white shadow-2xs'
-                        : 'bg-rose-100 text-rose-600'
+                        : 'bg-gradient-to-br from-amber-100 to-orange-100 text-amber-700 border border-amber-200/70'
                     }`}
                   >
                     {parsedClaimAmount > 0 && claimedSlipUrl ? (
-                      <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      <Check className="w-4 h-4 stroke-[3]" />
                     ) : (
-                      <Wallet className="w-3.5 h-3.5" />
+                      <Wallet className="w-4 h-4" />
                     )}
                   </span>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-xs font-extrabold text-slate-900 leading-snug">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-[12.5px] font-extrabold text-slate-900 leading-snug">
                         ປາຍທາງໂອນມັດຈຳ 20,000 ₭ ຫຼື ໂອນເຕັມ
                       </span>
-                      {parsedClaimAmount > 0 && claimedSlipUrl ? (
-                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200">
-                          {hasExistingDepositClaim ? 'ແຈ້ງແລ້ວ · ແກ້ໄຂໄດ້' : 'ຄົບແລ້ວ ✓'}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {parsedClaimAmount > 0 && claimedSlipUrl ? (
+                          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                            {hasExistingDepositClaim ? 'ແຈ້ງແລ້ວ ✓' : 'ຄົບແລ້ວ ✓'}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-600 text-white shadow-2xs tracking-wide whitespace-nowrap">
+                            <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                            ຈຳເປັນ
+                          </span>
+                        )}
+                        <span
+                          className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                            parsedClaimAmount > 0 && claimedSlipUrl
+                              ? 'bg-emerald-100/80 text-emerald-700'
+                              : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          {effectiveShowDeposit ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
                         </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-600 text-white shadow-2xs tracking-wide">
-                          <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                          ຈຳເປັນ
-                        </span>
-                      )}
+                      </div>
                     </div>
                     {parsedClaimAmount > 0 && claimedSlipUrl ? (
-                      <p className="text-[10.5px] text-emerald-700 font-bold truncate">
+                      <p className="text-[11px] text-emerald-700 font-bold mt-1 leading-snug">
                         {parsedClaimAmount >= remaining
                           ? `ໂອນເຕັມ ${parsedClaimAmount.toLocaleString()} ₭ • ແຕະເພື່ອແກ້ໄຂ / ປ່ຽນສະລິບ`
                           : `ໂອນມັດຈຳ ${parsedClaimAmount.toLocaleString()} ₭ • ແຕະເພື່ອແກ້ໄຂ / ປ່ຽນສະລິບ`}
                       </p>
                     ) : (
-                      <p className="text-[10.5px] text-rose-600/90 font-semibold truncate">
+                      <p className="text-[11px] text-slate-500 font-medium mt-1 leading-snug">
                         ແຈ້ງຍອດໂອນ &amp; ແນບສະລິບເພື່ອຢືນຢັນອໍເດີ
                       </p>
                     )}
                   </div>
                 </div>
-                <span className={`${parsedClaimAmount > 0 && claimedSlipUrl ? 'text-emerald-600' : 'text-rose-500'} shrink-0`}>
-                  {effectiveShowDeposit ? (
-                    <ChevronUp className="w-4 h-4" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4" />
-                  )}
-                </span>
               </button>
 
               {effectiveShowDeposit && (
