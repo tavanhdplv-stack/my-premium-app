@@ -11,10 +11,11 @@ import { createPortal } from 'react-dom';
 import { supabase } from '@/app/lib/supabase';
 import { getItemImageUrl } from '@/app/lib/uploadImage';
 import { ResilientImage } from '../ResilientImage';
+import { ImageGalleryModal, type GalleryImage } from '../ImageGalleryModal';
 import { copyToClipboard } from '@/app/lib/clipboard';
 import { getCurrentShopSlug, isNamfonAlias } from '@/app/lib/shopFilter';
 import { computeOrderNumbers } from '@/app/lib/companyFinance';
-import { normalizeLaoPhone, getWhatsAppUrl, formatPhoneWithZero } from '@/app/lib/phoneUtils';
+import { normalizeLaoPhone, getWhatsAppUrl } from '@/app/lib/phoneUtils';
 import Swal from 'sweetalert2';
 import { BaseModal } from '../BaseModal';
 import {
@@ -28,7 +29,7 @@ import {
 import { parseOrderAgentMeta } from '@/app/lib/agentUtils';
 import { parseOrderDiscount, computeDiscountAmount, getDiscountLabel } from '@/app/lib/discountUtils';
 import { buildMergeOrderPlan, canMergeSourceOrder, canMergeTargetOrder } from '@/app/lib/mergeOrder';
-import { TransportPhones, getLocalTransportPhones, saveLocalTransportPhones, resolveSenderPhoneForTransport } from '@/app/lib/transportPhones';
+import { TransportPhones, saveLocalTransportPhones } from '@/app/lib/transportPhones';
 import {
   EyeIcon,
   EyeSlashIcon,
@@ -61,8 +62,6 @@ const DEFAULT_BILL_FOOTER_NOTE = DEFAULT_BILL_ORDER_FOOTER;
 export function BillModal({
   order,
   shopName,
-  shopPhone,
-  transportPhones,
   hideCosts,
   onClose,
   onUpdateStatus,
@@ -72,7 +71,7 @@ export function BillModal({
 }: {
   order: Order;
   shopName: string;
-  shopPhone: string;
+  shopPhone?: string;
   transportPhones?: TransportPhones;
   hideCosts?: boolean;
   onClose: () => void;
@@ -82,9 +81,8 @@ export function BillModal({
   onMergeOrders?: (targetOrderId: string, sourceOrderIds: string[]) => Promise<boolean>;
 }) {
   const [copiedCustomer, setCopiedCustomer] = useState(false);
-  const [copiedPrint, setCopiedPrint] = useState(false);
-  const [copiedShippingLink, setCopiedShippingLink] = useState(false);
   const [copiedOrderItemsLink, setCopiedOrderItemsLink] = useState(false);
+  const [previewImageIndex, setPreviewImageIndex] = useState<number | null>(null);
   const [togglingLock, setTogglingLock] = useState(false);
   const [showProfit, setShowProfit] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
@@ -133,7 +131,6 @@ export function BillModal({
   const [tempArrivalMsg, setTempArrivalMsg] = useState(arrivalMsg);
   const [tempArrivalFooterNote, setTempArrivalFooterNote] = useState(arrivalFooterNote);
   const [settingsTab, setSettingsTab] = useState<'order' | 'arrival'>('order');
-  const [cloudTransportPhones, setCloudTransportPhones] = useState<TransportPhones>(() => getLocalTransportPhones());
 
   // Per-Bill Merge Orders state (inside ⚙️ ຕັ້ງຄ່າບິນ)
   const [showMergePanel, setShowMergePanel] = useState(false);
@@ -262,7 +259,6 @@ export function BillModal({
               anousith: typeof obj.transportPhones.anousith === 'string' ? obj.transportPhones.anousith.trim() : '',
               hal: typeof obj.transportPhones.hal === 'string' ? obj.transportPhones.hal.trim() : '',
             };
-            setCloudTransportPhones(loadedTp);
             saveLocalTransportPhones(loadedTp, currentShop);
           }
           if (obj.billOrderHeaderMsg) {
@@ -359,33 +355,8 @@ export function BillModal({
     return norm;
   };
 
-  const formatPhoneWithZero = (raw?: string) => {
-    if (!raw) return '';
-    const norm = normalizeLaoPhone(raw);
-    const digits = norm.replace(/\D/g, '');
-    if (/^20\d{8}$/.test(digits)) {
-      return `0${digits.slice(0, 2)} ${digits.slice(2, 6)} ${digits.slice(6)}`;
-    }
-    if (/^30\d{7}$/.test(digits)) {
-      return `0${digits.slice(0, 2)} ${digits.slice(2, 5)} ${digits.slice(5)}`;
-    }
-    return raw.trim();
-  };
-
   const getShippingLink = () => getCustomerShippingLink(order?.id, order?.public_token);
   const getOrderItemsLink = () => getCustomerOrderItemsLink(order?.id, order?.public_token);
-
-  const handleCopyShippingLink = () => {
-    const link = getShippingLink();
-    if (!link) return;
-    const textToCopy = `🔗 ລິ້ງຕື່ມຂໍ້ມູນທີ່ຢູ່ຈັດສົ່ງ:\n${link}`;
-    copyToClipboard(textToCopy).then((ok) => {
-      if (!ok) return;
-      setCopiedShippingLink(true);
-      setTimeout(() => setCopiedShippingLink(false), 2000);
-      showBillToast('ຄັດລອກລິ້ງໃຫ້ລູກຄ້າແລ້ວ! ✅');
-    });
-  };
 
   const handleCopyOrderItemsLink = () => {
     const link = getOrderItemsLink();
@@ -466,7 +437,7 @@ export function BillModal({
     ] : []),
   ].filter(Boolean).join('\n');
 
-  // 2) Copy text for printing shipping bill (ຄັດລອກປຣິ້ນບິນ)
+  // Brand / transport display names for receipt header
   const orderAgentMeta = parseOrderAgentMeta(order.notes);
   const isShipAsAgent = Boolean(orderAgentMeta?.shipAsAgent);
   const isNamfon = typeof window !== 'undefined' ? (localStorage.getItem('shopSlug') === 'namfon' || !localStorage.getItem('shopSlug')) : true;
@@ -476,30 +447,6 @@ export function BillModal({
   const printSenderName = isShipAsAgent
     ? (orderAgentMeta?.senderName || orderAgentMeta?.agentName || displayShopName)
     : displayShopName;
-  const effectiveTransportPhones: TransportPhones = {
-    anousith: transportPhones?.anousith || cloudTransportPhones.anousith || '',
-    hal: transportPhones?.hal || cloudTransportPhones.hal || '',
-  };
-  const fallbackShopSenderPhone = shopPhone || (isNamfon ? '020 5579 6816' : '');
-  const resolvedShopSenderPhone = resolveSenderPhoneForTransport(
-    transportClean,
-    effectiveTransportPhones,
-    fallbackShopSenderPhone
-  );
-  const isUsingTransportPhone = Boolean(
-    !isShipAsAgent &&
-    transportClean &&
-    resolvedShopSenderPhone &&
-    resolvedShopSenderPhone.trim() !== fallbackShopSenderPhone.trim()
-  );
-  const senderPhone = formatPhoneWithZero(
-    isShipAsAgent && orderAgentMeta?.senderPhone
-      ? orderAgentMeta.senderPhone
-      : resolvedShopSenderPhone
-  );
-  const recipientName = (order.customer_name || 'ລູກຄ້າ').trim();
-  const recipientPhone = formatPhoneWithZero(order.customer_phone || order.phone);
-  const branchName = cleanPart((order as any).branch) || v;
   const transportPrint = (() => {
     if (!transportClean) return '';
     const upper = transportClean.toUpperCase();
@@ -507,36 +454,32 @@ export function BillModal({
     if (upper.includes('HAL') || transportClean.includes('ຮຸ່ງອາລຸນ')) return 'ຮຸ່ງອາລຸນ';
     return transportClean;
   })();
-  const provincePrint = p === 'ນະຄອນຫຼວງວຽງຈັນ' ? 'ນະຄອນຫຼວງ' : p;
 
-  const printBillCopyText = [
-    printSenderName,
-    `ຜູ້ຝາກ: ${senderPhone}`,
-    divider,
-    `ຜູ້ຮັບ: ${recipientName}`,
-    `ຜູ້ຮັບ: ${recipientPhone}`,
-    `ສາຂາ: ${branchName}`,
-    `ບ້ານ: ${v}`,
-    `ເມື່ອງ: ${d}`,
-    `ເເຂວງ: ${provincePrint}`,
-    `ຂົນສົ່ງ: ${transportPrint}`,
-    `COD: ${remaining.toLocaleString()}`,
-    divider,
-  ].join('\n');
+  const { galleryImages, itemIndexToGalleryIndex } = useMemo(() => {
+    const items = order.items || [];
+    const imgs: GalleryImage[] = [];
+    const idxMap = new Map<number, number>();
+    items.forEach((item, idx) => {
+      const url = getItemImageUrl(item, order.image_url, items.length === 1);
+      if (url) {
+        idxMap.set(idx, imgs.length);
+        const qty = Math.max(1, Number(item.qty) || 1);
+        const price = Number(item.price) || 0;
+        imgs.push({
+          url,
+          title: item.name || `ສິນຄ້າ #${idx + 1}`,
+          subtitle: price > 0 ? `x${qty} • ${(price * qty).toLocaleString()} ₭` : `x${qty}`,
+        });
+      }
+    });
+    return { galleryImages: imgs, itemIndexToGalleryIndex: idxMap };
+  }, [order.items, order.image_url]);
 
   const handleCopyCustomer = () => {
     copyToClipboard(customerCopyText).then((ok) => {
       if (!ok) return;
       setCopiedCustomer(true);
       setTimeout(() => setCopiedCustomer(false), 2000);
-    });
-  };
-
-  const handleCopyPrintBill = () => {
-    copyToClipboard(printBillCopyText).then((ok) => {
-      if (!ok) return;
-      setCopiedPrint(true);
-      setTimeout(() => setCopiedPrint(false), 2000);
     });
   };
 
@@ -794,81 +737,22 @@ export function BillModal({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          {/* Copy Button 1: Customer Product Details (Left) */}
-          <button
-            onClick={handleCopyCustomer}
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl font-bold text-xs transition-all border cursor-pointer active:scale-98 ${
-              copiedCustomer
-                ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 shadow-2xs'
-                : 'bg-teal-50/80 hover:bg-teal-100/80 dark:bg-teal-950/40 dark:hover:bg-teal-900/50 text-teal-700 dark:text-teal-300 border-teal-200/80 dark:border-teal-800/60 shadow-2xs'
-            }`}
-          >
-            {copiedCustomer ? (
-              <CheckIcon className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <DocumentTextIcon className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
-            )}
-            <span className="truncate">{copiedCustomer ? 'ຄັດລອກແລ້ວ ✅' : 'ຄັດລອກສົ່ງລູກຄ້າ'}</span>
-          </button>
-
-          {/* Copy Button 2: Print Shipping Bill (Right) */}
-          <button
-            onClick={handleCopyPrintBill}
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl font-bold text-xs transition-all border cursor-pointer active:scale-98 ${
-              copiedPrint
-                ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 shadow-2xs'
-                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 shadow-xs'
-            }`}
-          >
-            {copiedPrint ? (
-              <CheckIcon className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <TruckIcon className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
-            )}
-            <span className="truncate">{copiedPrint ? 'ຄັດລອກແລ້ວ ✅' : 'ຄັດລອກປຣິ້ນບິນ'}</span>
-          </button>
-        </div>
-
-        {/* Active Sender Phone Preview Pill for Print Bill */}
-        {senderPhone && (
-          <div
-            className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-[11px] font-bold border ${
-              isUsingTransportPhone
-                ? 'bg-emerald-50/90 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-700/50'
-                : 'bg-slate-50/90 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 border-slate-200/70 dark:border-slate-700/60'
-            }`}
-          >
-            <span className="flex items-center gap-1.5 truncate">
-              <TruckIcon className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                ເບີຜູ້ຝາກ{transportPrint ? ` (${transportPrint})` : ''}:
-              </span>
-            </span>
-            <span className="font-mono font-extrabold shrink-0">
-              {senderPhone}
-            </span>
-          </div>
-        )}
-
-        {/* Row 3: Copy Customer Shipping Address Link */}
+        {/* Copy Customer Product Details (Full Width, Clean) */}
         <button
           type="button"
-          onClick={handleCopyShippingLink}
+          onClick={handleCopyCustomer}
           className={`w-full flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl font-bold text-xs transition-all border cursor-pointer active:scale-98 ${
-            copiedShippingLink
+            copiedCustomer
               ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 shadow-2xs'
-              : 'bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/40 dark:hover:bg-violet-900/50 text-violet-700 dark:text-violet-300 border-violet-200/80 dark:border-violet-800/60 shadow-2xs'
+              : 'bg-teal-50/80 hover:bg-teal-100/80 dark:bg-teal-950/40 dark:hover:bg-teal-900/50 text-teal-700 dark:text-teal-300 border-teal-200/80 dark:border-teal-800/60 shadow-2xs'
           }`}
         >
-          {copiedShippingLink ? (
+          {copiedCustomer ? (
             <CheckIcon className="w-4 h-4 text-emerald-600 shrink-0" />
           ) : (
-            <LinkIcon className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0" />
+            <DocumentTextIcon className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
           )}
-          <span className="truncate">
-            {copiedShippingLink ? 'ຄັດລອກລິ້ງແລ້ວ ✅' : 'ຄັດລອກລິ້ງຕື່ມທີ່ຢູ່'}
-          </span>
+          <span className="truncate">{copiedCustomer ? 'ຄັດລອກແລ້ວ ✅' : 'ຄັດລອກສົ່ງລູກຄ້າ'}</span>
         </button>
       </div>
 
@@ -1007,6 +891,7 @@ export function BillModal({
           <div className="flex flex-col divide-y divide-slate-100 border border-slate-100 rounded-2xl overflow-hidden bg-slate-50/40">
             {(order.items || []).map((item, i) => {
               const imgUrl = getItemImageUrl(item, order.image_url, (order.items || []).length === 1);
+              const galleryIdx = itemIndexToGalleryIndex.get(i);
               const itemPrice = Number(item.price) || 0;
               const itemQty = Number(item.qty) || 1;
               const itemTotal = itemPrice * itemQty;
@@ -1023,15 +908,23 @@ export function BillModal({
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="relative shrink-0">
                       {imgUrl ? (
-                        <ResilientImage
-                          src={imgUrl}
-                          alt={item.name}
-                          iconClassName="w-5 h-5"
-                          className={`w-13 h-13 sm:w-14 sm:h-14 rounded-xl object-cover border shadow-2xs ${
-                            isArrived ? 'border-emerald-400' : 'border-slate-200/80'
-                          }`}
-                          loading="eager"
-                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (galleryIdx !== undefined) setPreviewImageIndex(galleryIdx);
+                          }}
+                          className="block rounded-xl overflow-hidden cursor-pointer active:scale-95 transition-transform focus:outline-none"
+                        >
+                          <ResilientImage
+                            src={imgUrl}
+                            alt={item.name}
+                            iconClassName="w-5 h-5"
+                            className={`w-13 h-13 sm:w-14 sm:h-14 rounded-xl object-cover border shadow-2xs ${
+                              isArrived ? 'border-emerald-400' : 'border-slate-200/80'
+                            }`}
+                            loading="eager"
+                          />
+                        </button>
                       ) : (
                         <div
                           className={`w-13 h-13 sm:w-14 sm:h-14 rounded-xl border flex flex-col items-center justify-center font-mono text-[10px] font-bold ${
@@ -1839,6 +1732,15 @@ export function BillModal({
             </div>
           </div>
         </BaseModal>
+      )}
+
+      {previewImageIndex !== null && galleryImages.length > 0 && (
+        <ImageGalleryModal
+          images={galleryImages}
+          initialIndex={previewImageIndex}
+          isOpen={true}
+          onClose={() => setPreviewImageIndex(null)}
+        />
       )}
     </BaseModal>
   );
