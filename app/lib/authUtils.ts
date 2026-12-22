@@ -1257,6 +1257,33 @@ export async function sendRegisterOtp(
   return { success: false, error: 'ບໍ່ສາມາດສົ່ງລະຫັດ OTP ໄດ້ ກະລຸນາລອງໃໝ່' };
 }
 
+export async function verifyRegisterOtp(
+  inviteToken: string,
+  emailRaw: string,
+  otpRaw: string
+): Promise<{ success: boolean; error?: string }> {
+  const email = normalizeEmailInput(emailRaw);
+  const otp = normalizeOtpCode(otpRaw);
+  if (!isValidEmailAddress(email)) {
+    return { success: false, error: 'ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ' };
+  }
+  if (otp.length !== 6) {
+    return { success: false, error: 'ກະລຸນາໃສ່ລະຫັດ OTP 6 ຕົວເລກໃຫ້ຄົບຖ້ວນ' };
+  }
+  const edgeRes = await callAuthSessionEdge<{ ok: true }>(
+    'verify_register_otp',
+    { inviteToken: String(inviteToken || '').trim(), email, otp },
+    { token: SUPABASE_ANON_KEY, bypassUnavailableCache: true }
+  );
+  if (edgeRes.kind === 'ok') {
+    return { success: true };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { success: false, error: edgeRes.error };
+  }
+  return { success: false, error: 'ບໍ່ສາມາດກວດສອບລະຫັດ OTP ໄດ້ ກະລຸນາລອງໃໝ່' };
+}
+
 export async function completeShopRegistration(params: {
   inviteToken: string;
   shopName: string;

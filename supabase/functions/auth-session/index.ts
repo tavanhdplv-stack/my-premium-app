@@ -1486,6 +1486,69 @@ serve(async (req: Request) => {
       return json({ ok: true, cooldownSec: 60, expireMinutes: Math.round(OTP_TTL_MS / 60_000) }, 200, req);
     }
 
+    if (action === "verify_register_otp") {
+      const inviteToken = String(body?.inviteToken || "").trim();
+      const email = normalizeEmail(String(body?.email || ""));
+      const otp = String(body?.otp || "").replace(/\D/g, "");
+
+      if (!inviteToken.startsWith("inv_")) {
+        return json({ ok: false, error: "ລິ້ງເຊີນບໍ່ຖືກຕ້ອງ" }, 400, req);
+      }
+      if (!isValidEmail(email)) {
+        return json({ ok: false, error: "ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ" }, 400, req);
+      }
+      if (otp.length !== 6) {
+        return json({ ok: false, error: "ກະລຸນາໃສ່ລະຫັດ OTP 6 ຕົວເລກໃຫ້ຄົບຖ້ວນ" }, 400, req);
+      }
+
+      const { data: otpRow } = await supabase
+        .from("email_otps")
+        .select("*")
+        .eq("purpose", "register_invite")
+        .eq("invite_token", inviteToken)
+        .eq("email", email)
+        .is("consumed_at", null)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (!otpRow) {
+        return json({ ok: false, error: "ບໍ່ພົບລະຫັດ OTP ສຳລັບອີເມວນີ້ ກະລຸນາກົດສົ່ງ OTP ກ່ອນ" }, 400, req);
+      }
+      if (new Date(otpRow.expires_at).getTime() <= Date.now()) {
+        return json({ ok: false, error: "ລະຫັດ OTP ໝົດອາຍຸແລ້ວ ກະລຸນາກົດຂໍລະຫັດໃໝ່" }, 400, req);
+      }
+      if ((otpRow.attempts || 0) >= OTP_MAX_VERIFY_ATTEMPTS) {
+        return json({ ok: false, error: "ໃສ່ລະຫັດ OTP ຜິດເກີນກຳນົດ ກະລຸນາກົດຂໍລະຫັດ OTP ໃໝ່" }, 429, req);
+      }
+
+      const expectedHash = await hashOtpCode(email, "register_invite", inviteToken, otp);
+      if (!timingSafeEqualStr(expectedHash, String(otpRow.code_hash || ""))) {
+        const nextAttempts = (otpRow.attempts || 0) + 1;
+        await supabase
+          .from("email_otps")
+          .update({
+            attempts: nextAttempts,
+            ...(nextAttempts >= OTP_MAX_VERIFY_ATTEMPTS ? { consumed_at: new Date().toISOString() } : {}),
+          })
+          .eq("id", otpRow.id);
+        const left = Math.max(0, OTP_MAX_VERIFY_ATTEMPTS - nextAttempts);
+        return json(
+          {
+            ok: false,
+            error:
+              left > 0
+                ? `ລະຫັດ OTP ບໍ່ຖືກຕ້ອງ (ເຫຼືອອີກ ${left} ຄັ້ງ)`
+                : "ໃສ່ລະຫັດ OTP ຜິດເກີນກຳນົດ ກະລຸນາຂໍລະຫັດໃໝ່",
+          },
+          401,
+          req
+        );
+      }
+
+      return json({ ok: true }, 200, req);
+    }
+
     if (action === "complete_shop_registration") {
       const inviteToken = String(body?.inviteToken || "").trim();
       const shopName = String(body?.shopName || "").trim().slice(0, 80);
