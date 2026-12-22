@@ -174,7 +174,6 @@ function ShippingContent() {
   const [addressAutoFillNote, setAddressAutoFillNote] = useState<string | null>(null);
   const [customerPhone, setCustomerPhone] = useState<string>('');
   const [phoneFocused, setPhoneFocused] = useState(false);
-  const [savedLocalPhones, setSavedLocalPhones] = useState<string[]>([]);
   const [customBranches, setCustomBranches] = useState<CustomLaoBranch[]>(() =>
     getCachedCustomLaoBranches()
   );
@@ -198,22 +197,6 @@ function ShippingContent() {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onFocus);
     };
-  }, []);
-
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem('nf_shipping_saved_phones_v1');
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const cleaned = parsed
-          .map((p) => (typeof p === 'string' ? normalizeLaoPhone(p) : ''))
-          .filter((p) => p.replace(/\D/g, '').length >= 7);
-        setSavedLocalPhones(Array.from(new Set(cleaned)).slice(0, 3));
-      }
-    } catch {
-      // ignore storage errors
-    }
   }, []);
 
   // Optional customer deposit claim (pending shop verification — never mutates COD directly)
@@ -581,43 +564,27 @@ function ShippingContent() {
     [village, province, customBranches]
   );
 
-  const savedPhoneOptions = useMemo(() => {
-    const list: Array<{ normalized: string; display: string; tag: string; source: 'order' | 'device' }> = [];
-    const seen = new Set<string>();
-
-    const pushPhone = (raw: string | undefined | null, tag: string, source: 'order' | 'device') => {
-      if (!raw) return;
-      const norm = normalizeLaoPhone(raw);
-      const digits = norm.replace(/\D/g, '');
-      if (digits.length < 7 || seen.has(norm)) return;
-      seen.add(norm);
-      list.push({
-        normalized: norm,
-        display: formatPhoneWithZero(norm) || norm,
-        tag,
-        source,
-      });
+  const orderPhoneSuggestion = useMemo(() => {
+    const raw = order?.phone || order?.customer_phone || '';
+    if (!raw) return null;
+    const norm = normalizeLaoPhone(raw);
+    if (norm.replace(/\D/g, '').length < 7) return null;
+    return {
+      normalized: norm,
+      display: formatPhoneWithZero(norm) || norm,
     };
+  }, [order?.phone, order?.customer_phone]);
 
-    pushPhone(order?.phone, 'ເບີໃນບິນ', 'order');
-    pushPhone(order?.customer_phone, 'ເບີທີ່ບັນທຶກໄວ້', 'order');
-    for (const lp of savedLocalPhones) {
-      pushPhone(lp, 'ເຄີຍໃຊ້ກ່ອນໜ້ານີ້', 'device');
-    }
-    return list;
-  }, [order?.phone, order?.customer_phone, savedLocalPhones]);
-
-  const visibleSavedPhones = useMemo(() => {
+  const showQuickPastePhone = useMemo(() => {
+    if (!phoneFocused || !orderPhoneSuggestion) return false;
     const typedDigits = customerPhone.replace(/\D/g, '');
-    if (!typedDigits) return savedPhoneOptions;
+    if (!typedDigits) return true;
     const normTyped = normalizeLaoPhone(customerPhone);
-    return savedPhoneOptions.filter((opt) => {
-      if (opt.normalized === normTyped) return false;
-      const optDigits = opt.normalized.replace(/\D/g, '');
-      const dispDigits = opt.display.replace(/\D/g, '');
-      return optDigits.includes(typedDigits) || dispDigits.includes(typedDigits);
-    });
-  }, [customerPhone, savedPhoneOptions]);
+    if (normTyped === orderPhoneSuggestion.normalized) return false;
+    const optDigits = orderPhoneSuggestion.normalized.replace(/\D/g, '');
+    const dispDigits = orderPhoneSuggestion.display.replace(/\D/g, '');
+    return optDigits.includes(typedDigits) || dispDigits.includes(typedDigits);
+  }, [phoneFocused, customerPhone, orderPhoneSuggestion]);
 
   const handleVillageBlur = () => {
     setVillageFocused(false);
@@ -820,18 +787,6 @@ function ShippingContent() {
           : {}),
       };
       setOrder(updatedOrder);
-
-      if (normalizedPhone && normalizedPhone.replace(/\D/g, '').length >= 7) {
-        setSavedLocalPhones((prev) => {
-          const next = Array.from(new Set([normalizedPhone, ...prev])).slice(0, 3);
-          try {
-            localStorage.setItem('nf_shipping_saved_phones_v1', JSON.stringify(next));
-          } catch {
-            // ignore storage errors
-          }
-          return next;
-        });
-      }
 
       // Build WhatsApp message & URL to the seller
       const resolvedSenderPhone = formatPhoneWithZero(
@@ -1935,17 +1890,17 @@ function ShippingContent() {
               </label>
               {customerPhone.trim() ? (
                 <span className="text-[10.5px] font-bold text-emerald-600">ຄົບແລ້ວ</span>
-              ) : savedPhoneOptions.length > 0 ? (
+              ) : orderPhoneSuggestion ? (
                 <button
                   type="button"
                   onClick={() => {
-                    setCustomerPhone(savedPhoneOptions[0].normalized);
+                    setCustomerPhone(orderPhoneSuggestion.normalized);
                     setPhoneFocused(false);
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[10.5px] font-extrabold text-amber-700 transition-colors cursor-pointer active:scale-95"
                 >
                   <Phone className="w-3 h-3 shrink-0" />
-                  <span>ວາງເບີເດີມ ({savedPhoneOptions[0].display})</span>
+                  <span>ວາງເບີເດີມ ({orderPhoneSuggestion.display})</span>
                 </button>
               ) : null}
             </div>
@@ -1972,39 +1927,28 @@ function ShippingContent() {
                   : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20'
               }`}
             />
-            {phoneFocused && visibleSavedPhones.length > 0 && (
-              <div className="absolute left-0 right-0 top-full mt-1 z-30 rounded-2xl bg-white border border-emerald-200 shadow-lg overflow-hidden">
-                <div className="px-3 py-1.5 bg-emerald-50/80 border-b border-emerald-100 flex items-center gap-1.5 text-[10.5px] font-extrabold text-emerald-700">
-                  <Phone className="w-3.5 h-3.5 shrink-0" />
-                  <span>ເບີໂທທີ່ບັນທຶກໄວ້ · ແຕະເພື່ອກົດວາງເລີຍ</span>
-                </div>
-                <div className="divide-y divide-slate-100">
-                  {visibleSavedPhones.map((item) => (
-                    <button
-                      key={item.normalized}
-                      type="button"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        setCustomerPhone(item.normalized);
-                        setPhoneFocused(false);
-                      }}
-                      className="w-full px-3 py-2.5 text-left hover:bg-emerald-50/70 flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-mono font-extrabold text-slate-900 truncate">
-                          {item.display}
-                        </div>
-                        <div className="text-[10.5px] font-semibold text-slate-500 truncate">
-                          {item.tag}
-                        </div>
-                      </div>
-                      <span className="shrink-0 px-2.5 py-1 rounded-full bg-emerald-600 text-white text-[10.5px] font-extrabold shadow-2xs">
-                        ກົດວາງ
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+            {showQuickPastePhone && orderPhoneSuggestion && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setCustomerPhone(orderPhoneSuggestion.normalized);
+                  setPhoneFocused(false);
+                }}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-emerald-50/90 hover:bg-emerald-100/80 border border-emerald-200 flex items-center justify-between gap-2 transition-colors cursor-pointer active:scale-[0.99] shadow-2xs"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <span className="w-7 h-7 rounded-xl bg-white border border-emerald-200/80 text-emerald-600 flex items-center justify-center shrink-0">
+                    <Phone className="w-3.5 h-3.5" />
+                  </span>
+                  <span className="text-sm font-mono font-extrabold text-slate-900 truncate">
+                    {orderPhoneSuggestion.display}
+                  </span>
+                </span>
+                <span className="shrink-0 px-3 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-extrabold shadow-2xs">
+                  ກົດວາງ
+                </span>
+              </button>
             )}
             {attemptedSubmit && !customerPhone.trim() && (
               <p className="text-[11px] text-rose-600 font-bold flex items-center gap-1">
