@@ -117,10 +117,12 @@ for (const adminArtifact of ['orders.html', 'orders.txt', 'shop-manager.html', '
 }
 
 setupShopManagerDirectory(storefrontTargetDir);
-// Ensure shop-manager/ directory is NOT exposed on public storefront domain
-const sfShopMgrDir = path.join(storefrontTargetDir, 'shop-manager');
-if (fs.existsSync(sfShopMgrDir)) {
-  fs.rmSync(sfShopMgrDir, { recursive: true, force: true });
+// Ensure admin-only route directories (shop-manager/, orders/) are NOT exposed on public storefront domain
+for (const adminDir of ['shop-manager', 'orders']) {
+  const sfAdminDir = path.join(storefrontTargetDir, adminDir);
+  if (fs.existsSync(sfAdminDir)) {
+    fs.rmSync(sfAdminDir, { recursive: true, force: true });
+  }
 }
 
 // 2. Prepare out-admin (clean copy without OneDrive reparse point glitch)
