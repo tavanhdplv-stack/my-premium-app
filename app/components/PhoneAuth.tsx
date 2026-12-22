@@ -79,8 +79,7 @@ export function applySessionToStorage(acc: UserAccount) {
     !isStaffAcc &&
     (acc.shopSlug === 'namfon' ||
       acc.phone === '2055796816' ||
-      acc.superAdminOriginPhone === '2055796816' ||
-      localStorage.getItem('superAdminOriginPhone') === '2055796816');
+      acc.superAdminOriginPhone === '2055796816');
 
   const sessionData = {
     phone: acc.phone,
@@ -144,9 +143,10 @@ export function restoreSavedSessionFromStorage(): UserAccount | null {
     const isStaffSession = session.isStaff === true;
     const isPrimaryOrigin =
       !isStaffSession &&
-      (slug === 'namfon' ||
-        session.superAdminOriginPhone === '2055796816' ||
-        localStorage.getItem('superAdminOriginPhone') === '2055796816');
+      (slug === 'namfon' || session.superAdminOriginPhone === '2055796816');
+    if (!isPrimaryOrigin) {
+      localStorage.removeItem('superAdminOriginPhone');
+    }
 
     return {
       phone: session.phone,

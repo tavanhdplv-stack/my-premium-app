@@ -447,28 +447,26 @@ export default function DashboardPage() {
       window.removeEventListener('focusout', handleFocusOut);
     };
   }, []);
-  const [isSuperAdminOrigin, setIsSuperAdminOrigin] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('superAdminOriginPhone') === '2055796816';
-    }
-    return false;
-  });
+  const isSuperAdminOrigin = Boolean(
+    currentUser &&
+      !currentUser.isStaff &&
+      (currentUser.shopSlug === 'namfon' ||
+        currentUser.phone === '2055796816' ||
+        currentUser.superAdminOriginPhone === '2055796816')
+  );
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const isOrigin =
-        localStorage.getItem('superAdminOriginPhone') === '2055796816' ||
-        currentUser?.superAdminOriginPhone === '2055796816';
-      setIsSuperAdminOrigin(isOrigin);
-      if (currentUser) {
-        const isNamfon = currentUser.shopSlug === 'namfon' || currentUser.phone === '2055796816';
-        const formatted = isNamfon ? '020 5579 6816' : formatPhoneWithZero(currentUser.phone);
-        localStorage.setItem('shopPhone', formatted);
-        if (currentUser.shopName) localStorage.setItem('shopName', currentUser.shopName);
-        if (currentUser.shopSlug) localStorage.setItem('shopSlug', currentUser.shopSlug);
+    if (typeof window !== 'undefined' && currentUser) {
+      const isNamfon = currentUser.shopSlug === 'namfon' || currentUser.phone === '2055796816';
+      const formatted = isNamfon ? '020 5579 6816' : formatPhoneWithZero(currentUser.phone);
+      localStorage.setItem('shopPhone', formatted);
+      if (currentUser.shopName) localStorage.setItem('shopName', currentUser.shopName);
+      if (currentUser.shopSlug) localStorage.setItem('shopSlug', currentUser.shopSlug);
+      if (!isSuperAdminOrigin) {
+        localStorage.removeItem('superAdminOriginPhone');
       }
     }
-  }, [currentUser]);
+  }, [currentUser, isSuperAdminOrigin]);
 
   const activeSlug =
     currentUser?.shopSlug ||

@@ -479,7 +479,7 @@ export async function verifyExistingAdminSession(): Promise<{
     const ownerRow = await fetchOwnerNoteRow(clean, true);
     if (!ownerRow) return { valid: false };
     const acc = { ...ownerRow.account, pinHash: '' };
-    if (localStorage.getItem('superAdminOriginPhone') === PRIMARY_ADMIN_PHONE || acc.shopSlug === 'namfon') {
+    if (session.superAdminOriginPhone === PRIMARY_ADMIN_PHONE || acc.shopSlug === 'namfon') {
       acc.superAdminOriginPhone = PRIMARY_ADMIN_PHONE;
     }
     return { valid: true, account: acc };

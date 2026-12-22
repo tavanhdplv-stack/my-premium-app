@@ -240,12 +240,13 @@ export function useOrderSettingsState({
     };
   };
 
-  const [isSuperAdminOrigin, setIsSuperAdminOrigin] = useState(false);
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      setIsSuperAdminOrigin(localStorage.getItem('superAdminOriginPhone') === '2055796816');
-    }
-  }, []);
+  const isSuperAdminOrigin = Boolean(
+    !isStaffSession &&
+      currentUser &&
+      (currentUser.shopSlug === 'namfon' ||
+        currentUser.phone === '2055796816' ||
+        currentUser.superAdminOriginPhone === '2055796816')
+  );
 
   const cleanActivePhone = (currentUser?.phone || currentPhone || shopPhone || '').replace(/\D/g, '');
   // Strictly evaluate against the authenticated session shopSlug (NEVER the editable draft input!)
@@ -476,7 +477,8 @@ export function useOrderSettingsState({
     const isOriginAdmin =
       shopSlug === 'namfon' ||
       cleanActivePhone === '2055796816' ||
-      localStorage.getItem('superAdminOriginPhone') === '2055796816';
+      isSuperAdminOrigin ||
+      targetAcc.superAdminOriginPhone === '2055796816';
     const sessionData = {
       phone: targetAcc.phone,
       shopName: targetAcc.shopName,
