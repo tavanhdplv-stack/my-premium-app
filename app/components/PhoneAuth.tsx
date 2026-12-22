@@ -2,7 +2,20 @@
 
 import React, { useState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Phone, KeyRound, Eye, EyeOff, ArrowRight, Lock, Store, ShieldCheck } from 'lucide-react';
+import {
+  Phone,
+  KeyRound,
+  Eye,
+  EyeOff,
+  ArrowRight,
+  ArrowLeft,
+  Lock,
+  Store,
+  ShieldCheck,
+  Mail,
+  Send,
+  Loader2,
+} from 'lucide-react';
 import {
   SESSION_KEY,
   SESSION_TTL,
@@ -11,7 +24,16 @@ import {
   loginAdminOrStaff,
   verifyExistingAdminSession,
   returnToPrimaryAdminSession,
+  sendPasswordResetOtp,
+  resetPasswordWithOtp,
 } from '@/app/lib/authUtils';
+import {
+  isEmailIdentifier,
+  isValidEmailAddress,
+  isValidLoginSecret,
+  isValidNewPassword,
+  normalizeOtpCode,
+} from '@/app/lib/inviteAuthUtils';
 import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
 import { getDefaultPermissionsForRole } from '@/app/lib/staffUtils';
 import { setAdminSessionJwt } from '@/app/lib/sessionToken';
@@ -62,6 +84,8 @@ export function applySessionToStorage(acc: UserAccount) {
 
   const sessionData = {
     phone: acc.phone,
+    ...(acc.email ? { email: acc.email } : {}),
+    ...(acc.ownerName ? { ownerName: acc.ownerName } : {}),
     shopName: acc.shopName,
     shopSlug: acc.shopSlug,
     allowStorefront: isAllowedSf,
@@ -126,6 +150,8 @@ export function restoreSavedSessionFromStorage(): UserAccount | null {
 
     return {
       phone: session.phone,
+      ...(session.email ? { email: session.email } : {}),
+      ...(session.ownerName ? { ownerName: session.ownerName } : {}),
       shopName: session.shopName || (slug === 'namfon' ? 'ຮ້ານ ນໍ້າຝົນ' : 'PreOrder'),
       shopSlug: slug,
       pinHash: '',
@@ -152,18 +178,38 @@ export function restoreSavedSessionFromStorage(): UserAccount | null {
 }
 
 export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
+  const [mode, setMode] = useState<'login' | 'forgot'>('login');
   const [loginPhone, setLoginPhone] = useState('');
   const [loginPin, setLoginPin] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
   const [shake, setShake] = useState(false);
+
+  // Forgot Password via Gmail OTP state
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetOtp, setResetOtp] = useState('');
+  const [resetNewPass, setResetNewPass] = useState('');
+  const [resetConfirmPass, setResetConfirmPass] = useState('');
+  const [showResetPass, setShowResetPass] = useState(false);
+  const [sendingResetOtp, setSendingResetOtp] = useState(false);
+  const [resetOtpCooldown, setResetOtpCooldown] = useState(0);
+  const [resetOtpSent, setResetOtpSent] = useState(false);
 
   const dateKey = useSyncExternalStore(emptySubscribe, getClientDateKey, getServerDateKey);
   const [dateMonth, dateYear, dateFull] = dateKey.split('|');
   const dateInfo = { month: dateMonth, year: dateYear, fullDate: dateFull };
 
   const loginPhoneRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (resetOtpCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setResetOtpCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resetOtpCooldown]);
 
   // Restore saved session on mount & verify in background (fallback if parent did not pre-restore)
   useEffect(() => {
@@ -206,25 +252,36 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setInfoMsg('');
 
-    const clean = cleanPhoneNumber(loginPhone);
-    if (!clean || clean.length < 8) {
-      setError('ກະລຸນາໃສ່ເບີໂທລະສັບໃຫ້ຖືກຕ້ອງ (ຢ່າງໜ້ອຍ 8 ຕົວເລກ)');
-      triggerShake();
-      return;
+    const rawId = loginPhone.trim();
+    const isEmail = isEmailIdentifier(rawId);
+    if (isEmail) {
+      if (!isValidEmailAddress(rawId)) {
+        setError('ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ');
+        triggerShake();
+        return;
+      }
+    } else {
+      const clean = cleanPhoneNumber(rawId);
+      if (!clean || clean.length < 8) {
+        setError('ກະລຸນາໃສ່ເບີໂທລະສັບໃຫ້ຖືກຕ້ອງ (ຢ່າງໜ້ອຍ 8 ຕົວເລກ)');
+        triggerShake();
+        return;
+      }
     }
 
-    if (!loginPin || loginPin.length < 4) {
-      setError('ກະລຸນາໃສ່ລະຫັດ PIN ຢ່າງໜ້ອຍ 4 ຕົວເລກ');
+    if (!isValidLoginSecret(loginPin)) {
+      setError('ກະລຸນາໃສ່ລະຫັດຜ່ານ (ຢ່າງໜ້ອຍ 6 ຕົວ) ຫຼື PIN 4-6 ຕົວເລກ');
       triggerShake();
       return;
     }
 
     setLoading(true);
     try {
-      const res = await loginAdminOrStaff(clean, loginPin);
+      const res = await loginAdminOrStaff(rawId, loginPin);
       if (!res.success || !res.account) {
-        setError(res.error || 'ລະຫັດ PIN ບໍ່ຖືກຕ້ອງ!');
+        setError(res.error || 'ລະຫັດຜ່ານ ຫຼື PIN ບໍ່ຖືກຕ້ອງ!');
         setLoginPin('');
         triggerShake();
         return;
@@ -239,7 +296,92 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
     }
   };
 
-  const canSubmit = !loading && loginPhone.trim().length >= 8 && loginPin.length >= 4;
+  // ─────────────────── HANDLE FORGOT PASSWORD OTP ───────────────────
+  const handleSendResetOtp = async () => {
+    setError('');
+    setInfoMsg('');
+    if (!isValidEmailAddress(resetEmail)) {
+      setError('ກະລຸນາໃສ່ອີເມວ Gmail ທີ່ໃຊ້ສະໝັກໃຫ້ຖືກຕ້ອງ');
+      triggerShake();
+      return;
+    }
+    setSendingResetOtp(true);
+    try {
+      const res = await sendPasswordResetOtp(resetEmail);
+      if (!res.success) {
+        setError(res.error || 'ສົ່ງລະຫັດ OTP ບໍ່ສຳເລັດ');
+        triggerShake();
+        return;
+      }
+      setResetOtpSent(true);
+      setResetOtpCooldown(res.cooldownSec || 60);
+      setInfoMsg(`ສົ່ງລະຫັດ OTP 6 ຕົວເລກໄປທີ່ ${resetEmail.trim().toLowerCase()} ແລ້ວ`);
+    } catch {
+      setError('ເກີດຂໍ້ຜິດພາດໃນການສົ່ງ OTP');
+    } finally {
+      setSendingResetOtp(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setInfoMsg('');
+
+    if (!isValidEmailAddress(resetEmail)) {
+      setError('ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ');
+      triggerShake();
+      return;
+    }
+    if (normalizeOtpCode(resetOtp).length !== 6) {
+      setError('ກະລຸນາໃສ່ລະຫັດ OTP 6 ຕົວເລກຈາກ Gmail');
+      triggerShake();
+      return;
+    }
+    if (!isValidNewPassword(resetNewPass)) {
+      setError('ລະຫັດຜ່ານໃໝ່ຕ້ອງມີ 6-64 ຕົວອັກສອນ ແລະ ບໍ່ມີຊ່ອງວ່າງ');
+      triggerShake();
+      return;
+    }
+    if (resetNewPass !== resetConfirmPass) {
+      setError('ລະຫັດຜ່ານໃໝ່ ແລະ ຢືນຢັນລະຫັດຜ່ານບໍ່ກົງກັນ');
+      triggerShake();
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await resetPasswordWithOtp({
+        email: resetEmail,
+        otp: resetOtp,
+        newPassword: resetNewPass,
+      });
+      if (!res.success) {
+        setError(res.error || 'ຕັ້ງລະຫັດຜ່ານໃໝ່ບໍ່ສຳເລັດ');
+        triggerShake();
+        return;
+      }
+      if (res.phone) {
+        setLoginPhone(formatPhoneWithZero(res.phone));
+      }
+      setLoginPin('');
+      setResetOtp('');
+      setResetNewPass('');
+      setResetConfirmPass('');
+      setResetOtpSent(false);
+      setMode('login');
+      setInfoMsg(res.message || 'ຕັ້ງລະຫັດຜ່ານໃໝ່ສຳເລັດແລ້ວ! ກະລຸນາເຂົ້າສູ່ລະບົບ');
+    } catch {
+      setError('ເກີດຂໍ້ຜິດພາດໃນການຕັ້ງລະຫັດຜ່ານໃໝ່');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const idReady = isEmailIdentifier(loginPhone)
+    ? isValidEmailAddress(loginPhone)
+    : cleanPhoneNumber(loginPhone).length >= 8;
+  const canSubmit = !loading && idReady && isValidLoginSecret(loginPin);
 
   return (
     <div
@@ -329,7 +471,7 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
       >
         {/* LEFT COLUMN: Frosted Washi Login Card + Clean Suite Strip */}
         <div className="w-full md:w-[400px] flex flex-col gap-3 shrink-0">
-          {/* ── FROSTED WASHI GLASS LOGIN CARD ── */}
+          {/* ── FROSTED WASHI GLASS LOGIN / FORGOT CARD ── */}
           <motion.div
             animate={shake ? { x: [-8, 8, -6, 6, -4, 4, 0] } : {}}
             transition={{ duration: 0.4 }}
@@ -349,12 +491,27 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
 
             {/* Top minimalist meta bar */}
             <div className="relative flex items-center justify-between mb-6 pt-0.5">
-              <div className="inline-flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.55)]" />
-                <span className="text-[11.5px] font-bold tracking-wider uppercase text-teal-800/80">
-                  PreOrder.app
-                </span>
-              </div>
+              {mode === 'forgot' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setError('');
+                    setInfoMsg('');
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800 hover:text-teal-950 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>ກັບໄປໜ້າເຂົ້າລະບົບ</span>
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.55)]" />
+                  <span className="text-[11.5px] font-bold tracking-wider uppercase text-teal-800/80">
+                    PreOrder.app
+                  </span>
+                </div>
+              )}
               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-teal-50/90 border border-teal-200/70 text-[10.5px] font-bold text-teal-700">
                 <Lock className="w-3 h-3" />
                 <span>Store Portal</span>
@@ -364,22 +521,29 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
             {/* Brand Emblem + Heading */}
             <div className="relative flex items-center gap-3.5 mb-6">
               <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-teal-500 to-emerald-600 text-white flex items-center justify-center shadow-lg shadow-teal-600/20 ring-4 ring-teal-50 shrink-0">
-                <Store className="w-5.5 h-5.5 stroke-[2.1]" />
+                {mode === 'login' ? (
+                  <Store className="w-5.5 h-5.5 stroke-[2.1]" />
+                ) : (
+                  <Mail className="w-5.5 h-5.5 stroke-[2.1]" />
+                )}
               </div>
               <div className="min-w-0">
                 <h1 className="text-[24px] sm:text-[26px] font-black tracking-tight text-slate-900 leading-tight">
-                  ເຂົ້າສູ່ລະບົບ
+                  {mode === 'login' ? 'ເຂົ້າສູ່ລະບົບ' : 'ລືມລະຫັດຜ່ານ'}
                 </h1>
                 <p className="text-xs font-medium text-slate-500 mt-0.5">
-                  ລະບົບຈັດການອໍເດີ &amp; ຮ້ານຄ້າ
+                  {mode === 'login'
+                    ? 'ລະບົບຈັດການອໍເດີ & ຮ້ານຄ້າ'
+                    : 'ຢືນຢັນ Gmail ຮັບ OTP ເພື່ອຕັ້ງລະຫັດໃໝ່'}
                 </p>
               </div>
             </div>
 
-            {/* Error Alert */}
+            {/* Error / Info Alerts */}
             <AnimatePresence mode="wait">
               {error && (
                 <motion.div
+                  key="auth-error"
                   initial={{ opacity: 0, y: -6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0 }}
@@ -388,94 +552,262 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
                   {error}
                 </motion.div>
               )}
+              {infoMsg && !error && (
+                <motion.div
+                  key="auth-info"
+                  initial={{ opacity: 0, y: -6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                  className="relative text-xs font-bold text-emerald-800 bg-emerald-50/95 border border-emerald-200 rounded-2xl py-2.5 px-3.5 mb-4 text-center leading-relaxed shadow-2xs"
+                >
+                  {infoMsg}
+                </motion.div>
+              )}
             </AnimatePresence>
 
-            {/* Login Form */}
-            <form onSubmit={handleLogin} className="relative space-y-3.5">
-              {/* Phone Input */}
-              <div className="space-y-1.5">
-                <label className="block text-[11px] font-bold text-slate-500 pl-1">
-                  ເບີໂທລະສັບ
-                </label>
-                <div className="relative flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
-                  <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
-                    <Phone className="w-4 h-4" />
+            {mode === 'login' ? (
+              /* ────────────────── LOGIN FORM ────────────────── */
+              <form onSubmit={handleLogin} className="relative space-y-3.5">
+                {/* Phone or Gmail Input */}
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-bold text-slate-500 pl-1">
+                    ເບີໂທລະສັບ ຫຼື Gmail
+                  </label>
+                  <div className="relative flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
+                    <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                      {isEmailIdentifier(loginPhone) ? <Mail className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+                    </div>
+                    <input
+                      ref={loginPhoneRef}
+                      type="text"
+                      value={loginPhone}
+                      onChange={(e) => {
+                        setLoginPhone(e.target.value);
+                        setError('');
+                      }}
+                      placeholder="020 xxxx xxxx ຫຼື Gmail"
+                      aria-label="ເບີໂທລະສັບ ຫຼື Gmail"
+                      autoComplete="username"
+                      className="w-full bg-transparent px-3 py-1.5 text-[15px] text-slate-900 font-semibold placeholder-slate-400 outline-none"
+                    />
                   </div>
-                  <input
-                    ref={loginPhoneRef}
-                    type="tel"
-                    inputMode="tel"
-                    value={loginPhone}
-                    onChange={(e) => {
-                      setLoginPhone(e.target.value);
-                      setError('');
-                    }}
-                    placeholder="020 xxxx xxxx"
-                    aria-label="ເບີໂທລະສັບຮ້ານຄ້າ ຫຼື ພະນັກງານ"
-                    className="w-full bg-transparent px-3 py-1.5 text-[15px] text-slate-900 font-semibold placeholder-slate-400 outline-none"
-                  />
                 </div>
-              </div>
 
-              {/* PIN Input */}
-              <div className="space-y-1.5">
-                <label className="block text-[11px] font-bold text-slate-500 pl-1">
-                  ລະຫັດ PIN
-                </label>
-                <div className="relative flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
+                {/* Password or PIN Input */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between px-1">
+                    <label className="block text-[11px] font-bold text-slate-500">
+                      ລະຫັດຜ່ານ ຫຼື PIN
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('forgot');
+                        setError('');
+                        setInfoMsg('');
+                        if (isEmailIdentifier(loginPhone)) {
+                          setResetEmail(loginPhone.trim());
+                        }
+                      }}
+                      className="text-[11px] font-bold text-teal-700 hover:text-teal-900 hover:underline cursor-pointer"
+                    >
+                      ລືມລະຫັດຜ່ານ?
+                    </button>
+                  </div>
+                  <div className="relative flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
+                    <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                      <KeyRound className="w-4 h-4" />
+                    </div>
+                    <input
+                      type={showPin ? 'text' : 'password'}
+                      maxLength={64}
+                      value={loginPin}
+                      onChange={(e) => {
+                        setLoginPin(e.target.value);
+                        setError('');
+                      }}
+                      placeholder="ລະຫັດຜ່ານ ຫຼື PIN"
+                      aria-label="ລະຫັດຜ່ານ ຫຼື PIN"
+                      autoComplete="current-password"
+                      className="w-full bg-transparent px-3 py-1.5 text-[15px] text-slate-900 font-bold placeholder:font-medium placeholder:text-sm placeholder-slate-400 outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPin((v) => !v)}
+                      aria-label={showPin ? 'ເຊື່ອງລະຫັດຜ່ານ' : 'ສະແດງລະຫັດຜ່ານ'}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-100/90 hover:bg-teal-50 text-[11px] font-bold text-slate-600 hover:text-teal-700 transition-colors shrink-0 cursor-pointer flex items-center gap-1"
+                    >
+                      {showPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      <span>{showPin ? 'ເຊື່ອງ' : 'ເບິ່ງ'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Clean Full-Width Unified Submit Button */}
+                <div className="pt-2">
+                  <motion.button
+                    whileTap={canSubmit ? { scale: 0.98 } : undefined}
+                    type="submit"
+                    disabled={!canSubmit}
+                    aria-label="ເຂົ້າສູ່ລະບົບ"
+                    className="group w-full h-12 px-5 rounded-2xl bg-gradient-to-r from-teal-600 via-emerald-600 to-teal-500 hover:from-teal-700 hover:via-emerald-700 hover:to-teal-600 text-white text-sm font-extrabold shadow-lg shadow-teal-600/25 flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-45 disabled:shadow-none disabled:cursor-not-allowed"
+                  >
+                    {loading ? (
+                      <>
+                        <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+                        <span>ກຳລັງເຂົ້າສູ່ລະບົບ...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>ເຂົ້າສູ່ລະບົບ</span>
+                        <ArrowRight className="w-4 h-4 stroke-[2.5] transition-transform duration-200 group-hover:translate-x-1" />
+                      </>
+                    )}
+                  </motion.button>
+                </div>
+              </form>
+            ) : (
+              /* ────────────────── FORGOT PASSWORD VIA GMAIL OTP ────────────────── */
+              <form onSubmit={handleResetPassword} className="relative space-y-3">
+                {/* Gmail + Send OTP */}
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-slate-500 pl-1">
+                    ອີເມວ Gmail ທີ່ໃຊ້ສະໝັກ
+                  </label>
+                  <div className="flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 gap-1.5 focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
+                    <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                      <Mail className="w-4 h-4" />
+                    </div>
+                    <input
+                      type="email"
+                      inputMode="email"
+                      value={resetEmail}
+                      onChange={(e) => {
+                        setResetEmail(e.target.value);
+                        setError('');
+                      }}
+                      placeholder="example@gmail.com"
+                      className="w-full bg-transparent px-2 py-1 text-slate-900 font-semibold placeholder-slate-400 outline-none min-w-0"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSendResetOtp}
+                      disabled={sendingResetOtp || resetOtpCooldown > 0 || !isValidEmailAddress(resetEmail)}
+                      className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-45 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                    >
+                      {sendingResetOtp ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3 h-3" />
+                      )}
+                      <span>
+                        {resetOtpCooldown > 0 ? `${resetOtpCooldown}s` : resetOtpSent ? 'ສົ່ງໃໝ່' : 'ສົ່ງ OTP'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* OTP 6 digits */}
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-slate-500 pl-1">
+                    ລະຫັດ OTP 6 ຕົວເລກຈາກ Gmail
+                  </label>
+                  <div className="flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
+                    <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-4 h-4" />
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={resetOtp}
+                      onChange={(e) => {
+                        setResetOtp(normalizeOtpCode(e.target.value));
+                        setError('');
+                      }}
+                      placeholder="000000"
+                      className="w-full bg-transparent px-3 py-1 text-slate-900 font-mono font-bold tracking-[0.28em] placeholder:tracking-normal placeholder:font-sans placeholder:font-medium placeholder-slate-400 outline-none"
+                      required
+                    />
+                  </div>
+                </div>
+
+                {/* New Password */}
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-slate-500 pl-1">
+                    ລະຫັດຜ່ານໃໝ່ (ຢ່າງໜ້ອຍ 6 ຕົວອັກສອນ)
+                  </label>
+                  <div className="flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
+                    <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                      <KeyRound className="w-4 h-4" />
+                    </div>
+                    <input
+                      type={showResetPass ? 'text' : 'password'}
+                      maxLength={64}
+                      value={resetNewPass}
+                      onChange={(e) => {
+                        setResetNewPass(e.target.value);
+                        setError('');
+                      }}
+                      placeholder="ຕັ້ງລະຫັດຜ່ານໃໝ່"
+                      autoComplete="new-password"
+                      className="w-full bg-transparent px-3 py-1 text-slate-900 font-semibold placeholder-slate-400 outline-none"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPass((v) => !v)}
+                      className="px-2.5 py-1 rounded-xl bg-slate-100/90 hover:bg-teal-50 text-[11px] font-bold text-slate-600 hover:text-teal-700 transition-colors shrink-0 cursor-pointer flex items-center gap-1"
+                    >
+                      {showResetPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      <span>{showResetPass ? 'ເຊື່ອງ' : 'ເບິ່ງ'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Confirm New Password */}
+                <div className="flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
                   <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
                     <KeyRound className="w-4 h-4" />
                   </div>
                   <input
-                    type={showPin ? 'text' : 'password'}
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={6}
-                    value={loginPin}
+                    type={showResetPass ? 'text' : 'password'}
+                    maxLength={64}
+                    value={resetConfirmPass}
                     onChange={(e) => {
-                      setLoginPin(e.target.value.replace(/\D/g, ''));
+                      setResetConfirmPass(e.target.value);
                       setError('');
                     }}
-                    placeholder="ລະຫັດ PIN (4-6 ຕົວ)"
-                    aria-label="ລະຫັດ PIN"
-                    autoComplete="current-password"
-                    className="w-full bg-transparent px-3 py-1.5 text-[15px] text-slate-900 font-bold tracking-[0.22em] placeholder:tracking-normal placeholder:font-medium placeholder:text-sm placeholder-slate-400 outline-none"
+                    placeholder="ຢືນຢັນລະຫັດຜ່ານໃໝ່ອີກຄັ້ງ"
+                    autoComplete="new-password"
+                    className="w-full bg-transparent px-3 py-1 text-slate-900 font-semibold placeholder-slate-400 outline-none"
+                    required
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowPin((v) => !v)}
-                    aria-label={showPin ? 'ເຊື່ອງລະຫັດ PIN' : 'ສະແດງລະຫັດ PIN'}
-                    className="px-2.5 py-1.5 rounded-xl bg-slate-100/90 hover:bg-teal-50 text-[11px] font-bold text-slate-600 hover:text-teal-700 transition-colors shrink-0 cursor-pointer flex items-center gap-1"
-                  >
-                    {showPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    <span>{showPin ? 'ເຊື່ອງ' : 'ເບິ່ງ'}</span>
-                  </button>
                 </div>
-              </div>
 
-              {/* Clean Full-Width Unified Submit Button */}
-              <div className="pt-2">
-                <motion.button
-                  whileTap={canSubmit ? { scale: 0.98 } : undefined}
-                  type="submit"
-                  disabled={!canSubmit}
-                  aria-label="ເຂົ້າສູ່ລະບົບ"
-                  className="group w-full h-12 px-5 rounded-2xl bg-gradient-to-r from-teal-600 via-emerald-600 to-teal-500 hover:from-teal-700 hover:via-emerald-700 hover:to-teal-600 text-white text-sm font-extrabold shadow-lg shadow-teal-600/25 flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-45 disabled:shadow-none disabled:cursor-not-allowed"
-                >
-                  {loading ? (
-                    <>
-                      <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
-                      <span>ກຳລັງເຂົ້າສູ່ລະບົບ...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>ເຂົ້າສູ່ລະບົບ</span>
-                      <ArrowRight className="w-4 h-4 stroke-[2.5] transition-transform duration-200 group-hover:translate-x-1" />
-                    </>
-                  )}
-                </motion.button>
-              </div>
-            </form>
+                <div className="pt-1.5">
+                  <motion.button
+                    whileTap={{ scale: 0.98 }}
+                    type="submit"
+                    disabled={loading}
+                    className="group w-full h-12 px-5 rounded-2xl bg-gradient-to-r from-teal-600 via-emerald-600 to-teal-500 hover:from-teal-700 hover:via-emerald-700 hover:to-teal-600 text-white text-sm font-extrabold shadow-lg shadow-teal-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-45"
+                  >
+                    {loading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>ກຳລັງບັນທຶກລະຫັດໃໝ່...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>ຢືນຢັນຕັ້ງລະຫັດຜ່ານໃໝ່</span>
+                        <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+                      </>
+                    )}
+                  </motion.button>
+                </div>
+              </form>
+            )}
 
             {/* Calm Centered Notice & Security Footer */}
             <div className="relative mt-5 pt-4 border-t border-slate-200/70 space-y-1.5 text-center">

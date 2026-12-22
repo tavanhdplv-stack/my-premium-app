@@ -1,0 +1,591 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  Store,
+  User,
+  Phone,
+  Mail,
+  KeyRound,
+  Eye,
+  EyeOff,
+  ArrowRight,
+  ArrowLeft,
+  ShieldCheck,
+  CheckCircle2,
+  AlertTriangle,
+  Send,
+  Loader2,
+  Sparkles,
+  AtSign,
+} from 'lucide-react';
+import {
+  type PublicInviteDetails,
+  checkShopInvite,
+  sendRegisterOtp,
+  completeShopRegistration,
+  cleanPhoneNumber,
+} from '@/app/lib/authUtils';
+import {
+  isValidEmailAddress,
+  isValidNewPassword,
+  normalizeOtpCode,
+  sanitizeShopSlugInput,
+  suggestShopSlug,
+} from '@/app/lib/inviteAuthUtils';
+import { applySessionToStorage } from '@/app/components/PhoneAuth';
+
+export default function InviteRegisterPage() {
+  const router = useRouter();
+  const [inviteToken, setInviteToken] = useState('');
+  const [checkingInvite, setCheckingInvite] = useState(true);
+  const [inviteDetails, setInviteDetails] = useState<PublicInviteDetails | null>(null);
+  const [inviteError, setInviteError] = useState('');
+
+  // Registration form fields
+  const [shopName, setShopName] = useState('');
+  const [shopSlug, setShopSlug] = useState('');
+  const [slugTouched, setSlugTouched] = useState(false);
+  const [ownerName, setOwnerName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [otp, setOtp] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
+  // OTP & submission state
+  const [sendingOtp, setSendingOtp] = useState(false);
+  const [otpSentTo, setOtpSentTo] = useState('');
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
+  const [registeredShopName, setRegisteredShopName] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    const token = (params.get('invite') || '').trim();
+
+    Promise.resolve()
+      .then(async () => {
+        if (!active) return;
+        setInviteToken(token);
+        if (!token) {
+          setInviteError('ບໍ່ພົບລະຫັດລິ້ງເຊີນ ກະລຸນາເປີດຈາກລິ້ງທີ່ແອັດມິນສົ່ງໃຫ້');
+          setCheckingInvite(false);
+          return;
+        }
+        const res = await checkShopInvite(token);
+        if (!active) return;
+        if (res.valid && res.invite) {
+          setInviteDetails(res.invite);
+        } else {
+          setInviteError(res.error || 'ລິ້ງເຊີນນີ້ບໍ່ສາມາດໃຊ້ງານໄດ້ແລ້ວ');
+        }
+        setCheckingInvite(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setInviteError('ເກີດຂໍ້ຜິດພາດໃນການກວດສອບລິ້ງເຊີນ');
+        setCheckingInvite(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setOtpCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [otpCooldown]);
+
+  const effectiveSlug = slugTouched
+    ? sanitizeShopSlugInput(shopSlug)
+    : suggestShopSlug(shopName, cleanPhoneNumber(phone));
+
+  const handleSendOtp = async () => {
+    setError('');
+    setInfoMsg('');
+    if (!isValidEmailAddress(email)) {
+      setError('ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງກ່ອນກົດສົ່ງ OTP');
+      return;
+    }
+    setSendingOtp(true);
+    try {
+      const res = await sendRegisterOtp(inviteToken, email);
+      if (!res.success) {
+        setError(res.error || 'ສົ່ງລະຫັດ OTP ບໍ່ສຳເລັດ');
+        return;
+      }
+      setOtpSentTo(email.trim().toLowerCase());
+      setOtpCooldown(res.cooldownSec || 60);
+      setInfoMsg(`ສົ່ງລະຫັດ OTP 6 ຕົວເລກໄປທີ່ ${email.trim().toLowerCase()} ແລ້ວ (ກວດເບິ່ງໃນ Inbox ຫຼື Spam)`);
+    } catch {
+      setError('ເກີດຂໍ້ຜິດພາດໃນການສົ່ງ OTP ກະລຸນາລອງໃໝ່');
+    } finally {
+      setSendingOtp(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setInfoMsg('');
+
+    if (shopName.trim().length < 2) {
+      setError('ກະລຸນາໃສ່ຊື່ຮ້ານຄ້າຂອງທ່ານ');
+      return;
+    }
+    if (ownerName.trim().length < 2) {
+      setError('ກະລຸນາໃສ່ຊື່-ນາມສະກຸນເຈົ້າຂອງຮ້ານ');
+      return;
+    }
+    if (cleanPhoneNumber(phone).length < 8) {
+      setError('ກະລຸນາໃສ່ເບີໂທລະສັບໃຫ້ຖືກຕ້ອງ (ຢ່າງໜ້ອຍ 8 ຕົວເລກ)');
+      return;
+    }
+    if (!isValidEmailAddress(email)) {
+      setError('ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ');
+      return;
+    }
+    if (normalizeOtpCode(otp).length !== 6) {
+      setError('ກະລຸນາໃສ່ລະຫັດ OTP 6 ຕົວເລກທີ່ໄດ້ຮັບທາງ Gmail');
+      return;
+    }
+    if (!isValidNewPassword(password)) {
+      setError('ລະຫັດຜ່ານຕ້ອງມີ 6-64 ຕົວອັກສອນ ແລະ ບໍ່ມີຊ່ອງວ່າງ');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('ລະຫັດຜ່ານ ແລະ ຢືນຢັນລະຫັດຜ່ານບໍ່ກົງກັນ');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await completeShopRegistration({
+        inviteToken,
+        shopName: shopName.trim(),
+        shopSlug: slugTouched ? effectiveSlug : '',
+        ownerName: ownerName.trim(),
+        phone,
+        email,
+        otp,
+        password,
+      });
+      if (!res.success || !res.account) {
+        setError(res.error || 'ສະໝັກບໍ່ສຳເລັດ ກະລຸນາກວດສອບຂໍ້ມູນແລ້ວລອງໃໝ່');
+        return;
+      }
+
+      applySessionToStorage(res.account);
+      setRegisteredShopName(res.account.shopName);
+      setTimeout(() => {
+        router.replace('/');
+      }, 1200);
+    } catch {
+      setError('ເກີດຂໍ້ຜິດພາດໃນການສະໝັກ ກະລຸນາລອງໃໝ່ອີກຄັ້ງ');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="min-h-[100dvh] w-full overflow-y-auto overflow-x-hidden flex items-center justify-center p-4 sm:p-6"
+      style={{
+        background:
+          'linear-gradient(168deg, #f7fbf9 0%, #eaf5f0 32%, #d7eee4 64%, #c2e3d6 100%)',
+      }}
+    >
+      {/* Kyoto Morning Mist Backdrop */}
+      <div className="fixed inset-0 pointer-events-none overflow-hidden">
+        <div
+          className="absolute inset-0 opacity-[0.28]"
+          style={{
+            backgroundImage: 'radial-gradient(rgba(15, 118, 110, 0.14) 1px, transparent 1px)',
+            backgroundSize: '22px 22px',
+          }}
+        />
+        <div
+          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[360px] h-[360px] sm:w-[540px] sm:h-[540px] rounded-full blur-3xl opacity-65"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(94, 234, 212, 0.28) 0%, rgba(16, 185, 129, 0.12) 48%, transparent 72%)',
+          }}
+        />
+        <svg
+          viewBox="0 0 1440 360"
+          preserveAspectRatio="none"
+          className="absolute inset-x-0 bottom-0 w-full h-[230px] sm:h-[300px]"
+        >
+          <path
+            d="M0,210 Q180,120 380,175 T780,140 T1180,170 T1440,130 L1440,360 L0,360 Z"
+            fill="#86c5b3"
+            fillOpacity="0.32"
+          />
+          <path
+            d="M0,265 Q260,190 540,235 T1040,205 T1440,230 L1440,360 L0,360 Z"
+            fill="#5da895"
+            fillOpacity="0.24"
+          />
+        </svg>
+      </div>
+
+      {/* Main Frosted Washi Glass Card */}
+      <motion.div
+        initial={{ opacity: 0, scale: 0.96, y: 14 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 280, damping: 28 }}
+        className="relative z-10 w-full max-w-[460px] my-auto"
+      >
+        <div
+          className="relative overflow-hidden rounded-[28px] p-6 sm:p-7 text-slate-900"
+          style={{
+            background:
+              'linear-gradient(155deg, rgba(255,255,255,0.9) 0%, rgba(248,252,250,0.84) 55%, rgba(240,249,245,0.8) 100%)',
+            backdropFilter: 'blur(24px) saturate(160%)',
+            WebkitBackdropFilter: 'blur(24px) saturate(160%)',
+            border: '1px solid rgba(255,255,255,0.92)',
+            boxShadow:
+              '0 22px 54px -14px rgba(15, 76, 65, 0.14), 0 4px 16px -4px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255,255,255,0.95)',
+          }}
+        >
+          <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-teal-400 via-emerald-500 to-teal-300 opacity-85" />
+
+          {/* Top Header */}
+          <div className="flex items-center justify-between mb-4 pt-0.5">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800 hover:text-teal-950 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>ໜ້າເຂົ້າສູ່ລະບົບ</span>
+            </Link>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-teal-200/80 bg-teal-50/90 text-[11px] font-bold text-teal-800">
+              <Sparkles className="w-3 h-3" />
+              <span>ສະໝັກຮ້ານຄ້າໃໝ່</span>
+            </span>
+          </div>
+
+          {checkingInvite ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-3 text-center">
+              <Loader2 className="w-8 h-8 animate-spin text-neutral-800" />
+              <p className="text-sm font-bold text-neutral-800">ກຳລັງກວດສອບລິ້ງເຊີນ...</p>
+            </div>
+          ) : registeredShopName ? (
+            <div className="py-10 flex flex-col items-center justify-center text-center space-y-3">
+              <div className="w-16 h-16 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-lg">
+                <CheckCircle2 className="w-9 h-9" />
+              </div>
+              <h1 className="text-2xl font-black text-neutral-900">ສະໝັກສຳເລັດແລ້ວ!</h1>
+              <p className="text-xs font-semibold text-neutral-700 leading-relaxed">
+                ຍິນດີຕ້ອນຮັບຮ້ານ <strong>{registeredShopName}</strong>
+                <br />
+                ກຳລັງພາທ່ານເຂົ້າສູ່ລະບົບ PreOrder...
+              </p>
+            </div>
+          ) : inviteError || !inviteDetails ? (
+            <div className="py-8 flex flex-col items-center text-center space-y-4">
+              <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-700 flex items-center justify-center">
+                <AlertTriangle className="w-7 h-7" />
+              </div>
+              <div className="space-y-1.5">
+                <h1 className="text-xl font-black text-neutral-900">ບໍ່ສາມາດໃຊ້ລິ້ງນີ້ໄດ້</h1>
+                <p className="text-xs font-semibold text-neutral-700 leading-relaxed max-w-xs mx-auto">
+                  {inviteError || 'ລິ້ງເຊີນນີ້ອາດໝົດອາຍຸ ຫຼື ຖືກໃຊ້ສະໝັກໄປແລ້ວ'}
+                </p>
+              </div>
+              <Link
+                href="/"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-neutral-900 text-white text-xs font-bold shadow-md hover:bg-neutral-800 transition-colors"
+              >
+                <span>ໄປໜ້າເຂົ້າສູ່ລະບົບ</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+          ) : (
+            <>
+              <div className="mb-4">
+                <h1 className="text-2xl font-black tracking-tight text-neutral-900">
+                  ລົງທະບຽນເປີດຮ້ານຄ້າ
+                </h1>
+                <p className="text-xs font-medium text-neutral-700/85 mt-1">
+                  ກອກຂໍ້ມູນຮ້ານ, ຢືນຢັນ OTP ທາງ Gmail ແລະ ຕັ້ງລະຫັດຜ່ານເອງໄດ້ເລີຍ
+                </p>
+
+                {/* Invite Quota Pills */}
+                <div className="flex flex-wrap gap-1.5 mt-3">
+                  <span className="px-2.5 py-1 rounded-full bg-neutral-900/10 text-[10.5px] font-bold text-neutral-800">
+                    🔒 ລິ້ງໃຊ້ໄດ້ 1 ຄັ້ງ
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-white/60 border border-white/80 text-[10.5px] font-bold text-neutral-800">
+                    🛍️ ໜ້າຮ້ານ: {inviteDetails.allowStorefront ? 'ເປີດໃຊ້ງານ' : 'ແອັບຫຼັງບ້ານ'}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-white/60 border border-white/80 text-[10.5px] font-bold text-neutral-800">
+                    💾 {inviteDetails.dbLimitMb}MB / 🖼️ {inviteDetails.imgLimitMb}MB
+                  </span>
+                  {inviteDetails.note && (
+                    <span className="px-2.5 py-1 rounded-full bg-amber-100/80 border border-amber-300/60 text-[10.5px] font-bold text-amber-900">
+                      📝 {inviteDetails.note}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <AnimatePresence mode="wait">
+                {error && (
+                  <motion.div
+                    key="reg-err"
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    className="text-xs font-bold text-rose-900 bg-rose-200/85 border border-rose-400/50 rounded-2xl py-2.5 px-3.5 mb-3 text-center leading-relaxed"
+                  >
+                    {error}
+                  </motion.div>
+                )}
+                {infoMsg && !error && (
+                  <motion.div
+                    key="reg-info"
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    className="text-xs font-bold text-emerald-900 bg-emerald-100/85 border border-emerald-400/50 rounded-2xl py-2.5 px-3.5 mb-3 text-center leading-relaxed"
+                  >
+                    {infoMsg}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <form onSubmit={handleSubmit} className="space-y-3">
+                {/* Shop Name */}
+                <div className="flex items-center rounded-full bg-white/80 border border-white/90 px-2.5 py-1.5 shadow-2xs focus-within:bg-white focus-within:border-neutral-900/35 transition-all">
+                  <div className="w-8 h-8 rounded-full bg-neutral-900/[0.06] flex items-center justify-center text-neutral-700 shrink-0">
+                    <Store className="w-4 h-4" />
+                  </div>
+                  <input
+                    type="text"
+                    value={shopName}
+                    onChange={(e) => {
+                      setShopName(e.target.value);
+                      setError('');
+                    }}
+                    placeholder="ຊື່ຮ້ານຄ້າ (ເຊັ່ນ: ຮ້ານ ສົມໃຈ)"
+                    className="w-full bg-transparent px-3 py-1 text-neutral-900 font-semibold placeholder-neutral-400 outline-none"
+                    required
+                  />
+                </div>
+
+                {/* Owner Name & Phone */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="flex items-center rounded-full bg-white/80 border border-white/90 px-2.5 py-1.5 shadow-2xs focus-within:bg-white focus-within:border-neutral-900/35 transition-all">
+                    <div className="w-8 h-8 rounded-full bg-neutral-900/[0.06] flex items-center justify-center text-neutral-700 shrink-0">
+                      <User className="w-4 h-4" />
+                    </div>
+                    <input
+                      type="text"
+                      value={ownerName}
+                      onChange={(e) => {
+                        setOwnerName(e.target.value);
+                        setError('');
+                      }}
+                      placeholder="ຊື່ເຈົ້າຂອງຮ້ານ"
+                      className="w-full bg-transparent px-2.5 py-1 text-neutral-900 font-semibold placeholder-neutral-400 outline-none"
+                      required
+                    />
+                  </div>
+
+                  <div className="flex items-center rounded-full bg-white/80 border border-white/90 px-2.5 py-1.5 shadow-2xs focus-within:bg-white focus-within:border-neutral-900/35 transition-all">
+                    <div className="w-8 h-8 rounded-full bg-neutral-900/[0.06] flex items-center justify-center text-neutral-700 shrink-0">
+                      <Phone className="w-4 h-4" />
+                    </div>
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      value={phone}
+                      onChange={(e) => {
+                        setPhone(e.target.value);
+                        setError('');
+                      }}
+                      placeholder="ເບີໂທ 020 xxxx xxxx"
+                      className="w-full bg-transparent px-2.5 py-1 text-neutral-900 font-semibold placeholder-neutral-400 outline-none"
+                      required
+                    />
+                  </div>
+                </div>
+
+                {/* Optional Shop Slug */}
+                <div className="flex items-center rounded-full bg-white/65 border border-white/85 px-2.5 py-1.5 shadow-2xs focus-within:bg-white focus-within:border-neutral-900/35 transition-all">
+                  <div className="w-8 h-8 rounded-full bg-neutral-900/[0.06] flex items-center justify-center text-neutral-700 shrink-0">
+                    <AtSign className="w-4 h-4" />
+                  </div>
+                  <input
+                    type="text"
+                    value={slugTouched ? shopSlug : effectiveSlug}
+                    onChange={(e) => {
+                      setSlugTouched(true);
+                      setShopSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''));
+                      setError('');
+                    }}
+                    placeholder="ລະຫັດຮ້ານພາສາອັງກິດ (ຕົວຢ່າງ: somjai-shop)"
+                    className="w-full bg-transparent px-3 py-1 text-neutral-800 font-mono font-semibold placeholder-neutral-400 outline-none"
+                  />
+                </div>
+
+                {/* Gmail + Send OTP Button */}
+                <div className="flex items-center rounded-full bg-white/80 border border-white/90 px-2.5 py-1.5 shadow-2xs focus-within:bg-white focus-within:border-neutral-900/35 transition-all gap-1.5">
+                  <div className="w-8 h-8 rounded-full bg-neutral-900/[0.06] flex items-center justify-center text-neutral-700 shrink-0">
+                    <Mail className="w-4 h-4" />
+                  </div>
+                  <input
+                    type="email"
+                    inputMode="email"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      setError('');
+                    }}
+                    placeholder="Gmail ຂອງທ່ານ (example@gmail.com)"
+                    className="w-full bg-transparent px-2 py-1 text-neutral-900 font-semibold placeholder-neutral-400 outline-none min-w-0"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSendOtp}
+                    disabled={sendingOtp || otpCooldown > 0 || !isValidEmailAddress(email)}
+                    className="px-3.5 py-1.5 rounded-full bg-neutral-900 hover:bg-neutral-800 disabled:opacity-45 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                  >
+                    {sendingOtp ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3 h-3" />
+                    )}
+                    <span>
+                      {otpCooldown > 0
+                        ? `${otpCooldown}s`
+                        : otpSentTo
+                        ? 'ສົ່ງໃໝ່'
+                        : 'ສົ່ງ OTP'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* OTP 6-digit Input */}
+                <div className="flex items-center rounded-full bg-white/80 border border-white/90 px-2.5 py-1.5 shadow-2xs focus-within:bg-white focus-within:border-neutral-900/35 transition-all">
+                  <div className="w-8 h-8 rounded-full bg-neutral-900/[0.06] flex items-center justify-center text-neutral-700 shrink-0">
+                    <ShieldCheck className="w-4 h-4" />
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={otp}
+                    onChange={(e) => {
+                      setOtp(normalizeOtpCode(e.target.value));
+                      setError('');
+                    }}
+                    placeholder="ລະຫັດ OTP 6 ຕົວເລກຈາກ Gmail"
+                    className="w-full bg-transparent px-3 py-1 text-neutral-900 font-mono font-bold tracking-[0.28em] placeholder:tracking-normal placeholder:font-sans placeholder:font-medium placeholder-neutral-400 outline-none"
+                    required
+                  />
+                </div>
+
+                {/* Password */}
+                <div className="flex items-center rounded-full bg-white/80 border border-white/90 px-2.5 py-1.5 shadow-2xs focus-within:bg-white focus-within:border-neutral-900/35 transition-all">
+                  <div className="w-8 h-8 rounded-full bg-neutral-900/[0.06] flex items-center justify-center text-neutral-700 shrink-0">
+                    <KeyRound className="w-4 h-4" />
+                  </div>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    maxLength={64}
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      setError('');
+                    }}
+                    placeholder="ຕັ້ງລະຫັດຜ່ານ (ຢ່າງໜ້ອຍ 6 ຕົວອັກສອນ)"
+                    autoComplete="new-password"
+                    className="w-full bg-transparent px-3 py-1 text-neutral-900 font-semibold placeholder-neutral-400 outline-none"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="px-2.5 py-1 rounded-full bg-white/90 border border-neutral-200/80 text-[10.5px] font-bold text-neutral-700 hover:bg-neutral-900 hover:text-white transition-colors shrink-0 cursor-pointer flex items-center gap-1"
+                  >
+                    {showPassword ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    <span>{showPassword ? 'ເຊື່ອງ' : 'ເບິ່ງ'}</span>
+                  </button>
+                </div>
+
+                {/* Confirm Password */}
+                <div className="flex items-center rounded-full bg-white/80 border border-white/90 px-2.5 py-1.5 shadow-2xs focus-within:bg-white focus-within:border-neutral-900/35 transition-all">
+                  <div className="w-8 h-8 rounded-full bg-neutral-900/[0.06] flex items-center justify-center text-neutral-700 shrink-0">
+                    <KeyRound className="w-4 h-4" />
+                  </div>
+                  <input
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    maxLength={64}
+                    value={confirmPassword}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value);
+                      setError('');
+                    }}
+                    placeholder="ຢືນຢັນລະຫັດຜ່ານອີກຄັ້ງ"
+                    autoComplete="new-password"
+                    className="w-full bg-transparent px-3 py-1 text-neutral-900 font-semibold placeholder-neutral-400 outline-none"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword((v) => !v)}
+                    className="px-2.5 py-1 rounded-full bg-white/90 border border-neutral-200/80 text-[10.5px] font-bold text-neutral-700 hover:bg-neutral-900 hover:text-white transition-colors shrink-0 cursor-pointer flex items-center gap-1"
+                  >
+                    {showConfirmPassword ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    <span>{showConfirmPassword ? 'ເຊື່ອງ' : 'ເບິ່ງ'}</span>
+                  </button>
+                </div>
+
+                {/* Submit Row */}
+                <div className="pt-2 flex items-center justify-between gap-3">
+                  <p className="text-[10.5px] leading-relaxed text-neutral-800/80 font-medium">
+                    ຫຼັງສະໝັກແລ້ວ ເຂົ້າສູ່ລະບົບຄັ້ງຕໍ່ໄປດ້ວຍ <strong>ເບີໂທ + ລະຫັດຜ່ານ</strong> ໄດ້ເລີຍ
+                  </p>
+                  <motion.button
+                    whileTap={{ scale: 0.96 }}
+                    type="submit"
+                    disabled={submitting}
+                    className="group relative inline-flex items-center shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <span className="h-10 px-4 rounded-full bg-neutral-900 group-hover:bg-neutral-800 text-white text-xs font-bold flex items-center justify-center shadow-lg transition-colors whitespace-nowrap">
+                      {submitting ? 'ກຳລັງສະໝັກ...' : 'ຢືນຢັນສະໝັກ'}
+                    </span>
+                    <span className="-ml-2 w-10 h-10 rounded-full bg-neutral-900 group-hover:bg-neutral-800 text-white flex items-center justify-center border-2 border-white/55 shadow-lg">
+                      {submitting ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ArrowRight className="w-4 h-4" />
+                      )}
+                    </span>
+                  </motion.button>
+                </div>
+              </form>
+            </>
+          )}
+        </div>
+      </motion.div>
+    </div>
+  );
+}

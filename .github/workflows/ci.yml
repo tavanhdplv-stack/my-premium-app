@@ -80,6 +80,7 @@ jobs:
           test -f out-storefront/version.txt
           test ! -d out-storefront/orders
           test ! -d out-storefront/shop-manager
+          test ! -d out-storefront/register
           node -e "
             const fs = require('fs');
             const path = require('path');
@@ -194,6 +195,7 @@ jobs:
           test -f out-storefront/version.txt
           test ! -d out-storefront/orders
           test ! -d out-storefront/shop-manager
+          test ! -d out-storefront/register
           node -e "
             const fs = require('fs');
             const path = require('path');

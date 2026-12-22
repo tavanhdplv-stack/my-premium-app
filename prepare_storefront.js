@@ -62,6 +62,17 @@ function setupShopManagerDirectory(targetDir) {
     fs.copyFileSync(stockHtml, path.join(stockDir, 'index.html'));
     console.log(`✓ Copied stock.html to ${path.relative(__dirname, stockDir)}/index.html`);
   }
+
+  // Also setup single-use shop invite registration directory (admin target only)
+  const registerHtml = path.join(targetDir, 'register.html');
+  const registerDir = path.join(targetDir, 'register');
+  if (fs.existsSync(registerHtml)) {
+    if (!fs.existsSync(registerDir)) {
+      fs.mkdirSync(registerDir, { recursive: true });
+    }
+    fs.copyFileSync(registerHtml, path.join(registerDir, 'index.html'));
+    console.log(`✓ Copied register.html to ${path.relative(__dirname, registerDir)}/index.html`);
+  }
 }
 
 function safeFilter(src) {
@@ -109,7 +120,14 @@ if (fs.existsSync(storefrontHtml)) {
 }
 
 // Remove admin-only static route artifacts from out-storefront
-for (const adminArtifact of ['orders.html', 'orders.txt', 'shop-manager.html', 'shop-manager.txt']) {
+for (const adminArtifact of [
+  'orders.html',
+  'orders.txt',
+  'shop-manager.html',
+  'shop-manager.txt',
+  'register.html',
+  'register.txt',
+]) {
   const p = path.join(storefrontTargetDir, adminArtifact);
   if (fs.existsSync(p)) {
     fs.unlinkSync(p);
@@ -117,8 +135,8 @@ for (const adminArtifact of ['orders.html', 'orders.txt', 'shop-manager.html', '
 }
 
 setupShopManagerDirectory(storefrontTargetDir);
-// Ensure admin-only route directories (shop-manager/, orders/) are NOT exposed on public storefront domain
-for (const adminDir of ['shop-manager', 'orders']) {
+// Ensure admin-only route directories (shop-manager/, orders/, register/) are NOT exposed on public storefront domain
+for (const adminDir of ['shop-manager', 'orders', 'register']) {
   const sfAdminDir = path.join(storefrontTargetDir, adminDir);
   if (fs.existsSync(sfAdminDir)) {
     fs.rmSync(sfAdminDir, { recursive: true, force: true });

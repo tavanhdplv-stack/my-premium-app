@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { inputCls, lbl, SettingSection, Toggle } from './orderSettingsUi';
 import type { OrderSettingsCtx } from './useOrderSettingsState';
+import { ShopInviteManagerCard } from './ShopInviteManagerCard';
 
 export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
   const {
@@ -79,7 +80,7 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
                   🔗 ລິ້ງແອັບ PreOrder ສຳລັບສົ່ງໃຫ້ຮ້ານຄ້າອື່ນ
                 </h3>
                 <p className="text-xs text-teal-100/80 leading-relaxed max-w-xl">
-                  ທ່ານສາມາດສົ່ງລິ້ງນີ້ໃຫ້ຄົນອື່ນໄດ້ເລີຍ ແຕ່ເຂົາເຈົ້າຈະ<strong>ບໍ່ສາມາດສະໝັກ ຫຼື ເຂົ້າລະບົບເອງໄດ້</strong> ຈົນກວ່າທ່ານຈະກອກເບີໂທ ແລະ ຕັ້ງລະຫັດ PIN ສ້າງຮ້ານຄ້າໃຫ້ດ້ານລຸ່ມນີ້.
+                  ທ່ານສາມາດສົ່ງລິ້ງນີ້ໃຫ້ຄົນອື່ນໄດ້ເລີຍ ແຕ່ເຂົາເຈົ້າຈະ<strong>ບໍ່ສາມາດສະໝັກ ຫຼື ເຂົ້າລະບົບເອງໄດ້</strong> ຈົນກວ່າທ່ານຈະສ້າງລິ້ງເຊີນ ຫຼື ກອກເບີໂທສ້າງຮ້ານຄ້າໃຫ້ດ້ານລຸ່ມນີ້.
                 </p>
               </div>
 
@@ -104,9 +105,12 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
             </div>
           </div>
 
+          {/* Card 1B: Single-Use Invite Link Generator (Customer Self-Register via Gmail OTP) */}
+          <ShopInviteManagerCard adminAppUrl={adminAppUrl} showToast={showToast} />
+
           {/* Card 2: Create New Shop Form */}
           <SettingSection
-            label="ສ້າງຮ້ານຄ້າໃໝ່ (ອະນຸມັດເບີໂທ & ລະຫັດ PIN)"
+            label="ສ້າງຮ້ານຄ້າໃໝ່ດ້ວຍຕົນເອງ (ອະນຸມັດເບີໂທ & ລະຫັດ PIN)"
             subtitle="ຮ້ານຄ້າທີ່ສ້າງໃໝ່ຈະເລີ່ມຕົ້ນໃໝ່ທັງໝົດ ບໍ່ມີຂໍ້ມູນອໍເດີ ຫຼື ຍອດເງິນຈາກຮ້ານເກົ່າປົນ 100%"
             color="bg-teal-500/10 text-teal-600 dark:text-teal-400"
             icon={<PlusCircle className="w-5 h-5" />}

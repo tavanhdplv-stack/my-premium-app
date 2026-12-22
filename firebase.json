@@ -51,6 +51,14 @@
           "destination": "/stock.html"
         },
         {
+          "source": "/register",
+          "destination": "/register.html"
+        },
+        {
+          "source": "/register/**",
+          "destination": "/register.html"
+        },
+        {
           "source": "**",
           "destination": "/index.html"
         }

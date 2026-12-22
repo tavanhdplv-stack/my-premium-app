@@ -5,6 +5,19 @@ import { supabase, syncSupabaseRealtimeAuth } from '@/app/lib/supabase';
 import { getDefaultPermissionsForRole } from '@/app/lib/staffUtils';
 import { fetchWithTimeout } from '@/app/lib/fetchWithTimeout';
 import { getAdminSessionJwt, setAdminSessionJwt } from '@/app/lib/sessionToken';
+import {
+  type ShopInviteSummary,
+  type PublicInviteDetails,
+  isEmailIdentifier,
+  isValidEmailAddress,
+  isValidLoginSecret,
+  isValidNewPassword,
+  normalizeAuthSecret,
+  normalizeEmailInput,
+  normalizeOtpCode,
+} from '@/app/lib/inviteAuthUtils';
+
+export type { ShopInviteSummary, PublicInviteDetails };
 
 export const SESSION_KEY = 'admin_phone_session';
 export const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days session
@@ -96,6 +109,8 @@ export interface StaffPermissions {
 
 export interface UserAccount {
   phone: string;
+  email?: string;
+  ownerName?: string;
   shopName: string;
   shopSlug: string;
   pinHash: string;
@@ -289,20 +304,26 @@ async function fetchStaffLoginRow(
 }
 
 export async function loginAdminOrStaff(
-  phoneRaw: string,
-  pinRaw: string
+  identifierRaw: string,
+  secretRaw: string
 ): Promise<{ success: boolean; error?: string; account?: UserAccount }> {
-  const clean = cleanPhoneNumber(phoneRaw);
-  const cleanPin = (pinRaw || '').replace(/\D/g, '');
-  if (!clean || clean.length < 8 || cleanPin.length < 4) {
-    return { success: false, error: 'ກະລຸນາໃສ່ເບີໂທ ແລະ ລະຫັດ PIN ໃຫ້ຖືກຕ້ອງ' };
+  const trimmedId = (identifierRaw || '').trim();
+  const emailLogin = isEmailIdentifier(trimmedId);
+  const cleanEmail = emailLogin ? normalizeEmailInput(trimmedId) : '';
+  const clean = emailLogin ? '' : cleanPhoneNumber(trimmedId);
+  const secret = normalizeAuthSecret(secretRaw);
+
+  if ((emailLogin && !isValidEmailAddress(cleanEmail)) || (!emailLogin && (!clean || clean.length < 8)) || !isValidLoginSecret(secret)) {
+    return { success: false, error: 'ກະລຸນາໃສ່ເບີໂທ ຫຼື Gmail ແລະ ລະຫັດຜ່ານໃຫ້ຖືກຕ້ອງ' };
   }
 
   try {
     // 0. Prefer server-verified Auth Session Edge Function when deployed (issues signed HS256 JWT + server rate limiting)
     const edgeRes = await callAuthSessionEdge<{ ok: true; token: string; account: UserAccount }>(
       'login_admin',
-      { phone: clean, pin: cleanPin },
+      emailLogin
+        ? { identifier: cleanEmail, password: secret }
+        : { identifier: clean, phone: clean, password: secret, pin: secret },
       { token: SUPABASE_ANON_KEY, bypassUnavailableCache: true }
     );
     if (edgeRes.kind === 'ok' && edgeRes.data.token && edgeRes.data.account) {
@@ -313,9 +334,14 @@ export async function loginAdminOrStaff(
     if (edgeRes.kind === 'rejected') {
       return { success: false, error: edgeRes.error };
     }
+    if (emailLogin) {
+      return { success: false, error: 'ລະບົບເຂົ້າສູ່ລະບົບດ້ວຍອີເມວຕ້ອງການ Auth Session ທີ່ເປີດໃຊ້ງານຢູ່' };
+    }
     // Edge Function unavailable (pre-cutover): clear any stale JWT and fall back to legacy notes auth
     setAdminSessionJwt(null);
     syncSupabaseRealtimeAuth(null);
+
+    const cleanPin = secret;
 
     // 1. Check Shop Owner Account
     const ownerRow = await fetchOwnerNoteRow(clean, true);
@@ -521,14 +547,16 @@ export async function changeUserPin(
   oldPin: string,
   newPin: string
 ): Promise<{ success: boolean; message: string }> {
-  if (newPin.length < 4 || newPin.length > 6) {
-    return { success: false, message: 'ລະຫັດ PIN ໃໝ່ຕ້ອງເປັນຕົວເລກ 4-6 ຕົວ' };
+  const cleanOld = normalizeAuthSecret(oldPin);
+  const cleanNew = normalizeAuthSecret(newPin);
+  if (!isValidLoginSecret(cleanNew)) {
+    return { success: false, message: 'ລະຫັດໃໝ່ຕ້ອງເປັນ PIN 4-6 ຕົວເລກ ຫຼື ລະຫັດຜ່ານຢ່າງໜ້ອຍ 6 ຕົວອັກສອນ' };
   }
   const existingJwt = getAdminSessionJwt();
   if (existingJwt) {
     const edgeRes = await callAuthSessionEdge<{ ok: true; message?: string }>(
       'change_pin',
-      { oldPin, newPin },
+      { oldPin: cleanOld, newPin: cleanNew },
       { token: existingJwt }
     );
     if (edgeRes.kind === 'ok') {
@@ -1072,4 +1100,255 @@ export async function isShopSlugTaken(slugRaw: string, excludePhoneRaw?: string)
   } catch {
     return false;
   }
+}
+
+// ── Single-Use Shop Invite Links & Gmail OTP Registration / Password Reset ──
+
+export async function listShopInvites(): Promise<{
+  success: boolean;
+  invites: ShopInviteSummary[];
+  error?: string;
+}> {
+  const existingJwt = getAdminSessionJwt();
+  if (!existingJwt) {
+    return { success: false, invites: [], error: 'ກະລຸນາອອກຈາກລະບົບແລ້ວເຂົ້າສູ່ລະບົບໃໝ່ເພື່ອໃຊ້ຟີເຈີນີ້' };
+  }
+  const edgeRes = await callAuthSessionEdge<{ ok: true; invites: ShopInviteSummary[] }>(
+    'list_shop_invites',
+    {},
+    { token: existingJwt, bypassUnavailableCache: true }
+  );
+  if (edgeRes.kind === 'ok') {
+    return { success: true, invites: Array.isArray(edgeRes.data.invites) ? edgeRes.data.invites : [] };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { success: false, invites: [], error: edgeRes.error };
+  }
+  return { success: false, invites: [], error: 'ບໍ່ສາມາດເຊື່ອມຕໍ່ເຊີບເວີ Auth Session ໄດ້' };
+}
+
+export async function createShopInvite(params: {
+  note?: string;
+  allowStorefront?: boolean;
+  allowChatRoom?: boolean;
+  dbLimitMb?: number;
+  imgLimitMb?: number;
+  excessFeeLak?: number;
+  expiresInHours?: number;
+}): Promise<{ success: boolean; invite?: ShopInviteSummary; error?: string }> {
+  const existingJwt = getAdminSessionJwt();
+  if (!existingJwt) {
+    return { success: false, error: 'ກະລຸນາອອກຈາກລະບົບແລ້ວເຂົ້າສູ່ລະບົບໃໝ່ກ່ອນສ້າງລິ້ງເຊີນ' };
+  }
+  const edgeRes = await callAuthSessionEdge<{ ok: true; invite: ShopInviteSummary }>(
+    'create_shop_invite',
+    {
+      note: params.note || '',
+      allowStorefront: Boolean(params.allowStorefront),
+      allowChatRoom: Boolean(params.allowChatRoom),
+      dbLimitMb: Math.max(1, Number(params.dbLimitMb) || 50),
+      imgLimitMb: Math.max(1, Number(params.imgLimitMb) || 100),
+      excessFeeLak: Math.max(0, Number(params.excessFeeLak ?? 50000)),
+      expiresInHours: Math.min(720, Math.max(1, Number(params.expiresInHours) || 72)),
+    },
+    { token: existingJwt, bypassUnavailableCache: true }
+  );
+  if (edgeRes.kind === 'ok' && edgeRes.data.invite) {
+    return { success: true, invite: edgeRes.data.invite };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { success: false, error: edgeRes.error };
+  }
+  return { success: false, error: 'ບໍ່ສາມາດສ້າງລິ້ງເຊີນໄດ້ ກະລຸນາກວດສອບການຕັ້ງຄ່າ Supabase Edge Function' };
+}
+
+export async function revokeShopInvite(
+  token: string
+): Promise<{ success: boolean; invite?: ShopInviteSummary; error?: string }> {
+  const existingJwt = getAdminSessionJwt();
+  if (!existingJwt) {
+    return { success: false, error: 'Unauthorized' };
+  }
+  const edgeRes = await callAuthSessionEdge<{ ok: true; invite: ShopInviteSummary }>(
+    'revoke_shop_invite',
+    { token },
+    { token: existingJwt, bypassUnavailableCache: true }
+  );
+  if (edgeRes.kind === 'ok') {
+    return { success: true, invite: edgeRes.data.invite };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { success: false, error: edgeRes.error };
+  }
+  return { success: false, error: 'ບໍ່ສາມາດຍົກເລີກລິ້ງເຊີນໄດ້' };
+}
+
+export async function checkShopInvite(
+  inviteToken: string
+): Promise<{ valid: boolean; invite?: PublicInviteDetails; error?: string }> {
+  const token = String(inviteToken || '').trim();
+  if (!token) {
+    return { valid: false, error: 'ບໍ່ພົບລະຫັດລິ້ງເຊີນ (Invite Token)' };
+  }
+  const edgeRes = await callAuthSessionEdge<{ ok: true; invite: PublicInviteDetails }>(
+    'check_shop_invite',
+    { inviteToken: token },
+    { token: SUPABASE_ANON_KEY, bypassUnavailableCache: true }
+  );
+  if (edgeRes.kind === 'ok' && edgeRes.data.invite) {
+    return { valid: true, invite: edgeRes.data.invite };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { valid: false, error: edgeRes.error };
+  }
+  return { valid: false, error: 'ບໍ່ສາມາດກວດສອບລິ້ງເຊີນໄດ້ ກະລຸນາລອງໃໝ່' };
+}
+
+export async function sendRegisterOtp(
+  inviteToken: string,
+  emailRaw: string
+): Promise<{ success: boolean; cooldownSec?: number; expireMinutes?: number; error?: string }> {
+  const email = normalizeEmailInput(emailRaw);
+  if (!isValidEmailAddress(email)) {
+    return { success: false, error: 'ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ' };
+  }
+  const edgeRes = await callAuthSessionEdge<{ ok: true; cooldownSec?: number; expireMinutes?: number }>(
+    'send_register_otp',
+    { inviteToken: String(inviteToken || '').trim(), email },
+    { token: SUPABASE_ANON_KEY, bypassUnavailableCache: true }
+  );
+  if (edgeRes.kind === 'ok') {
+    return {
+      success: true,
+      cooldownSec: edgeRes.data.cooldownSec || 60,
+      expireMinutes: edgeRes.data.expireMinutes || 10,
+    };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { success: false, error: edgeRes.error };
+  }
+  return { success: false, error: 'ບໍ່ສາມາດສົ່ງລະຫັດ OTP ໄດ້ ກະລຸນາລອງໃໝ່' };
+}
+
+export async function completeShopRegistration(params: {
+  inviteToken: string;
+  shopName: string;
+  shopSlug?: string;
+  ownerName: string;
+  phone: string;
+  email: string;
+  otp: string;
+  password: string;
+}): Promise<{ success: boolean; account?: UserAccount; error?: string }> {
+  const phone = cleanPhoneNumber(params.phone);
+  const email = normalizeEmailInput(params.email);
+  const otp = normalizeOtpCode(params.otp);
+  const password = normalizeAuthSecret(params.password);
+
+  if (params.shopName.trim().length < 2) {
+    return { success: false, error: 'ກະລຸນາໃສ່ຊື່ຮ້ານຄ້າ' };
+  }
+  if (params.ownerName.trim().length < 2) {
+    return { success: false, error: 'ກະລຸນາໃສ່ຊື່ເຈົ້າຂອງຮ້ານ' };
+  }
+  if (phone.length < 8) {
+    return { success: false, error: 'ກະລຸນາໃສ່ເບີໂທລະສັບໃຫ້ຖືກຕ້ອງ (ຢ່າງໜ້ອຍ 8 ຕົວເລກ)' };
+  }
+  if (!isValidEmailAddress(email)) {
+    return { success: false, error: 'ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ' };
+  }
+  if (otp.length !== 6) {
+    return { success: false, error: 'ກະລຸນາໃສ່ລະຫັດ OTP 6 ຕົວເລກ' };
+  }
+  if (!isValidNewPassword(password)) {
+    return { success: false, error: 'ລະຫັດຜ່ານຕ້ອງມີຢ່າງໜ້ອຍ 6 ຕົວອັກສອນ ແລະ ບໍ່ມີຊ່ອງວ່າງ' };
+  }
+
+  const edgeRes = await callAuthSessionEdge<{ ok: true; token: string; account: UserAccount }>(
+    'complete_shop_registration',
+    {
+      inviteToken: String(params.inviteToken || '').trim(),
+      shopName: params.shopName.trim(),
+      shopSlug: (params.shopSlug || '').trim(),
+      ownerName: params.ownerName.trim(),
+      phone,
+      email,
+      otp,
+      password,
+    },
+    { token: SUPABASE_ANON_KEY, bypassUnavailableCache: true }
+  );
+
+  if (edgeRes.kind === 'ok' && edgeRes.data.token && edgeRes.data.account) {
+    setAdminSessionJwt(edgeRes.data.token);
+    syncSupabaseRealtimeAuth(edgeRes.data.token);
+    return { success: true, account: edgeRes.data.account };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { success: false, error: edgeRes.error };
+  }
+  return { success: false, error: 'ສະໝັກບໍ່ສຳເລັດ ກະລຸນາລອງໃໝ່ອີກຄັ້ງ' };
+}
+
+export async function sendPasswordResetOtp(
+  emailRaw: string
+): Promise<{ success: boolean; cooldownSec?: number; expireMinutes?: number; error?: string }> {
+  const email = normalizeEmailInput(emailRaw);
+  if (!isValidEmailAddress(email)) {
+    return { success: false, error: 'ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ' };
+  }
+  const edgeRes = await callAuthSessionEdge<{ ok: true; cooldownSec?: number; expireMinutes?: number }>(
+    'send_reset_otp',
+    { email },
+    { token: SUPABASE_ANON_KEY, bypassUnavailableCache: true }
+  );
+  if (edgeRes.kind === 'ok') {
+    return {
+      success: true,
+      cooldownSec: edgeRes.data.cooldownSec || 60,
+      expireMinutes: edgeRes.data.expireMinutes || 10,
+    };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { success: false, error: edgeRes.error };
+  }
+  return { success: false, error: 'ບໍ່ສາມາດສົ່ງລະຫັດ OTP ໄດ້ ກະລຸນາລອງໃໝ່' };
+}
+
+export async function resetPasswordWithOtp(params: {
+  email: string;
+  otp: string;
+  newPassword: string;
+}): Promise<{ success: boolean; phone?: string; message?: string; error?: string }> {
+  const email = normalizeEmailInput(params.email);
+  const otp = normalizeOtpCode(params.otp);
+  const newPassword = normalizeAuthSecret(params.newPassword);
+
+  if (!isValidEmailAddress(email)) {
+    return { success: false, error: 'ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ' };
+  }
+  if (otp.length !== 6) {
+    return { success: false, error: 'ກະລຸນາໃສ່ລະຫັດ OTP 6 ຕົວເລກ' };
+  }
+  if (!isValidNewPassword(newPassword)) {
+    return { success: false, error: 'ລະຫັດຜ່ານໃໝ່ຕ້ອງມີຢ່າງໜ້ອຍ 6 ຕົວອັກສອນ ແລະ ບໍ່ມີຊ່ອງວ່າງ' };
+  }
+
+  const edgeRes = await callAuthSessionEdge<{ ok: true; phone?: string; message?: string }>(
+    'reset_password_with_otp',
+    { email, otp, newPassword },
+    { token: SUPABASE_ANON_KEY, bypassUnavailableCache: true }
+  );
+
+  if (edgeRes.kind === 'ok') {
+    return {
+      success: true,
+      phone: edgeRes.data.phone,
+      message: edgeRes.data.message || 'ຕັ້ງລະຫັດຜ່ານໃໝ່ສຳເລັດແລ້ວ!',
+    };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { success: false, error: edgeRes.error };
+  }
+  return { success: false, error: 'ຣີເຊັດລະຫັດຜ່ານບໍ່ສຳເລັດ ກະລຸນາລອງໃໝ່' };
 }
