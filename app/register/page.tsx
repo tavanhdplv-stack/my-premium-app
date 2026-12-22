@@ -77,14 +77,17 @@ export default function InviteRegisterPage() {
         if (!active) return;
         setInviteToken(token);
         if (!token) {
-          setInviteError('ບໍ່ພົບລະຫັດລິ້ງເຊີນ ກະລຸນາເປີດຈາກລິ້ງທີ່ແອັດມິນສົ່ງໃຫ້');
-          setCheckingInvite(false);
+          router.replace('/');
           return;
         }
         const res = await checkShopInvite(token);
         if (!active) return;
         if (res.valid && res.invite) {
           setInviteDetails(res.invite);
+        } else if (res.error && res.error.includes('ຖືກໃຊ້ງານໄປແລ້ວ')) {
+          // Invite already registered -> go straight to Login / App without scary error screen
+          router.replace('/');
+          return;
         } else {
           setInviteError(res.error || 'ລິ້ງເຊີນນີ້ບໍ່ສາມາດໃຊ້ງານໄດ້ແລ້ວ');
         }
@@ -99,7 +102,7 @@ export default function InviteRegisterPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     if (otpCooldown <= 0) return;
