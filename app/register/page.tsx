@@ -7,6 +7,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Store,
   User,
+  UserPlus,
   Phone,
   Mail,
   KeyRound,
@@ -67,7 +68,8 @@ export default function InviteRegisterPage() {
   const [usedActiveShop, setUsedActiveShop] = useState<{ shopSlug: string; shopName: string } | null>(null);
   const [inviteError, setInviteError] = useState('');
 
-  // Scoped shop login state (when opening an already-registered shop's invite link)
+  // Scoped / default login state (invite links open on Login first, switch to Register in-page)
+  const [viewMode, setViewMode] = useState<'login' | 'register'>('login');
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginSecret, setLoginSecret] = useState('');
   const [showLoginSecret, setShowLoginSecret] = useState(false);
@@ -234,23 +236,24 @@ export default function InviteRegisterPage() {
     }
   };
 
-  const handleScopedShopLogin = async (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!usedActiveShop) return;
     setError('');
     if (!loginIdentifier.trim()) {
-      setError('ກະລຸນາໃສ່ເບີໂທ ຫຼື Gmail ຂອງຮ້ານ');
+      setError('ກະລຸນາໃສ່ເບີໂທ ຫຼື Gmail');
       return;
     }
     if (!loginSecret.trim() || loginSecret.trim().length < 4) {
-      setError('ກະລຸນາໃສ່ລະຫັດຜ່ານ ຫຼື PIN ໃຫ້ຖືກຕ້ອງ');
+      setError('ກະລຸນາໃສ່ລະຫັດຜ່ານໃຫ້ຖືກຕ້ອງ');
       return;
     }
     setLoggingIn(true);
     try {
-      const res = await loginAdminOrStaff(loginIdentifier, loginSecret, {
-        expectedShopSlug: usedActiveShop.shopSlug,
-      });
+      const res = await loginAdminOrStaff(
+        loginIdentifier,
+        loginSecret,
+        usedActiveShop ? { expectedShopSlug: usedActiveShop.shopSlug } : undefined
+      );
       if (!res.success || !res.account) {
         setError(res.error || 'ເບີໂທ/Gmail ຫຼື ລະຫັດຜ່ານບໍ່ຖືກຕ້ອງ');
         return;
@@ -376,33 +379,67 @@ export default function InviteRegisterPage() {
 
           {/* Top Navigation Bar */}
           <div className="flex items-center justify-between mb-5 pt-0.5">
-            {step === 4 ? (
+            {viewMode === 'register' && step === 4 ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>ສຳເລັດແລ້ວ</span>
               </span>
-            ) : (
-              <Link
-                href="/"
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800/85 hover:text-teal-950 transition-colors"
+            ) : viewMode === 'register' && inviteDetails ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setViewMode('login');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800/85 hover:text-teal-950 transition-colors cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>ເຂົ້າສູ່ລະບົບ</span>
-              </Link>
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold tracking-tight text-slate-800">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                <span>PreOrder</span>
+              </span>
             )}
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-50/90 border border-teal-200/70 text-[10.5px] font-bold text-teal-700">
               <Sparkles className="w-3 h-3" />
-              <span>PreOrder</span>
+              <span>Store Portal</span>
             </span>
           </div>
 
           {checkingInvite ? (
             <div className="py-12 flex flex-col items-center justify-center gap-3 text-center">
               <Loader2 className="w-8 h-8 animate-spin text-teal-600" />
-              <p className="text-sm font-bold text-slate-700">ກຳລັງກວດສອບລິ້ງ...</p>
+              <p className="text-sm font-bold text-slate-700">ກຳລັງໂຫຼດ...</p>
             </div>
-          ) : usedActiveShop ? (
-            <>
+          ) : inviteError || (!usedActiveShop && !inviteDetails && step < 4) ? (
+            <div className="py-8 flex flex-col items-center text-center space-y-4">
+              <div className="w-14 h-14 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center">
+                <AlertTriangle className="w-7 h-7" />
+              </div>
+              <div className="space-y-1.5">
+                <h1 className="text-xl font-black text-slate-900">ບໍ່ສາມາດໃຊ້ລິ້ງນີ້ໄດ້</h1>
+                <p className="text-xs font-medium text-slate-500 leading-relaxed max-w-xs mx-auto">
+                  {inviteError || 'ລິ້ງເຊີນນີ້ອາດໝົດອາຍຸ ຫຼື ຖືກໃຊ້ສະໝັກໄປແລ້ວ'}
+                </p>
+              </div>
+              <Link
+                href="/"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 text-white text-xs font-bold shadow-md shadow-teal-600/20 hover:from-teal-700 hover:to-emerald-700 transition-all"
+              >
+                <span>ໄປໜ້າເຂົ້າສູ່ລະບົບ</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+          ) : usedActiveShop || (viewMode === 'login' && step < 4) ? (
+            /* ─── MODERN MINIMAL LOGIN VIEW (DEFAULT LANDING) ─── */
+            <motion.div
+              key="login-view"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2 }}
+            >
               <div className="flex items-center gap-3.5 mb-6">
                 <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-teal-500 to-emerald-600 text-white flex items-center justify-center shadow-lg shadow-teal-600/20 ring-4 ring-teal-50 shrink-0">
                   <Store className="w-5 h-5 stroke-[2.1]" />
@@ -411,16 +448,18 @@ export default function InviteRegisterPage() {
                   <h1 className="text-[22px] sm:text-2xl font-black tracking-tight text-slate-900 leading-tight truncate">
                     ເຂົ້າສູ່ລະບົບ
                   </h1>
-                  <p className="text-xs font-semibold text-teal-700 mt-0.5 truncate">
-                    {usedActiveShop.shopName}
-                  </p>
+                  {usedActiveShop && (
+                    <p className="text-xs font-semibold text-teal-700 mt-0.5 truncate">
+                      {usedActiveShop.shopName}
+                    </p>
+                  )}
                 </div>
               </div>
 
               <AnimatePresence mode="wait">
                 {error && (
                   <motion.div
-                    key="scoped-login-err"
+                    key="login-err"
                     initial={{ opacity: 0, y: -6 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0 }}
@@ -431,10 +470,10 @@ export default function InviteRegisterPage() {
                 )}
               </AnimatePresence>
 
-              <form onSubmit={handleScopedShopLogin} className="space-y-3.5">
+              <form onSubmit={handleLoginSubmit} className="space-y-3.5">
                 <div className="space-y-1">
                   <label className="block text-[11px] font-bold text-slate-500 pl-1">
-                    ເບີໂທ ຫຼື Gmail ຂອງຮ້ານ
+                    ເບີໂທ ຫຼື Gmail
                   </label>
                   <div className="flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
                     <div className="w-8 h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
@@ -447,8 +486,9 @@ export default function InviteRegisterPage() {
                         setLoginIdentifier(e.target.value);
                         setError('');
                       }}
-                      placeholder="020 xxxx xxxx ຫຼື example@gmail.com"
+                      placeholder="020 xxxx xxxx ຫຼື Gmail"
                       className="w-full bg-transparent px-3 py-1 text-sm text-slate-900 font-semibold placeholder-slate-400 outline-none"
+                      autoFocus
                       required
                     />
                   </div>
@@ -456,7 +496,7 @@ export default function InviteRegisterPage() {
 
                 <div className="space-y-1">
                   <label className="block text-[11px] font-bold text-slate-500 pl-1">
-                    ລະຫັດຜ່ານ / PIN
+                    ລະຫັດຜ່ານ
                   </label>
                   <div className="flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
                     <div className="w-8 h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
@@ -477,10 +517,10 @@ export default function InviteRegisterPage() {
                     <button
                       type="button"
                       onClick={() => setShowLoginSecret((v) => !v)}
-                      className="px-2.5 py-1.5 rounded-xl bg-slate-100/90 hover:bg-teal-50 text-[11px] font-bold text-slate-600 hover:text-teal-700 transition-colors shrink-0 cursor-pointer flex items-center gap-1"
+                      className="p-2 rounded-xl text-slate-400 hover:text-teal-700 hover:bg-teal-50/80 transition-colors shrink-0 cursor-pointer"
+                      aria-label={showLoginSecret ? 'ເຊື່ອງລະຫັດຜ່ານ' : 'ສະແດງລະຫັດຜ່ານ'}
                     >
-                      {showLoginSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      <span>{showLoginSecret ? 'ເຊື່ອງ' : 'ເບິ່ງ'}</span>
+                      {showLoginSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
                 </div>
@@ -490,7 +530,7 @@ export default function InviteRegisterPage() {
                     whileTap={{ scale: 0.98 }}
                     type="submit"
                     disabled={loggingIn}
-                    className="group w-full h-12 px-5 rounded-2xl bg-gradient-to-r from-teal-600 via-emerald-600 to-teal-500 hover:from-teal-700 hover:via-emerald-700 hover:to-teal-600 text-white text-sm font-extrabold shadow-lg shadow-teal-600/25 flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-50 disabled:shadow-none"
+                    className="group w-full h-12 px-5 rounded-2xl bg-gradient-to-r from-teal-600 via-emerald-600 to-teal-500 hover:from-teal-700 hover:via-emerald-700 hover:to-teal-600 text-white text-sm font-extrabold shadow-lg shadow-teal-600/25 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 disabled:shadow-none"
                   >
                     {loggingIn ? (
                       <>
@@ -506,26 +546,26 @@ export default function InviteRegisterPage() {
                   </motion.button>
                 </div>
               </form>
-            </>
-          ) : inviteError || (!inviteDetails && step < 4) ? (
-            <div className="py-8 flex flex-col items-center text-center space-y-4">
-              <div className="w-14 h-14 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center">
-                <AlertTriangle className="w-7 h-7" />
-              </div>
-              <div className="space-y-1.5">
-                <h1 className="text-xl font-black text-slate-900">ບໍ່ສາມາດໃຊ້ລິ້ງນີ້ໄດ້</h1>
-                <p className="text-xs font-medium text-slate-500 leading-relaxed max-w-xs mx-auto">
-                  {inviteError || 'ລິ້ງເຊີນນີ້ອາດໝົດອາຍຸ ຫຼື ຖືກໃຊ້ສະໝັກໄປແລ້ວ'}
-                </p>
-              </div>
-              <Link
-                href="/"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 text-white text-xs font-bold shadow-md shadow-teal-600/20 hover:from-teal-700 hover:to-emerald-700 transition-all"
-              >
-                <span>ໄປໜ້າເຂົ້າສູ່ລະບົບ</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
+
+              {/* Show sleek Create Account switch ONLY when the 1-time invite is unused & valid */}
+              {inviteDetails && !usedActiveShop && (
+                <div className="mt-5 pt-4 border-t border-slate-200/70">
+                  <motion.button
+                    whileTap={{ scale: 0.985 }}
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setViewMode('register');
+                    }}
+                    className="w-full h-11 px-4 rounded-2xl bg-white/90 hover:bg-teal-50/80 border border-slate-200/90 hover:border-teal-300/80 text-xs font-bold text-slate-600 hover:text-teal-800 flex items-center justify-center gap-2 transition-all cursor-pointer shadow-[0_2px_8px_rgba(15,23,42,0.02)]"
+                  >
+                    <UserPlus className="w-3.5 h-3.5 text-teal-600" />
+                    <span>ຍັງບໍ່ມີບັນຊີ?</span>
+                    <span className="font-extrabold text-teal-700">ສະໝັກບັນຊີໃໝ່</span>
+                  </motion.button>
+                </div>
+              )}
+            </motion.div>
           ) : (
             /* ─── FAST 3-STEP SINGLE-PAGE REGISTRATION + SUCCESS ─── */
             <>
