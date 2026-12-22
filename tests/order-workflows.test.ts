@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildOrderShippingWhatsAppMessage,
   getCustomerShippingLink,
   getCustomerOrderItemsLink,
   isOrderEditableByCustomer,
@@ -177,5 +178,40 @@ describe('Customer order links, item locking, and checkout resilience', () => {
     assert.equal(seenKeys.size, 1);
     assert.equal(cart.length, 0);
     assert.equal(successShown, true);
+  });
+
+  it('builds a WhatsApp message with active items, qty, price, totals, and shipping link', () => {
+    const msg = buildOrderShippingWhatsAppMessage({
+      id: '884a12bc-0000-0000-0000-000000000001',
+      public_token: 'tok_xyz',
+      deposit: 10000,
+      notes: '[DISCOUNT:amount:5000]',
+      items: [
+        { name: 'ເສື້ອແຂນຍາວ', description: 'ສີຂາວ', qty: 2, price: 30000, status: 'ຮັບອໍເດີແລ້ວ' },
+        { name: 'ກະເປົາ', qty: 1, price: 49000, status: 'ຍົກເລີກອໍເດີ' },
+      ],
+    });
+
+    assert.match(msg, /#884A12/);
+    assert.match(msg, /1\. ເສື້ອແຂນຍາວ \(ສີຂາວ\) x2 — 60,000 ₭/);
+    assert.doesNotMatch(msg, /ກະເປົາ/);
+    assert.match(msg, /ສ່ວນຫຼຸດ: -5,000 ₭/);
+    assert.match(msg, /ຍອດລວມ: 55,000 ₭/);
+    assert.match(msg, /ມັດຈຳແລ້ວ: 10,000 ₭/);
+    assert.match(msg, /ຍັງເຫຼືອ: 45,000 ₭/);
+    assert.match(msg, /namfon-shop\.firebaseapp\.com\/shipping\?id=884a12bc-0000-0000-0000-000000000001&token=tok_xyz/);
+  });
+
+  it('marks order as fully paid in WhatsApp shipping message when deposit covers total', () => {
+    const msg = buildOrderShippingWhatsAppMessage({
+      id: 'abc12345-0000-0000-0000-000000000002',
+      deposit: 49000,
+      items: [{ name: 'ຜ້າຄຸມ', qty: 1, price: 49000, status: 'ຮັບອໍເດີແລ້ວ' }],
+    });
+
+    assert.match(msg, /1\. ຜ້າຄຸມ x1 — 49,000 ₭/);
+    assert.match(msg, /ຍອດລວມ: 49,000 ₭/);
+    assert.match(msg, /ຊຳລະຄົບແລ້ວ/);
+    assert.doesNotMatch(msg, /ຍັງເຫຼືອ:/);
   });
 });

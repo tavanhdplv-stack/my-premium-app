@@ -1,17 +1,27 @@
 'use client';
 
-import React, { useState } from 'react';
-import { normalizeLaoPhone, resolvePrimaryAndBackupPhones } from '@/app/lib/phoneUtils';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  getWhatsAppUrl,
+  normalizeLaoPhone,
+  resolvePrimaryAndBackupPhones,
+} from '@/app/lib/phoneUtils';
 import { computeOrderNumbers } from '@/app/lib/companyFinance';
+import {
+  buildOrderShippingWhatsAppMessage,
+  getCustomerShippingLink,
+  isShippingEditableByCustomer,
+} from '@/app/lib/orderLinkUtils';
 import { BaseModal } from '../BaseModal';
 import {
   PencilIcon,
   TrashIcon,
   EyeIcon,
-  TruckIcon,
   BanknotesIcon,
   CheckIcon,
   ScissorsIcon,
+  LinkIcon,
+  ClipboardDocumentIcon,
 } from '@heroicons/react/24/outline';
 import { Order } from './orderListTypes';
 
@@ -38,10 +48,17 @@ export function OrderActionModal({
   onSaveDeposit: (orderId: string, depositAmount: number) => Promise<void>;
   canEditPhones?: boolean;
 }) {
-  const [customerPhone, setCustomerPhone] = useState(() => normalizeLaoPhone(order.customer_phone));
   const [waPhone, setWaPhone] = useState(() => normalizeLaoPhone(order.phone));
   const [showEditWa, setShowEditWa] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const [depositInput, setDepositInput] = useState<string>(() => {
     return order.deposit ? String(order.deposit) : '';
@@ -55,13 +72,69 @@ export function OrderActionModal({
   const currentDepositNum = Number(rawDepositDigits) || 0;
   const remainingBalance = Math.max(0, totalSales - currentDepositNum);
 
+  const shippingLink = useMemo(
+    () => getCustomerShippingLink(order.id, order.public_token),
+    [order.id, order.public_token]
+  );
+
+  const hasFullShippingAddress = Boolean(
+    order.transport?.trim() &&
+      order.village?.trim() &&
+      order.district?.trim() &&
+      order.province?.trim()
+  );
+  const shippingEditable = isShippingEditableByCustomer(order.status);
+
+  const handleCopyShippingLink = async () => {
+    if (!shippingLink) return;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shippingLink);
+      } else if (typeof document !== 'undefined') {
+        const ta = document.createElement('textarea');
+        ta.value = shippingLink;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedLink(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // ignore clipboard errors on restricted browsers
+    }
+  };
+
+  const handleSendWhatsApp = () => {
+    const message = buildOrderShippingWhatsAppMessage({
+      id: order.id,
+      public_token: order.public_token,
+      items: order.items,
+      deposit: order.deposit,
+      total_sales: totalSales,
+      payment_method: order.payment_method,
+      notes: order.notes,
+    });
+    const targetPhone = waPhone || normalizeLaoPhone(order.customer_phone);
+    const url = targetPhone
+      ? getWhatsAppUrl(targetPhone, message)
+      : `https://wa.me/?text=${encodeURIComponent(message)}`;
+    if (url && url !== '#') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  };
+
   const handleSave = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setIsSaving(true);
-    const resolved = resolvePrimaryAndBackupPhones(waPhone, customerPhone);
+    const resolved = resolvePrimaryAndBackupPhones(waPhone, order.customer_phone || '');
     await onSavePhones(order.id, resolved.phone, resolved.customerPhone);
     setIsSaving(false);
-    onClose();
+    setShowEditWa(false);
   };
 
   const handleSaveDeposit = async (overrideAmount?: number) => {
@@ -86,98 +159,125 @@ export function OrderActionModal({
       width="w-full"
       bodyClassName="p-4 flex flex-col gap-3"
     >
-      {/* Quick Phone Input Box (Editable only when allowed) */}
-      {canEditPhones ? (
-      <div className="bg-gradient-to-b from-sky-50/80 to-blue-50/50 dark:from-sky-950/30 dark:to-blue-950/20 p-3.5 rounded-2xl border border-sky-200/80 dark:border-sky-800/50 flex flex-col gap-2.5 shadow-sm">
-        <div className="flex items-center justify-between">
+      {/* Customer Shipping Link Copy + WhatsApp Quick Send Card */}
+      <div className="bg-gradient-to-b from-sky-50/85 to-emerald-50/45 dark:from-sky-950/35 dark:to-emerald-950/20 p-3.5 rounded-2xl border border-sky-200/80 dark:border-sky-800/50 flex flex-col gap-2.5 shadow-sm">
+        <div className="flex items-center justify-between gap-2">
           <span className="flex items-center gap-1.5 text-xs font-bold text-sky-800 dark:text-sky-300">
-            <TruckIcon className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-            <span>ເບີຂົນສົ່ງ / ສຳຮອງ</span>
+            <LinkIcon className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+            <span>ລິ້ງຕື່ມຂໍ້ມູນທີ່ຢູ່</span>
           </span>
-          {order.customer_phone ? (
-            <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300 bg-sky-100 dark:bg-sky-500/20 px-2 py-0.5 rounded-full border border-sky-300/60 dark:border-sky-500/30">
-              ບັນທຶກແລ້ວ
+          {hasFullShippingAddress ? (
+            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-500/20 px-2 py-0.5 rounded-full border border-emerald-300/60 dark:border-emerald-500/30 whitespace-nowrap">
+              ມີທີ່ຢູ່ແລ້ວ ✓
+            </span>
+          ) : !shippingEditable ? (
+            <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+              ປິດແກ້ໄຂແລ້ວ
             </span>
           ) : (
-            <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-200/60 dark:border-amber-500/30">
-              ຍັງບໍ່ມີເບີຂົນສົ່ງ
+            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15 px-2 py-0.5 rounded-full border border-amber-200/70 dark:border-amber-500/30 whitespace-nowrap">
+              ລໍຖ້າທີ່ຢູ່
             </span>
           )}
         </div>
 
-        {/* Input + Save Button */}
+        {/* Copyable Shipping Link Row */}
         <div className="flex items-center gap-2">
-          <input
-            type="tel"
-            inputMode="numeric"
-            value={customerPhone}
-            onChange={(e) => setCustomerPhone(e.target.value)}
-            onBlur={() => setCustomerPhone(prev => normalizeLaoPhone(prev))}
-            placeholder="ໃສ່ເບີ 20XXXXXXXX..."
-            className="flex-1 min-w-0 px-3 py-2 text-sm font-semibold bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500 text-slate-800 dark:text-slate-100 placeholder-slate-400 shadow-sm"
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                handleSave();
-              }
-            }}
-          />
           <button
             type="button"
-            disabled={isSaving}
-            onClick={handleSave}
-            className="px-3.5 py-2 bg-sky-600 hover:bg-sky-700 active:scale-95 text-white text-xs font-bold rounded-xl shadow-md shadow-sky-500/20 transition-all disabled:opacity-50 whitespace-nowrap flex items-center gap-1"
+            onClick={handleCopyShippingLink}
+            title="ກົດເພື່ອຄັດລອກລິ້ງ"
+            className="flex-1 min-w-0 px-3 py-2 text-left text-[11.5px] font-mono font-medium bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 rounded-xl text-slate-600 dark:text-slate-300 truncate hover:border-sky-400 dark:hover:border-sky-600 transition-colors shadow-sm cursor-pointer"
           >
-            {isSaving ? (
-              <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-            ) : (
+            {shippingLink || '—'}
+          </button>
+          <button
+            type="button"
+            onClick={handleCopyShippingLink}
+            disabled={!shippingLink}
+            className={`px-3 py-2 active:scale-95 text-white text-xs font-bold rounded-xl shadow-md transition-all disabled:opacity-50 whitespace-nowrap flex items-center gap-1 cursor-pointer ${
+              copiedLink
+                ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-500/20'
+                : 'bg-sky-600 hover:bg-sky-700 shadow-sky-500/20'
+            }`}
+          >
+            {copiedLink ? (
               <CheckIcon className="w-4 h-4 stroke-[2.5]" />
+            ) : (
+              <ClipboardDocumentIcon className="w-4 h-4 stroke-[2.2]" />
             )}
-            <span>ບັນທຶກ</span>
+            <span>{copiedLink ? 'ຄັດລອກແລ້ວ' : 'ຄັດລອກ'}</span>
           </button>
         </div>
 
-        {/* Info & WhatsApp section */}
+        {/* WhatsApp Send Order Summary + Shipping Link Button */}
+        <button
+          type="button"
+          onClick={handleSendWhatsApp}
+          className="w-full py-2.5 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-xs font-extrabold shadow-md shadow-emerald-600/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 448 512"
+            fill="currentColor"
+            className="w-4 h-4 shrink-0"
+          >
+            <path d="M380.9 97.1C339 55.1 283.2 32 223.9 32c-122.4 0-222 99.6-222 222 0 39.1 10.2 77.3 29.6 111L0 480l117.7-30.9c32.4 17.7 68.9 27 106.1 27h.1c122.3 0 224.1-99.6 224.1-222 0-59.3-25.2-115-67.1-157zm-157 341.6c-33.2 0-65.7-8.9-94-25.7l-6.7-4-69.8 18.3L72 359.2l-4.4-7c-18.5-29.4-28.2-63.3-28.2-98.2 0-101.7 82.8-184.5 184.6-184.5 49.3 0 95.6 19.2 130.4 54.1 34.8 34.9 56.2 81.2 56.1 130.5 0 101.8-84.9 184.6-186.6 184.6zm101.2-138.2c-5.5-2.8-32.8-16.2-37.9-18-5.1-1.9-8.8-2.8-12.5 2.8-3.7 5.6-14.3 18-17.6 21.8-3.2 3.7-6.5 4.2-12 1.4-32.6-16.3-54-29.1-75.5-66-5.7-9.8 5.7-9.1 16.3-30.3 1.8-3.7.9-6.9-.5-9.7-1.4-2.8-12.5-30.1-17.1-41.2-4.5-10.8-9.1-9.3-12.5-9.5-3.2-.2-6.9-.2-10.6-.2-3.7 0-9.7 1.4-14.8 6.9-5.1 5.6-19.4 19-19.4 46.3 0 27.3 19.9 53.7 22.6 57.4 2.8 3.7 39.1 59.7 94.8 83.8 35.2 15.2 49 16.5 66.6 13.9 10.7-1.6 32.8-13.4 37.4-26.4 4.6-13 4.6-24.1 3.2-26.4-1.3-2.5-5-3.9-10.5-6.6z" />
+          </svg>
+          <span>ສົ່ງລາຍການ & ລິ້ງທາງ WhatsApp</span>
+        </button>
+
+        {/* Compact Primary WhatsApp Phone Row */}
         <div className="pt-1.5 border-t border-sky-100 dark:border-sky-900/40 flex flex-col gap-1 text-[11px] text-slate-500 dark:text-slate-400">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 truncate">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512" fill="currentColor" className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0">
-                <path d="M380.9 97.1C339 55.1 283.2 32 223.9 32c-122.4 0-222 99.6-222 222 0 39.1 10.2 77.3 29.6 111L0 480l117.7-30.9c32.4 17.7 68.9 27 106.1 27h.1c122.3 0 224.1-99.6 224.1-222 0-59.3-25.2-115-67.1-157zm-157 341.6c-33.2 0-65.7-8.9-94-25.7l-6.7-4-69.8 18.3L72 359.2l-4.4-7c-18.5-29.4-28.2-63.3-28.2-98.2 0-101.7 82.8-184.5 184.6-184.5 49.3 0 95.6 19.2 130.4 54.1 34.8 34.9 56.2 81.2 56.1 130.5 0 101.8-84.9 184.6-186.6 184.6zm101.2-138.2c-5.5-2.8-32.8-16.2-37.9-18-5.1-1.9-8.8-2.8-12.5 2.8-3.7 5.6-14.3 18-17.6 21.8-3.2 3.7-6.5 4.2-12 1.4-32.6-16.3-54-29.1-75.5-66-5.7-9.8 5.7-9.1 16.3-30.3 1.8-3.7.9-6.9-.5-9.7-1.4-2.8-12.5-30.1-17.1-41.2-4.5-10.8-9.1-9.3-12.5-9.5-3.2-.2-6.9-.2-10.6-.2-3.7 0-9.7 1.4-14.8 6.9-5.1 5.6-19.4 19-19.4 46.3 0 27.3 19.9 53.7 22.6 57.4 2.8 3.7 39.1 59.7 94.8 83.8 35.2 15.2 49 16.5 66.6 13.9 10.7-1.6 32.8-13.4 37.4-26.4 4.6-13 4.6-24.1 3.2-26.4-1.3-2.5-5-3.9-10.5-6.6z" />
-              </svg>
               <span className="text-emerald-600 dark:text-emerald-400 font-bold">WA ຫຼັກ:</span>
-              <span className="font-mono text-slate-700 dark:text-slate-300 font-semibold">{waPhone || '—'}</span>
+              <span className="font-mono text-slate-700 dark:text-slate-300 font-semibold">
+                {waPhone || '—'}
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowEditWa(!showEditWa)}
-              className="text-emerald-600 dark:text-emerald-400 hover:underline text-[10px] font-semibold shrink-0"
-            >
-              {showEditWa ? 'ເຊື່ອງ' : 'ແກ້ໄຂເບີ WA'}
-            </button>
+            {canEditPhones && (
+              <button
+                type="button"
+                onClick={() => setShowEditWa(!showEditWa)}
+                className="text-emerald-600 dark:text-emerald-400 hover:underline text-[10px] font-semibold shrink-0 cursor-pointer"
+              >
+                {showEditWa ? 'ເຊື່ອງ' : 'ແກ້ໄຂເບີ WA'}
+              </button>
+            )}
           </div>
 
-          {showEditWa && (
+          {canEditPhones && showEditWa && (
             <div className="mt-1 flex items-center gap-2">
               <input
                 type="tel"
+                inputMode="numeric"
                 value={waPhone}
                 onChange={(e) => setWaPhone(e.target.value)}
-                onBlur={() => setWaPhone(prev => normalizeLaoPhone(prev))}
+                onBlur={() => setWaPhone((prev) => normalizeLaoPhone(prev))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSave();
+                  }
+                }}
                 placeholder="ເບີ WhatsApp (20XXXXXXXX)"
                 className="flex-1 px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-800 dark:text-slate-100 font-medium"
               />
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={handleSave}
-                className="px-2.5 py-1.5 bg-emerald-600 text-white text-[11px] font-bold rounded-lg hover:bg-emerald-700 active:scale-95"
+                className="px-2.5 py-1.5 bg-emerald-600 text-white text-[11px] font-bold rounded-lg hover:bg-emerald-700 active:scale-95 disabled:opacity-50 cursor-pointer"
               >
-                ບັນທຶກ
+                {isSaving ? '...' : 'ບັນທຶກ'}
               </button>
             </div>
           )}
         </div>
       </div>
-      ) : (
+
+      {!canEditPhones && (
         <div className="bg-slate-50 dark:bg-slate-800/70 px-3.5 py-2.5 rounded-2xl border border-slate-200/80 dark:border-slate-700/80 flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
           <span className="shrink-0">🔒</span>
           <span>

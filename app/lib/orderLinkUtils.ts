@@ -66,6 +66,100 @@ export function getCustomerOrderItemsLink(orderId?: string | null, publicToken?:
   return publicToken ? `${base}&token=${encodeURIComponent(publicToken)}` : base;
 }
 
+export interface ShippingWhatsAppOrderInput {
+  id?: string | null;
+  public_token?: string | null;
+  items?: Array<{
+    name?: string | null;
+    description?: string | null;
+    qty?: number | string | null;
+    price?: number | string | null;
+    status?: string | null;
+  }> | null;
+  deposit?: number | string | null;
+  total_sales?: number | string | null;
+  payment_method?: string | null;
+  notes?: string | null;
+}
+
+/**
+ * Builds a clean Lao WhatsApp message containing active order items (name, qty, price),
+ * payment totals, and the customer shipping-address form link.
+ */
+export function buildOrderShippingWhatsAppMessage(order: ShippingWhatsAppOrderInput): string {
+  const activeItems = (Array.isArray(order?.items) ? order.items : []).filter(
+    (it) => it && String(it.status || '').trim() !== 'ຍົກເລີກອໍເດີ'
+  );
+
+  const shortId = order?.id ? `#${String(order.id).slice(0, 6).toUpperCase()}` : '';
+  const headerLine = shortId ? `📦 ລາຍການສິນຄ້າ (${shortId})` : '📦 ລາຍການສິນຄ້າ';
+
+  const itemLines =
+    activeItems.length > 0
+      ? activeItems.map((it, idx) => {
+          const name = String(it.name || 'ສິນຄ້າ').trim() || 'ສິນຄ້າ';
+          const desc = String(it.description || '').trim();
+          const qty = Math.max(1, Number(it.qty) || 1);
+          const unitPrice = Math.max(0, Number(it.price) || 0);
+          const lineTotal = unitPrice * qty;
+          const descText = desc ? ` (${desc})` : '';
+          const priceText = unitPrice > 0 ? `${lineTotal.toLocaleString('en-US')} ₭` : 'ລໍຖ້າລາຄາ';
+          return `${idx + 1}. ${name}${descText} x${qty} — ${priceText}`;
+        })
+      : ['1. ສິນຄ້າ'];
+
+  const itemsSubtotal = activeItems.reduce(
+    (sum, it) => sum + Math.max(0, Number(it.price) || 0) * Math.max(1, Number(it.qty) || 1),
+    0
+  );
+  const discount = parseOrderDiscount(order?.notes);
+  const discountAmt = computeDiscountAmount(itemsSubtotal, discount);
+  const totalSales =
+    itemsSubtotal > 0
+      ? Math.max(0, itemsSubtotal - discountAmt)
+      : Math.max(0, Number(order?.total_sales) || 0);
+  const deposit = Math.max(0, Number(order?.deposit) || 0);
+  const hasPartialDeposit = deposit > 0 && totalSales > 0 && deposit < totalSales;
+  const remaining =
+    order?.payment_method === 'ຈ່າຍແລ້ວ' && !hasPartialDeposit
+      ? 0
+      : Math.max(0, totalSales - deposit);
+
+  const summaryLines: string[] = [];
+  if (discountAmt > 0) {
+    summaryLines.push(`🎁 ສ່ວນຫຼຸດ: -${discountAmt.toLocaleString('en-US')} ₭`);
+  }
+  summaryLines.push(`💰 ຍອດລວມ: ${totalSales.toLocaleString('en-US')} ₭`);
+  if (deposit > 0) {
+    summaryLines.push(`💌 ມັດຈຳແລ້ວ: ${deposit.toLocaleString('en-US')} ₭`);
+  }
+  if (totalSales > 0) {
+    summaryLines.push(
+      remaining > 0
+        ? `📌 ຍັງເຫຼືອ: ${remaining.toLocaleString('en-US')} ₭`
+        : '✅ ຊຳລະຄົບແລ້ວ'
+    );
+  }
+
+  const shippingLink = getCustomerShippingLink(order?.id, order?.public_token);
+
+  const sections = [
+    headerLine,
+    itemLines.join('\n'),
+    '-----------------------------',
+    summaryLines.join('\n'),
+  ];
+
+  if (shippingLink) {
+    sections.push(
+      '-----------------------------',
+      `🔗 ກະລຸນາກົດລິ້ງເພື່ອຕື່ມຂໍ້ມູນທີ່ຢູ່ຈັດສົ່ງ:\n${shippingLink}`
+    );
+  }
+
+  return sections.join('\n');
+}
+
 export function isOrderManuallyLocked(notes?: string | null): boolean {
   return typeof notes === 'string' && notes.includes(ITEMS_LOCKED_TAG);
 }
