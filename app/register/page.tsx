@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -89,6 +89,7 @@ export default function InviteRegisterPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   // OTP & submission state
+  const otpInputRef = useRef<HTMLInputElement | null>(null);
   const [sendingOtp, setSendingOtp] = useState(false);
   const [verifyingOtp, setVerifyingOtp] = useState(false);
   const [otpSentTo, setOtpSentTo] = useState('');
@@ -169,6 +170,7 @@ export default function InviteRegisterPage() {
       setOtpSentTo(normalizedEmail);
       setOtpVerifiedKey('');
       setOtpCooldown(res.cooldownSec || 60);
+      setTimeout(() => otpInputRef.current?.focus(), 60);
     } catch {
       setError('ເກີດຂໍ້ຜິດພາດໃນການສົ່ງ OTP ກະລຸນາລອງໃໝ່');
     } finally {
@@ -721,55 +723,79 @@ export default function InviteRegisterPage() {
                     onSubmit={handleStep2Next}
                     className="space-y-4"
                   >
-                    {/* Gmail + Send OTP in one row */}
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-bold text-slate-500 pl-1">
-                        ອີເມວ Gmail
-                      </label>
-                      <div className="flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all gap-1.5">
-                        <div className="w-8 h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
-                          <Mail className="w-4 h-4" />
+                    {/* Full-width Gmail Input (unobstructed so full address is always visible & easy to edit) */}
+                    <div className="space-y-2.5">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-bold text-slate-500 pl-1">
+                          ອີເມວ Gmail
+                        </label>
+                        <div className="flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
+                          <div className="w-8 h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                            <Mail className="w-4 h-4" />
+                          </div>
+                          <input
+                            type="email"
+                            inputMode="email"
+                            autoComplete="email"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            value={email}
+                            onChange={(e) => {
+                              setEmail(e.target.value);
+                              setOtpVerifiedKey('');
+                              setError('');
+                            }}
+                            placeholder="example@gmail.com"
+                            className="w-full bg-transparent pl-2.5 pr-1.5 py-1 text-[13.5px] sm:text-sm text-slate-900 font-semibold placeholder-slate-400 outline-none min-w-0"
+                            autoFocus
+                            required
+                          />
                         </div>
-                        <input
-                          type="email"
-                          inputMode="email"
-                          value={email}
-                          onChange={(e) => {
-                            setEmail(e.target.value);
-                            setOtpVerifiedKey('');
-                            setError('');
-                          }}
-                          placeholder="example@gmail.com"
-                          className="w-full bg-transparent px-2 py-1 text-sm text-slate-900 font-semibold placeholder-slate-400 outline-none min-w-0"
-                          autoFocus
-                          required
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleSendOtp()}
-                          disabled={sendingOtp || otpCooldown > 0 || !isValidEmailAddress(email)}
-                          className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:bg-slate-200 disabled:text-slate-500 text-white text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer disabled:cursor-not-allowed transition-colors shadow-2xs"
-                        >
-                          {sendingOtp ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Send className="w-3 h-3" />
-                          )}
-                          <span className="tabular-nums">
-                            {otpCooldown > 0
-                              ? `${otpCooldown}s`
-                              : otpSentTo
-                              ? 'ສົ່ງໃໝ່'
-                              : 'ສົ່ງ OTP'}
-                          </span>
-                        </button>
                       </div>
 
-                      {otpSentTo && (
-                        <div className="flex items-center gap-1.5 px-2 pt-1 text-[11px] font-semibold text-emerald-700">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                          <span className="truncate">
-                            ສົ່ງ OTP ໄປທີ່ <strong className="font-bold">{otpSentTo}</strong> ແລ້ວ · ກວດ Inbox/Spam
+                      {/* Send OTP button placed cleanly outside the Gmail input */}
+                      {(() => {
+                        const normalizedInputEmail = email.trim().toLowerCase();
+                        const hasSentToCurrent = Boolean(otpSentTo && otpSentTo === normalizedInputEmail);
+                        const canSend = !sendingOtp && otpCooldown === 0 && isValidEmailAddress(email);
+                        return (
+                          <motion.button
+                            whileTap={canSend ? { scale: 0.985 } : undefined}
+                            type="button"
+                            onClick={() => void handleSendOtp()}
+                            disabled={!canSend}
+                            className={`w-full h-11 px-4 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:cursor-not-allowed ${
+                              hasSentToCurrent
+                                ? 'bg-teal-50/90 hover:bg-teal-100/90 border border-teal-200/90 text-teal-800 disabled:opacity-75'
+                                : 'bg-teal-600 hover:bg-teal-700 text-white shadow-md shadow-teal-600/20 disabled:bg-slate-100 disabled:text-slate-400 disabled:border disabled:border-slate-200/80 disabled:shadow-none'
+                            }`}
+                          >
+                            {sendingOtp ? (
+                              <>
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                                <span>ກຳລັງສົ່ງລະຫັດ OTP...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Send className="w-3.5 h-3.5" />
+                                <span className="tabular-nums">
+                                  {otpCooldown > 0
+                                    ? `ສົ່ງລະຫັດ OTP ໃໝ່ໄດ້ໃນ ${otpCooldown}s`
+                                    : hasSentToCurrent
+                                    ? 'ສົ່ງລະຫັດ OTP ໃໝ່'
+                                    : 'ສົ່ງລະຫັດ OTP ໄປທີ່ Gmail'}
+                                </span>
+                              </>
+                            )}
+                          </motion.button>
+                        );
+                      })()}
+
+                      {otpSentTo && otpSentTo === email.trim().toLowerCase() && (
+                        <div className="flex items-start gap-2 rounded-2xl bg-emerald-50/90 border border-emerald-200/80 px-3 py-2 text-[11px] font-semibold text-emerald-800 leading-relaxed">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                          <span className="break-all">
+                            ສົ່ງ OTP ໄປທີ່ <strong className="font-bold text-emerald-950">{otpSentTo}</strong> ແລ້ວ · ກວດ Inbox ຫຼື Spam
                           </span>
                         </div>
                       )}
@@ -785,6 +811,7 @@ export default function InviteRegisterPage() {
                           <ShieldCheck className="w-4 h-4" />
                         </div>
                         <input
+                          ref={otpInputRef}
                           type="text"
                           inputMode="numeric"
                           maxLength={6}
