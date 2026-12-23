@@ -319,69 +319,36 @@ export default function InviteRegisterPage() {
 
   return (
     <div
-      className="min-h-[100dvh] w-full overflow-y-auto overflow-x-hidden flex items-center justify-center p-4 sm:p-6"
+      className="fixed inset-0 z-50 w-full h-[100dvh] overflow-y-auto overflow-x-hidden overscroll-none select-none"
       style={{
         background:
-          'linear-gradient(168deg, #f7fbf9 0%, #eaf5f0 32%, #d7eee4 64%, #c2e3d6 100%)',
+          'linear-gradient(180deg, #f3faf7 0%, #e7f5ef 55%, #dcf0e7 100%)',
       }}
     >
-      {/* Kyoto Morning Mist Backdrop */}
-      <div className="fixed inset-0 pointer-events-none overflow-hidden">
+      {/* Clean, seamless single-layer ambient glow (no split wave film seam) */}
+      <div className="pointer-events-none fixed inset-0 overflow-hidden">
         <div
-          className="absolute inset-0 opacity-[0.28]"
-          style={{
-            backgroundImage: 'radial-gradient(rgba(15, 118, 110, 0.14) 1px, transparent 1px)',
-            backgroundSize: '22px 22px',
-          }}
-        />
-        <div
-          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[360px] h-[360px] sm:w-[540px] sm:h-[540px] rounded-full blur-3xl opacity-65"
+          className="absolute -top-24 left-1/2 -translate-x-1/2 w-[420px] h-[420px] rounded-full blur-3xl opacity-50"
           style={{
             background:
-              'radial-gradient(circle, rgba(94, 234, 212, 0.28) 0%, rgba(16, 185, 129, 0.12) 48%, transparent 72%)',
+              'radial-gradient(circle, rgba(45, 212, 191, 0.22) 0%, rgba(16, 185, 129, 0.08) 55%, transparent 75%)',
           }}
         />
-        <svg
-          viewBox="0 0 1440 360"
-          preserveAspectRatio="none"
-          className="absolute inset-x-0 bottom-0 w-full h-[230px] sm:h-[300px]"
-        >
-          <path
-            d="M0,210 Q180,120 380,175 T780,140 T1180,170 T1440,130 L1440,360 L0,360 Z"
-            fill="#86c5b3"
-            fillOpacity="0.32"
-          />
-          <path
-            d="M0,265 Q260,190 540,235 T1040,205 T1440,230 L1440,360 L0,360 Z"
-            fill="#5da895"
-            fillOpacity="0.24"
-          />
-        </svg>
       </div>
 
-      {/* Main Frosted Washi Glass Card */}
-      <motion.div
-        initial={{ opacity: 0, scale: 0.96, y: 14 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ type: 'spring', stiffness: 280, damping: 28 }}
-        className="relative z-10 w-full max-w-[430px] my-auto"
-      >
-        <div
-          className="relative overflow-hidden rounded-[28px] p-5 sm:p-7 text-slate-900"
-          style={{
-            background:
-              'linear-gradient(155deg, rgba(255,255,255,0.92) 0%, rgba(248,252,250,0.86) 55%, rgba(240,249,245,0.82) 100%)',
-            backdropFilter: 'blur(24px) saturate(160%)',
-            WebkitBackdropFilter: 'blur(24px) saturate(160%)',
-            border: '1px solid rgba(255,255,255,0.95)',
-            boxShadow:
-              '0 22px 54px -14px rgba(15, 76, 65, 0.14), 0 4px 16px -4px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255,255,255,0.95)',
-          }}
+      {/* Safe vertical centering wrapper (never clips top edge when mobile keyboard opens) */}
+      <div className="relative z-10 min-h-full w-full flex flex-col px-4 py-5 sm:p-6">
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: 'easeOut' }}
+          className="w-full max-w-[420px] mx-auto my-auto shrink-0 select-text"
         >
-          <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-teal-400 via-emerald-500 to-teal-300 opacity-85" />
+          <div className="relative overflow-hidden rounded-[26px] bg-white p-5 sm:p-6 text-slate-900 border border-teal-900/[0.07] shadow-[0_14px_40px_-14px_rgba(15,76,65,0.14),0_2px_10px_-2px_rgba(15,23,42,0.04)]">
+            <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-teal-400 via-emerald-500 to-teal-300" />
 
-          {/* Top Navigation Bar */}
-          <div className="flex items-center justify-between mb-5 pt-0.5">
+            {/* Top Navigation Bar */}
+            <div className="flex items-center justify-between mb-4 pt-0.5">
             {viewMode === 'register' && step === 4 ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -574,7 +541,7 @@ export default function InviteRegisterPage() {
             <>
               {/* Clean 3-Step Progress Bar */}
               {step <= 3 && currentMeta && (
-                <div className="mb-5 space-y-2.5">
+                <div className="mb-4 space-y-2">
                   <div className="flex items-center justify-between text-[11px] font-extrabold">
                     <span className="text-teal-700">
                       ຂັ້ນຕອນທີ {step} / 3 · {currentMeta.shortLabel}
@@ -628,7 +595,7 @@ export default function InviteRegisterPage() {
 
               {/* Step Heading */}
               {step <= 3 && currentMeta && (
-                <div className="mb-5">
+                <div className="mb-4">
                   <h1 className="text-[22px] sm:text-2xl font-black tracking-tight text-slate-900 leading-normal py-0.5">
                     {currentMeta.title}
                   </h1>
@@ -1058,8 +1025,9 @@ export default function InviteRegisterPage() {
               </AnimatePresence>
             </>
           )}
-        </div>
-      </motion.div>
+          </div>
+        </motion.div>
+      </div>
     </div>
   );
 }
