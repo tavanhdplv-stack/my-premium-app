@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { supabase } from '@/app/lib/supabase';
 import { getCurrentShopSlug } from '@/app/lib/shopFilter';
 import { getShopQuotaConfig, getAdminContactPhone } from '@/app/lib/authUtils';
-import { Database, Image as ImageIcon, X, HardDrive, AlertTriangle, CheckCircle2, Sparkles, RefreshCw, Activity, ChevronRight } from 'lucide-react';
+import { Database, Image as ImageIcon, X, HardDrive, AlertTriangle, CheckCircle2, Sparkles, RefreshCw, Activity, ChevronRight, Archive } from 'lucide-react';
 import WhatsAppIcon from '@/app/storefront/components/WhatsAppIcon';
 import { getWhatsAppUrl } from '@/app/lib/phoneUtils';
 import { fetchWithTimeout } from '@/app/lib/fetchWithTimeout';
@@ -27,6 +27,12 @@ import {
   clearStorageUsageCache,
   shouldRefreshStorageOnKey,
 } from '@/app/lib/storageUsageCache';
+import {
+  D1_FREE_TIER_LIMIT_BYTES,
+  fetchArchiveStats,
+  formatArchiveBytes,
+  type ArchiveStatsResponse,
+} from '@/app/lib/archiveUtils';
 
 async function getR2ImageStorageUsage(): Promise<{ bytes: number; files: number }> {
   const uploadUrl = (process.env.NEXT_PUBLIC_R2_UPLOAD_URL || '').trim();
@@ -140,10 +146,28 @@ export default function StorageUsage({ variant = 'header' }: { variant?: 'header
   const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const [adminPhone, setAdminPhone] = useState<string>('2055796816');
   const [rumSummary, setRumSummary] = useState<RumSummary | null>(null);
+  const [d1Stats, setD1Stats] = useState<ArchiveStatsResponse | null>(null);
+  const [d1Status, setD1Status] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const inFlightRef = useRef(false);
 
   const refreshRumSummary = useCallback(() => {
     setRumSummary(summarizeRumSamples(readRumSamples(), readApiTimings()));
+  }, []);
+
+  const fetchD1Stats = useCallback(async (forceRefresh = false) => {
+    const currentSlug = getCurrentShopSlug() || 'namfon';
+    setD1Status('loading');
+    try {
+      const res = await fetchArchiveStats({ forceRefresh, shopSlug: currentSlug });
+      if (res.ok) {
+        setD1Stats(res);
+        setD1Status('ready');
+      } else {
+        setD1Status('error');
+      }
+    } catch {
+      setD1Status('error');
+    }
   }, []);
 
   useEffect(() => {
@@ -297,6 +321,16 @@ export default function StorageUsage({ variant = 'header' }: { variant?: 'header
   };
   const imgLabel = imgStorageStatus === 'ready' ? `${imgRemainingPct}%` : imgStorageStatus === 'loading' ? '...' : '—';
 
+  const d1LimitBytes = d1Stats?.freeTierLimitBytes || D1_FREE_TIER_LIMIT_BYTES;
+  const d1UsedBytes = d1Stats?.estimatedBytes || 0;
+  const d1RemainingBytes = Math.max(0, d1LimitBytes - d1UsedBytes);
+  const d1UsedPct =
+    d1Status === 'ready' && d1UsedBytes > 0
+      ? Number(Math.max(0.01, (d1UsedBytes / Math.max(1, d1LimitBytes)) * 100).toFixed(2))
+      : 0;
+  const d1RemainingPct = Number(Math.max(0, Math.min(100, 100 - d1UsedPct)).toFixed(1));
+  const d1Label = d1Status === 'ready' ? `${d1RemainingPct}%` : d1Status === 'loading' ? '...' : '—';
+
   if (loading) {
     if (variant === 'settings') {
       return (
@@ -334,6 +368,7 @@ export default function StorageUsage({ variant = 'header' }: { variant?: 'header
             type="button"
             onClick={() => {
               fetchUsage(false);
+              fetchD1Stats(false);
               setModalOpen(true);
             }}
             className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer active:scale-[0.995]"
@@ -395,6 +430,7 @@ export default function StorageUsage({ variant = 'header' }: { variant?: 'header
         type="button"
         onClick={() => {
           fetchUsage(false);
+          fetchD1Stats(false);
           setModalOpen(true);
         }}
         className={`h-9 sm:h-10 flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 backdrop-blur-md border rounded-xl shadow-xs transition-all duration-200 cursor-pointer active:scale-95 group shrink-0 ${
@@ -471,12 +507,15 @@ export default function StorageUsage({ variant = 'header' }: { variant?: 'header
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => fetchUsage(true)}
-                      disabled={imgStorageStatus === 'loading'}
+                      onClick={() => {
+                        fetchUsage(true);
+                        fetchD1Stats(true);
+                      }}
+                      disabled={imgStorageStatus === 'loading' || d1Status === 'loading'}
                       title="ອັບເດດຂໍ້ມູນພື້ນທີ່ລ່າສຸດ"
                       className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-300 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${imgStorageStatus === 'loading' ? 'animate-spin' : ''}`} />
+                      <RefreshCw className={`w-3.5 h-3.5 ${imgStorageStatus === 'loading' || d1Status === 'loading' ? 'animate-spin' : ''}`} />
                     </button>
                     <button
                       type="button"
@@ -528,6 +567,11 @@ export default function StorageUsage({ variant = 'header' }: { variant?: 'header
                         ເຫຼືອ {fmtMb(dbRemainingMb)}
                       </span>
                     </div>
+                    <p className="text-[9px] text-slate-400">
+                      {isPrimary
+                        ? 'Supabase (ງານສົດ & Realtime) · ຟຣີ 500 MB'
+                        : `Supabase (ງານສົດ) · ໂຄຕ້າ ${fmtMb(effDbLimit)}`}
+                    </p>
                   </div>
 
                   {/* Images Card */}
@@ -581,6 +625,65 @@ export default function StorageUsage({ variant = 'header' }: { variant?: 'header
                       <p className="text-[9px] text-rose-500">ກວດສິດອ່ານລາຍການໄຟລ໌ໃນ bucket ຮູບພາບ</p>
                     )}
                   </div>
+                </div>
+
+                {/* 1b. Cloudflare D1 Archive Storage Card (Free 5 GB) */}
+                <div className="p-3 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-500/30 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Archive className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+                        ຄັງປະຫວັດອໍເດີເກົ່າ (Cloudflare D1)
+                      </span>
+                    </div>
+                    <span
+                      className={`text-[11px] font-black tabular-nums shrink-0 ${
+                        d1Status !== 'ready'
+                          ? 'text-slate-400'
+                          : d1RemainingPct <= 10
+                          ? 'text-rose-600'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {d1Label}
+                    </span>
+                  </div>
+
+                  {/* Progress Bar */}
+                  <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex">
+                    {d1Status === 'ready' ? (
+                      <>
+                        <div
+                          className="h-full bg-amber-500 transition-all duration-500"
+                          style={{ width: `${Math.min(100, Math.max(d1UsedPct > 0 ? 1 : 0, d1UsedPct))}%` }}
+                        />
+                        <div
+                          className="h-full bg-emerald-500 transition-all duration-500"
+                          style={{ width: `${Math.max(0, 100 - d1UsedPct)}%` }}
+                        />
+                      </>
+                    ) : d1Status === 'loading' ? (
+                      <div className="h-full w-full bg-amber-200/80 dark:bg-amber-900/50 animate-pulse" />
+                    ) : (
+                      <div className="h-full w-full bg-emerald-500" />
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {d1Status === 'ready' && d1Stats
+                        ? `ໃຊ້ ${formatArchiveBytes(d1UsedBytes)} · ${d1Stats.totalOrders.toLocaleString()} ອໍເດີ`
+                        : d1Status === 'loading'
+                        ? 'ກຳລັງອ່ານຂໍ້ມູນ D1...'
+                        : 'ຍັງບໍ່ມີອໍເດີໃນຄັງປະຫວັດ'}
+                    </span>
+                    <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                      {d1Status === 'ready' ? `ເຫຼືອ ${formatArchiveBytes(d1RemainingBytes)}` : 'ຟຣີ 5 GB'}
+                    </span>
+                  </div>
+                  <p className="text-[9px] text-slate-400">
+                    Cloudflare D1 Archive · ຟຣີ 5 GB · ຍ້າຍອໍເດີເກົ່າໄດ້ທີ່ ຕັ້ງຄ່າ → ສຳຮອງຂໍ້ມູນ &amp; ຄູ່ມື
+                  </p>
                 </div>
 
                 {/* 2. Quota Excess Terms Strip */}
