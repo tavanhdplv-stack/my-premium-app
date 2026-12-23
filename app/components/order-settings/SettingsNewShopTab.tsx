@@ -1,26 +1,50 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   Store,
   Eye,
   EyeOff,
   Loader2,
-  CheckCircle,
   Copy,
   Check,
   Key,
-  Lock,
   Globe,
-  PlusCircle,
+  Link2,
+  Zap,
+  Sparkles,
+  Share2,
+  Ban,
+  RefreshCw,
+  Clock,
+  CheckCircle2,
+  XCircle,
+  Mail,
+  ChevronDown,
+  Package,
   Users,
-  HardDrive,
+  MessageCircle,
+  Dices,
 } from 'lucide-react';
-import { inputCls, lbl, SettingSection } from './orderSettingsUi';
+import { inputCls } from './orderSettingsUi';
 import type { OrderSettingsCtx } from './useOrderSettingsState';
-import { ShopInviteManagerCard } from './ShopInviteManagerCard';
+import {
+  type ShopInviteSummary,
+  listShopInvites,
+  createShopInvite,
+  revokeShopInvite,
+} from '@/app/lib/authUtils';
+import {
+  buildInviteRegistrationUrl,
+  buildInviteShareMessage,
+} from '@/app/lib/inviteAuthUtils';
 import { ORDER_PLAN_PRESETS, estimateStorageFromOrderLimit } from '@/app/lib/monthlyPlanUtils';
 import { getShopStorefrontUrl } from '@/app/lib/orderLinkUtils';
+import { copyToClipboard } from '@/app/lib/clipboard';
+import { getWhatsAppNumber } from '@/app/lib/phoneUtils';
+
+type CreateMode = 'invite' | 'manual';
+type HistoryFilter = 'all' | 'pending' | 'used';
 
 export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
   const {
@@ -55,103 +79,337 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
     adminAppUrl,
   } = ctx;
 
-  const autoStoragePreview = estimateStorageFromOrderLimit(Number(newShopOrderLimit) || 0);
+  // Unified mode switcher: Invite Link (default) vs Instant Manual Create
+  const [mode, setMode] = useState<CreateMode>('invite');
+  const [showCustomSlug, setShowCustomSlug] = useState(false);
+
+  // Invite-specific fields (package & allowStorefront are shared cleanly with ctx!)
+  const [inviteNote, setInviteNote] = useState('');
+  const [expiresInHours, setExpiresInHours] = useState('72');
+  const [allowStockCatalog, setAllowStockCatalog] = useState(false);
+  const [creatingInvite, setCreatingInvite] = useState(false);
+  const [latestInvite, setLatestInvite] = useState<ShopInviteSummary | null>(null);
+
+  // Collapsible invite history state
+  const [invites, setInvites] = useState<ShopInviteSummary[]>([]);
+  const [loadingInvites, setLoadingInvites] = useState(false);
+  const [invitesLoaded, setInvitesLoaded] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
+  const [revokingToken, setRevokingToken] = useState<string | null>(null);
+  const [copiedToken, setCopiedToken] = useState<string | null>(null);
+  const [copiedShareToken, setCopiedShareToken] = useState<string | null>(null);
+
+  const loadInvites = useCallback(async () => {
+    setLoadingInvites(true);
+    try {
+      const res = await listShopInvites();
+      if (res.success) {
+        setInvites(res.invites);
+      }
+    } catch {
+      // ignore transient network errors
+    } finally {
+      setLoadingInvites(false);
+      setInvitesLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isPrimaryAdmin && activeTab === 'new_shop' && !invitesLoaded) {
+      void loadInvites();
+    }
+  }, [isPrimaryAdmin, activeTab, invitesLoaded, loadInvites]);
+
+  const pendingCount = useMemo(
+    () => invites.filter((i) => i.status === 'pending').length,
+    [invites]
+  );
+
+  const filteredInvites = useMemo(() => {
+    if (historyFilter === 'pending') return invites.filter((i) => i.status === 'pending');
+    if (historyFilter === 'used') return invites.filter((i) => i.status === 'used');
+    return invites;
+  }, [invites, historyFilter]);
+
+  if (!isPrimaryAdmin || activeTab !== 'new_shop') return null;
+
+  const handleCreateInviteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingInvite(true);
+    try {
+      const orderLimit = Math.max(0, Math.round(Number(newShopOrderLimit) || 0));
+      const priceLak = Math.max(0, Number(newShopMonthlyPrice) || 0);
+      const autoStorage = estimateStorageFromOrderLimit(orderLimit);
+      const res = await createShopInvite({
+        note: inviteNote.trim(),
+        allowStorefront: newShopAllowStorefront,
+        allowStockCatalog,
+        dbLimitMb: autoStorage.dbLimitMb,
+        imgLimitMb: autoStorage.imgLimitMb,
+        excessFeeLak: priceLak,
+        monthlyOrderLimit: orderLimit,
+        monthlyPriceLak: priceLak,
+        expiresInHours: Math.max(1, Number(expiresInHours) || 72),
+      });
+      if (!res.success || !res.invite) {
+        showToast('error', res.error || 'ສ້າງລິ້ງເຊີນບໍ່ສຳເລັດ');
+        return;
+      }
+      setLatestInvite(res.invite);
+      setInvites((prev) => [res.invite!, ...prev]);
+      setInviteNote('');
+      showToast('success', 'ສ້າງລິ້ງເຊີນສຳເລັດ!');
+    } catch {
+      showToast('error', 'ເກີດຂໍ້ຜິດພາດໃນການສ້າງລິ້ງເຊີນ');
+    } finally {
+      setCreatingInvite(false);
+    }
+  };
+
+  const handleRevoke = async (token: string) => {
+    if (!confirm('ຕ້ອງການຍົກເລີກລິ້ງເຊີນນີ້ບໍ່?')) return;
+    setRevokingToken(token);
+    try {
+      const res = await revokeShopInvite(token);
+      if (!res.success) {
+        showToast('error', res.error || 'ຍົກເລີກບໍ່ສຳເລັດ');
+        return;
+      }
+      setInvites((prev) =>
+        prev.map((inv) => (inv.token === token ? { ...inv, status: 'revoked' } : inv))
+      );
+      if (latestInvite?.token === token) setLatestInvite(null);
+      showToast('success', 'ຍົກເລີກລິ້ງເຊີນແລ້ວ');
+    } finally {
+      setRevokingToken(null);
+    }
+  };
+
+  const copyInviteLinkOnly = async (inv: ShopInviteSummary) => {
+    const url = buildInviteRegistrationUrl(adminAppUrl, inv.token);
+    if (await copyToClipboard(url)) {
+      setCopiedToken(inv.token);
+      showToast('success', 'ຄັດລອກລິ້ງແລ້ວ!');
+      setTimeout(() => setCopiedToken((cur) => (cur === inv.token ? null : cur)), 2200);
+    }
+  };
+
+  const getInviteShareText = (inv: ShopInviteSummary) => {
+    const url = buildInviteRegistrationUrl(adminAppUrl, inv.token);
+    return buildInviteShareMessage({
+      inviteUrl: url,
+      note: inv.note,
+      allowStorefront: inv.allowStorefront,
+      expiresAt: inv.expiresAt,
+    });
+  };
+
+  const copyInviteShareMsg = async (inv: ShopInviteSummary) => {
+    if (await copyToClipboard(getInviteShareText(inv))) {
+      setCopiedShareToken(inv.token);
+      showToast('success', 'ຄັດລອກຂໍ້ຄວາມພ້ອມລິ້ງແລ້ວ!');
+      setTimeout(() => setCopiedShareToken((cur) => (cur === inv.token ? null : cur)), 2200);
+    }
+  };
+
+  const openWhatsAppInvite = (inv: ShopInviteSummary) => {
+    const text = getInviteShareText(inv);
+    window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+  };
+
+  const buildManualShareText = () => {
+    if (!createdShopResult) return '';
+    const sfLine = createdShopResult.allowStorefront
+      ? `\n🛍️ ໜ້າຮ້ານ: ${getShopStorefrontUrl(createdShopResult.shopSlug)}`
+      : '';
+    const planLine = `\n📦 ແພັກເກັດ: ${
+      createdShopResult.monthlyOrderLimit > 0
+        ? `${createdShopResult.monthlyOrderLimit.toLocaleString()} ອໍເດີ/ເດືອນ`
+        : 'ບໍ່ຈຳກັດ'
+    }${
+      createdShopResult.monthlyPriceLak > 0
+        ? ` (${createdShopResult.monthlyPriceLak.toLocaleString()} ₭/ເດືອນ)`
+        : ''
+    }`;
+    return `🎉 ບັນຊີຮ້ານຄ້າ PreOrder ພ້ອມໃຊ້ງານແລ້ວ!\n\n🏪 ຮ້ານ: ${createdShopResult.shopName}\n🔗 ເຂົ້າແອັບ: ${adminAppUrl}\n📱 ເບີໂທ: 0${createdShopResult.phone}\n🔑 PIN: ${createdShopResult.pin}${planLine}${sfLine}`;
+  };
+
+  const copyManualCredentials = async () => {
+    const msg = buildManualShareText();
+    if (!msg) return;
+    if (await copyToClipboard(msg)) {
+      setCopiedNewCredentials(true);
+      showToast('success', 'ຄັດລອກຂໍ້ມູນສຳເລັດ!');
+      setTimeout(() => setCopiedNewCredentials(false), 2500);
+    }
+  };
+
+  const openWhatsAppManual = () => {
+    if (!createdShopResult) return;
+    const msg = buildManualShareText();
+    const waNum = getWhatsAppNumber(createdShopResult.phone);
+    const url = waNum
+      ? `https://api.whatsapp.com/send?phone=${waNum}&text=${encodeURIComponent(msg)}`
+      : `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  const formatExpiry = (iso: string) => {
+    try {
+      return new Date(iso).toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return iso;
+    }
+  };
+
+  const formatInvitePlan = (inv: ShopInviteSummary) => {
+    const lim = Number(inv.monthlyOrderLimit || 0);
+    const price = Number(inv.monthlyPriceLak || 0);
+    if (lim > 0 && price > 0) return `${lim.toLocaleString()} ອໍເດີ · ${price.toLocaleString()} ₭`;
+    if (lim > 0) return `${lim.toLocaleString()} ອໍເດີ/ເດືອນ`;
+    if (price > 0) return `${price.toLocaleString()} ₭/ເດືອນ`;
+    return 'ບໍ່ຈຳກັດ';
+  };
+
+  const displayAdminHost = adminAppUrl.replace(/^https?:\/\//i, '');
 
   return (
-    <>
-      {isPrimaryAdmin && activeTab === 'new_shop' && (
-        <div className="space-y-5">
-          {/* Card 1: Share PreOrder App Link */}
-          <div className="relative overflow-hidden rounded-[24px] bg-gradient-to-br from-teal-900 via-emerald-900 to-slate-900 text-white p-5 sm:p-6 shadow-md border border-teal-500/30">
-            <div className="absolute -right-10 -top-10 w-40 h-40 rounded-full bg-teal-400/15 blur-2xl pointer-events-none" />
-            <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1.5">
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-teal-500/25 border border-teal-400/30 text-teal-200 text-[11px] font-bold">
-                  <Lock className="w-3 h-3" />
-                  <span>ລະບົບປ້ອງກັນການເຂົ້າໃຊ້ໂດຍບໍ່ໄດ້ຮັບອະນຸຍາດ</span>
-                </div>
-                <h3 className="text-base sm:text-lg font-black text-white">
-                  🔗 ລິ້ງແອັບ PreOrder ສຳລັບສົ່ງໃຫ້ຮ້ານຄ້າອື່ນ
-                </h3>
-                <p className="text-xs text-teal-100/80 leading-relaxed max-w-xl">
-                  ທ່ານສາມາດສົ່ງລິ້ງນີ້ໃຫ້ຄົນອື່ນໄດ້ເລີຍ ແຕ່ເຂົາເຈົ້າຈະ<strong>ບໍ່ສາມາດສະໝັກ ຫຼື ເຂົ້າລະບົບເອງໄດ້</strong> ຈົນກວ່າທ່ານຈະສ້າງລິ້ງເຊີນ ຫຼື ກອກເບີໂທສ້າງຮ້ານຄ້າໃຫ້ດ້ານລຸ່ມນີ້.
-                </p>
-              </div>
+    <div className="space-y-3.5 pb-6">
+      {/* ═══ UNIFIED SINGLE CARD ═══ */}
+      <div className="rounded-[24px] bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
+        {/* Top Segmented Mode Switcher */}
+        <div className="p-3.5 sm:p-4 border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/60">
+          <div className="grid grid-cols-2 p-1 rounded-2xl bg-slate-200/70 dark:bg-slate-800 gap-1">
+            <button
+              type="button"
+              onClick={() => setMode('invite')}
+              className={`h-10 rounded-xl text-xs sm:text-[13px] font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                mode === 'invite'
+                  ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+              }`}
+            >
+              <Link2 className="w-4 h-4" />
+              <span>ສົ່ງລິ້ງເຊີນ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('manual')}
+              className={`h-10 rounded-xl text-xs sm:text-[13px] font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                mode === 'manual'
+                  ? 'bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+              }`}
+            >
+              <Zap className="w-4 h-4" />
+              <span>ສ້າງໃຫ້ທັນທີ</span>
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-400 dark:text-slate-500 text-center mt-2">
+            {mode === 'invite'
+              ? 'ສ້າງລິ້ງສັ້ນ (ໃຊ້ໄດ້ 1 ຄັ້ງ) ໃຫ້ເຈົ້າຂອງຮ້ານສະໝັກເອງຜ່ານ Gmail OTP'
+              : 'ສ້າງບັນຊີດ້ວຍເບີໂທ & ລະຫັດ PIN ພ້ອມສົ່ງໃຫ້ເຂົ້າລະບົບທັນທີ'}
+          </p>
+        </div>
 
-              <div className="flex flex-col sm:items-end gap-2 shrink-0">
-                <code className="text-xs font-mono font-bold bg-black/30 border border-white/10 px-3 py-1.5 rounded-xl text-teal-300">
-                  {adminAppUrl}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(adminAppUrl);
-                    setCopiedAppLink(true);
-                    showToast('success', 'ຄັດລອກລິ້ງແອັບ PreOrder ສຳເລັດແລ້ວ!');
-                    setTimeout(() => setCopiedAppLink(false), 2500);
-                  }}
-                  className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-teal-400 to-emerald-400 hover:from-teal-300 hover:to-emerald-300 text-slate-950 font-black text-xs shadow-md flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95"
+        {/* Unified Form Body */}
+        <form
+          onSubmit={mode === 'invite' ? handleCreateInviteSubmit : handleCreateNewShop}
+          className="p-4 sm:p-5 space-y-4"
+        >
+          {/* ── SECTION 1: Mode-specific essential inputs ── */}
+          {mode === 'invite' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-[11.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                  ຊື່ຮ້ານ / ໝາຍເຫດ (ບໍ່ບັງຄັບ)
+                </label>
+                <input
+                  type="text"
+                  value={inviteNote}
+                  onChange={(e) => setInviteNote(e.target.value)}
+                  placeholder="ເຊັ່ນ: ຮ້ານນາງສົມໃຈ"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                  ອາຍຸລິ້ງ
+                </label>
+                <select
+                  value={expiresInHours}
+                  onChange={(e) => setExpiresInHours(e.target.value)}
+                  className={inputCls}
                 >
-                  {copiedAppLink ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                  <span>{copiedAppLink ? 'ຄັດລອກລິ້ງແອັບແລ້ວ!' : 'ຄັດລອກລິ້ງແອັບ PreOrder'}</span>
-                </button>
+                  <option value="24">1 ວັນ</option>
+                  <option value="72">3 ວັນ</option>
+                  <option value="168">7 ວັນ</option>
+                  <option value="720">30 ວັນ</option>
+                </select>
               </div>
             </div>
-          </div>
-
-          {/* Card 1B: Single-Use Invite Link Generator (Customer Self-Register via Gmail OTP) */}
-          <ShopInviteManagerCard adminAppUrl={adminAppUrl} showToast={showToast} />
-
-          {/* Card 2: Create New Shop Form */}
-          <SettingSection
-            label="ສ້າງຮ້ານຄ້າໃໝ່ດ້ວຍຕົນເອງ (ອະນຸມັດເບີໂທ & ລະຫັດ PIN)"
-            subtitle="ຮ້ານຄ້າທີ່ສ້າງໃໝ່ຈະເລີ່ມຕົ້ນໃໝ່ທັງໝົດ ບໍ່ມີຂໍ້ມູນອໍເດີ ຫຼື ຍອດເງິນຈາກຮ້ານເກົ່າປົນ 100%"
-            color="bg-teal-500/10 text-teal-600 dark:text-teal-400"
-            icon={<PlusCircle className="w-5 h-5" />}
-          >
-            <form onSubmit={handleCreateNewShop} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className={lbl}>ຊື່ຮ້ານຄ້າໃໝ່ (Shop Name) *</label>
-                  <div className="relative">
-                    <Store className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                    <input
-                      type="text"
-                      required
-                      value={newShopName}
-                      onChange={(e) => {
-                        setNewShopName(e.target.value);
-                        const autoSlug = e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '');
-                        if (autoSlug && !newShopSlug) {
-                          setNewShopSlug(autoSlug);
-                        }
-                      }}
-                      placeholder="ຕົວຢ່າງ: ຮ້ານ ມິນິມໍ ແຟຊັ່ນ"
-                      className={`${inputCls} pl-10`}
-                    />
-                  </div>
+          ) : (
+            <div className="space-y-3">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11.5px] font-bold text-slate-500 dark:text-slate-400">
+                    ຊື່ຮ້ານຄ້າ *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomSlug((v) => !v)}
+                    className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                  >
+                    {showCustomSlug ? 'ເຊື່ອງ @slug' : '+ ຕັ້ງ @slug ເອງ'}
+                  </button>
                 </div>
-
-                <div>
-                  <label className={lbl}>ລະຫັດຮ້ານ / Shop Slug (ພາສາອັງກິດ/ຕົວເລກ)</label>
-                  <div className="relative">
-                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-teal-600 dark:text-teal-400 font-mono font-bold text-sm">
-                      @
-                    </span>
-                    <input
-                      type="text"
-                      value={newShopSlug}
-                      onChange={(e) => setNewShopSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))}
-                      placeholder="ປ່ອຍວ່າງເພື່ອສ້າງອັດຕະໂນມັດໄດ້"
-                      className={`${inputCls} pl-8 font-mono font-bold text-teal-600 dark:text-teal-400`}
-                    />
-                  </div>
+                <div className="relative">
+                  <Store className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                  <input
+                    type="text"
+                    required
+                    value={newShopName}
+                    onChange={(e) => {
+                      setNewShopName(e.target.value);
+                      const autoSlug = e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+                      if (autoSlug && !newShopSlug) {
+                        setNewShopSlug(autoSlug);
+                      }
+                    }}
+                    placeholder="ເຊັ່ນ: ຮ້ານ ມິນິມໍ ແຟຊັ່ນ"
+                    className={`${inputCls} pl-10`}
+                  />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {showCustomSlug && (
+                <div className="relative">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-teal-600 dark:text-teal-400 font-mono font-bold text-sm">
+                    @
+                  </span>
+                  <input
+                    type="text"
+                    value={newShopSlug}
+                    onChange={(e) =>
+                      setNewShopSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))
+                    }
+                    placeholder="ລະຫັດຮ້ານ (ພາສາອັງກິດ/ຕົວເລກ)"
+                    className={`${inputCls} pl-8 font-mono font-bold text-teal-600 dark:text-teal-400`}
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className={lbl}>ເບີໂທລະສັບສຳລັບໃຊ້ Login ເຂົ້າລະບົບ *</label>
+                  <label className="block text-[11.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                    ເບີໂທ Login *
+                  </label>
                   <div className="relative">
                     <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs">🇱🇦</span>
                     <input
@@ -167,20 +425,20 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                      ຕັ້ງລະຫັດ PIN ໃຫ້ຮ້ານໃໝ່ (4–6 ຕົວເລກ) *
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11.5px] font-bold text-slate-500 dark:text-slate-400">
+                      ລະຫັດ PIN (4–6 ຕົວ) *
                     </label>
                     <button
                       type="button"
                       onClick={() => {
-                        const randomPin = String(Math.floor(1000 + Math.random() * 9000));
-                        setNewShopPin(randomPin);
+                        setNewShopPin(String(Math.floor(1000 + Math.random() * 9000)));
                         setShowNewShopPin(true);
                       }}
-                      className="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
                     >
-                      🎲 ສຸ່ມລະຫັດ 4 ຕົວ
+                      <Dices className="w-3.5 h-3.5" />
+                      <span>ສຸ່ມ</span>
                     </button>
                   </div>
                   <div className="relative">
@@ -192,8 +450,8 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
                       required
                       value={newShopPin}
                       onChange={(e) => setNewShopPin(e.target.value.replace(/\D/g, ''))}
-                      placeholder="ຕົວຢ່າງ: 1234"
-                      className={`${inputCls} pl-10 pr-10 font-mono font-black tracking-widest text-center text-base`}
+                      placeholder="1234"
+                      className={`${inputCls} pl-10 pr-10 font-mono font-black tracking-widest text-center`}
                     />
                     <button
                       type="button"
@@ -205,257 +463,471 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
                   </div>
                 </div>
               </div>
+            </div>
+          )}
 
-              {/* Online Storefront Permission Toggle for New Shop */}
-              <div
+          {/* ── SECTION 2: Shared Package & Permissions (Clean & Compact) ── */}
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
+                ແພັກເກັດລາຍເດືອນ
+              </span>
+              <span className="text-[11px] text-slate-400">ໃສ່ 0 = ບໍ່ຈຳກັດ</span>
+            </div>
+
+            {/* 4 Clean Preset Pills */}
+            <div className="grid grid-cols-4 gap-1.5">
+              {ORDER_PLAN_PRESETS.map((p) => {
+                const active =
+                  newShopOrderLimit === p.orders && newShopMonthlyPrice === p.price;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setNewShopOrderLimit(p.orders);
+                      setNewShopMonthlyPrice(p.price);
+                    }}
+                    className={`py-2 px-1 rounded-xl border text-center transition-all cursor-pointer active:scale-[0.98] ${
+                      active
+                        ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                        : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700 hover:border-teal-400'
+                    }`}
+                  >
+                    <div className="text-[11.5px] font-black leading-tight">{p.orders}</div>
+                    <div
+                      className={`text-[9.5px] font-bold mt-0.5 ${
+                        active ? 'text-teal-100' : 'text-slate-400 dark:text-slate-400'
+                      }`}
+                    >
+                      {(Number(p.price) / 1000).toLocaleString()}k
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Order Limit & Monthly Price Side-by-Side */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                  ອໍເດີ / ເດືອນ
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={10}
+                  value={newShopOrderLimit}
+                  onChange={(e) => setNewShopOrderLimit(e.target.value)}
+                  placeholder="200"
+                  className={`${inputCls} font-mono font-bold`}
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                  ລາຄາ / ເດືອນ (₭)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1000}
+                  value={newShopMonthlyPrice}
+                  onChange={(e) => setNewShopMonthlyPrice(e.target.value)}
+                  placeholder="120000"
+                  className={`${inputCls} font-mono font-bold text-teal-700 dark:text-teal-400`}
+                />
+              </div>
+            </div>
+
+            {/* Clean Inline Permission Chips */}
+            <div className="flex flex-wrap gap-2 pt-0.5">
+              <button
+                type="button"
                 onClick={() => setNewShopAllowStorefront(!newShopAllowStorefront)}
-                className={`p-4 rounded-2xl border-2 transition-all cursor-pointer select-none flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer active:scale-[0.98] ${
                   newShopAllowStorefront
-                    ? 'bg-teal-50/80 dark:bg-teal-950/30 border-teal-400 dark:border-teal-500/50'
-                    : 'bg-slate-50/90 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-600 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
                 }`}
               >
-                <div className="flex items-start sm:items-center gap-3">
-                  <div
-                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
-                      newShopAllowStorefront
-                        ? 'bg-teal-600 text-white shadow-sm shadow-teal-500/30'
-                        : 'bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    <Globe className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <p className="text-sm font-extrabold text-slate-900 dark:text-white">
-                        ກຳນົດສິດການເປີດໃຊ້ &quot;ໜ້າຮ້ານອອນລາຍ&quot; (Online Storefront)
-                      </p>
-                      <span
-                        className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
-                          newShopAllowStorefront
-                            ? 'bg-emerald-500 text-white'
-                            : 'bg-slate-300 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        {newShopAllowStorefront ? '🛍️ ອະນຸຍາດໃຫ້ເປີດໜ້າຮ້ານອອນລາຍ' : '🚫 ບໍ່ອະນຸຍາດ (ໃຊ້ສະເພາະແອັບ PreOrder)'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      {newShopAllowStorefront
-                        ? 'ຮ້ານໃໝ່ນີ້ຈະສາມາດເປີດໜ້າຮ້ານອອນລາຍ ແລະ ສົ່ງລິ້ງໃຫ້ລູກຄ້າກົດສັ່ງຊື້ສິນຄ້າເອງໄດ້'
-                        : 'ຮ້ານໃໝ່ນີ້ຈະໃຊ້ໄດ້ສະເພາະແອັບບັນທຶກອໍເດີ PreOrder ເທົ່ານັ້ນ (ບໍ່ສາມາດເປີດໜ້າຮ້ານອອນລາຍໄດ້)'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-end gap-2 shrink-0">
-                  <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                    {newShopAllowStorefront ? 'ເປີດອະນຸຍາດ' : 'ປິດໄວ້'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setNewShopAllowStorefront(!newShopAllowStorefront);
-                    }}
-                    className={`relative w-13 h-7 rounded-full transition-colors duration-200 shrink-0 focus:outline-none ${
-                      newShopAllowStorefront ? 'bg-teal-600' : 'bg-slate-300 dark:bg-slate-600'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1 left-1 w-5 h-5 bg-white rounded-full shadow-xs transition-transform duration-200 ${
-                        newShopAllowStorefront ? 'translate-x-6' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              {/* Monthly Order Limit & Package Price Configuration */}
-              <div className="p-4 sm:p-5 rounded-2xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-500/30 space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                      <HardDrive className="w-4.5 h-4.5" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-extrabold text-slate-900 dark:text-white">
-                        ກຳນົດຈຳນວນອໍເດີ & ລາຄາລາຍເດືອນ
-                      </p>
-                      <p className="text-[11.5px] text-slate-500 dark:text-slate-400">
-                        ພິມຈຳນວນອໍເດີ ແລະ ລາຄາໄດ້ເລີຍ (ໃສ່ 0 = ບໍ່ຈຳກັດ)
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Quick Presets */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {ORDER_PLAN_PRESETS.map((preset) => {
-                    const isSel =
-                      newShopOrderLimit === preset.orders && newShopMonthlyPrice === preset.price;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          setNewShopOrderLimit(preset.orders);
-                          setNewShopMonthlyPrice(preset.price);
-                        }}
-                        className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer ${
-                          isSel
-                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs ring-2 ring-indigo-400/35'
-                            : 'bg-white dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
-                        }`}
-                      >
-                        <div className="text-xs font-extrabold">
-                          {preset.emoji} {preset.orders} ອໍເດີ
-                        </div>
-                        <div className={`text-[10.5px] mt-0.5 font-bold ${isSel ? 'text-indigo-100' : 'text-teal-600 dark:text-teal-400'}`}>
-                          {Number(preset.price).toLocaleString()} ₭/ເດືອນ
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Direct Order Limit & Monthly Price Inputs */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className={lbl}>📦 ຈຳນວນອໍເດີ / ເດືອນ</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="10"
-                      value={newShopOrderLimit}
-                      onChange={(e) => setNewShopOrderLimit(e.target.value)}
-                      placeholder="ເຊັ່ນ: 200"
-                      className={`${inputCls} font-mono font-bold`}
-                    />
-                  </div>
-
-                  <div>
-                    <label className={lbl}>💰 ລາຄາແພັກເກັດ / ເດືອນ (₭)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="1000"
-                      value={newShopMonthlyPrice}
-                      onChange={(e) => setNewShopMonthlyPrice(e.target.value)}
-                      placeholder="ເຊັ່ນ: 120000"
-                      className={`${inputCls} font-mono font-bold text-teal-700 dark:text-teal-400`}
-                    />
-                  </div>
-                </div>
-
-                <div className="px-3 py-2 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-indigo-200/60 dark:border-indigo-500/20 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                  <span>ພື້ນທີ່ຈັດເກັບອັດຕະໂນມັດ:</span>
-                  <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                    DB {autoStoragePreview.dbLimitMb} MB · ຮູບ {autoStoragePreview.imgLimitMb} MB
-                  </span>
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 flex items-center gap-3 text-xs text-emerald-800 dark:text-emerald-200">
-                <CheckCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span>
-                  <strong>ຮັບປະກັນແຍກຂໍ້ມູນ 100%:</strong> ຮ້ານຄ້າໃໝ່ຈະບໍ່ເຫັນອໍເດີເກົ່າ, ບໍ່ເຫັນພື້ນທີ່ຂອງຮ້ານຫຼັກ, ບໍ່ເຫັນກະເປົາເງິນ ແລະ ເລີ່ມຕົ້ນທີ່ 0% ທັງໝົດ.
+                <Globe className="w-3.5 h-3.5" />
+                <span>ໜ້າຮ້ານອອນລາຍ</span>
+                <span
+                  className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] ${
+                    newShopAllowStorefront
+                      ? 'bg-emerald-500 text-white'
+                      : 'bg-slate-200 dark:bg-slate-700 text-transparent'
+                  }`}
+                >
+                  ✓
                 </span>
-              </div>
+              </button>
 
-              <div className="flex justify-end pt-1">
-                <button
-                  type="submit"
-                  disabled={creatingShop || !newShopName.trim() || newShopPhone.trim().length < 8 || newShopPin.length < 4}
-                  className="inline-flex items-center justify-center gap-2 h-11 px-6 w-full sm:w-auto rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white text-sm font-black shadow-md shadow-teal-500/25 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer active:scale-95"
-                >
-                  {creatingShop ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>ກຳລັງສ້າງຮ້ານຄ້າໃໝ່...</span>
-                    </>
-                  ) : (
-                    <>
-                      <PlusCircle className="w-4 h-4" />
-                      <span>ສ້າງຮ້ານຄ້າໃໝ່ & ອະນຸມັດສິດເຂົ້າລະບົບ</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-
-            {/* Created Shop Credentials Box (Ready to copy & send via WhatsApp/Messenger) */}
-            {createdShopResult && (
-              <div className="mt-5 p-5 rounded-2xl bg-gradient-to-br from-emerald-50 via-teal-50 to-cyan-50 dark:from-emerald-950/40 dark:via-teal-950/30 dark:to-slate-900 border-2 border-emerald-400/70 dark:border-emerald-500/40 space-y-4">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-emerald-500 text-white flex items-center justify-center font-bold shadow-xs">
-                      🎉
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-black text-slate-900 dark:text-white">
-                        ສ້າງຮ້ານ &quot;{createdShopResult.shopName}&quot; ສຳເລັດຮຽບຮ້ອຍ!
-                      </h4>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        ກົດຄັດລອກຂໍ້ມູນດ້ານລຸ່ມເພື່ອສົ່ງໃຫ້ເຈົ້າຂອງຮ້ານໃໝ່ເຂົ້າສູ່ລະບົບໄດ້ທັນທີ
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs space-y-1.5 text-slate-800 dark:text-slate-200">
-                  <p>🏪 <strong>ຊື່ຮ້ານຄ້າ:</strong> {createdShopResult.shopName} (@{createdShopResult.shopSlug})</p>
-                  <p>🔗 <strong>ລິ້ງເຂົ້າແອັບຈັດການອໍເດີ:</strong> {adminAppUrl}</p>
-                  <p>📱 <strong>ເບີໂທເຂົ້າລະບົບ:</strong> 0{createdShopResult.phone}</p>
-                  <p>🔑 <strong>ລະຫັດ PIN ເຂົ້າລະບົບ:</strong> {createdShopResult.pin}</p>
-                  <p>📦 <strong>ແພັກເກັດ:</strong> {createdShopResult.monthlyOrderLimit > 0 ? `${createdShopResult.monthlyOrderLimit.toLocaleString()} ອໍເດີ/ເດືອນ` : 'ບໍ່ຈຳກັດອໍເດີ'}{createdShopResult.monthlyPriceLak > 0 ? ` · ${createdShopResult.monthlyPriceLak.toLocaleString()} ₭/ເດືອນ` : ''}</p>
-                  {createdShopResult.allowStorefront ? (
-                    <p className="text-teal-600 dark:text-teal-400">
-                      🛍️ <strong>ລິ້ງໜ້າຮ້ານອອນລາຍ:</strong> {getShopStorefrontUrl(createdShopResult.shopSlug)}
-                    </p>
-                  ) : (
-                    <p className="text-slate-500 dark:text-slate-400">
-                      🚫 <strong>ສິດໜ້າຮ້ານອອນລາຍ:</strong> ປິດໃຊ້ງານ (ໃຊ້ສະເພາະແອັບຈັດການອໍເດີ)
-                    </p>
-                  )}
-                </div>
-
+              {mode === 'invite' && (
                 <button
                   type="button"
-                  onClick={() => {
-                    const sfLine = createdShopResult.allowStorefront
-                      ? `\n🛍️ ລິ້ງໜ້າຮ້ານອອນລາຍ: ${getShopStorefrontUrl(createdShopResult.shopSlug)}`
-                      : '';
-                    const quotaLine = `\n📦 ແພັກເກັດ: ${createdShopResult.monthlyOrderLimit > 0 ? `${createdShopResult.monthlyOrderLimit.toLocaleString()} ອໍເດີ/ເດືອນ` : 'ບໍ່ຈຳກັດອໍເດີ'}${createdShopResult.monthlyPriceLak > 0 ? ` (${createdShopResult.monthlyPriceLak.toLocaleString()} ₭/ເດືອນ)` : ''}`;
-                    const msg = `🎉 ບັນຊີລະບົບຈັດການຮ້ານຄ້າ PreOrder ຂອງທ່ານພ້ອມໃຊ້ງານແລ້ວ!\n\n🏪 ຊື່ຮ້ານຄ້າ: ${createdShopResult.shopName}\n🔗 ລິ້ງເຂົ້າແອັບ: ${adminAppUrl}\n📱 ເບີໂທເຂົ້າລະບົບ: 0${createdShopResult.phone}\n🔑 ລະຫັດ PIN: ${createdShopResult.pin}${quotaLine}${sfLine}`;
-                    navigator.clipboard.writeText(msg);
-                    setCopiedNewCredentials(true);
-                    showToast('success', 'ຄັດລອກຂໍ້ມູນສຳລັບສົ່ງໃຫ້ເຈົ້າຂອງຮ້ານໃໝ່ແລ້ວ!');
-                    setTimeout(() => setCopiedNewCredentials(false), 3000);
-                  }}
-                  className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer active:scale-95"
+                  onClick={() => setAllowStockCatalog((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer active:scale-[0.98] ${
+                    allowStockCatalog
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-600 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                  }`}
                 >
-                  {copiedNewCredentials ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                  <span>
-                    {copiedNewCredentials
-                      ? 'ຄັດລອກຂໍ້ມູນທັງໝົດແລ້ວ! (ນຳໄປວາງສົ່ງໃນ WhatsApp / ແຊັດໄດ້ເລີຍ)'
-                      : '📋 ຄັດລອກລິ້ງແອັບ + ເບີໂທ + ລະຫັດ PIN ສົ່ງໃຫ້ເຈົ້າຂອງຮ້ານໃໝ່'}
+                  <Package className="w-3.5 h-3.5" />
+                  <span>ລິ້ງສິນຄ້າໃນສາງ</span>
+                  <span
+                    className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] ${
+                      allowStockCatalog
+                        ? 'bg-emerald-500 text-white'
+                        : 'bg-slate-200 dark:bg-slate-700 text-transparent'
+                    }`}
+                  >
+                    ✓
                   </span>
                 </button>
+              )}
+            </div>
+          </div>
 
-                <button
-                  type="button"
-                  onClick={() => navigateSettingsTab('shops')}
-                  className="w-full py-2.5 rounded-xl bg-slate-900/5 hover:bg-slate-900/10 dark:bg-white/10 dark:hover:bg-white/20 text-slate-800 dark:text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                >
-                  <Users className="w-4 h-4 text-teal-600" />
-                  <span>👉 ໄປທີ່ລາຍຊື່ບັນຊີຮ້ານຄ້າທັງໝົດ ({allShops.length} ຮ້ານ)</span>
-                </button>
+          {/* ── PRIMARY CTA BUTTON ── */}
+          {mode === 'invite' ? (
+            <button
+              type="submit"
+              disabled={creatingInvite}
+              className="w-full h-11 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white font-black text-sm shadow-md shadow-teal-600/20 flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.99] disabled:opacity-50"
+            >
+              {creatingInvite ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              <span>{creatingInvite ? 'ກຳລັງສ້າງ...' : 'ສ້າງລິ້ງເຊີນ (ໃຊ້ໄດ້ 1 ຄັ້ງ)'}</span>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={
+                creatingShop ||
+                !newShopName.trim() ||
+                newShopPhone.trim().length < 8 ||
+                newShopPin.length < 4
+              }
+              className="w-full h-11 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white font-black text-sm shadow-md shadow-teal-600/20 flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {creatingShop ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Zap className="w-4 h-4" />
+              )}
+              <span>{creatingShop ? 'ກຳລັງສ້າງ...' : 'ສ້າງຮ້ານຄ້າທັນທີ'}</span>
+            </button>
+          )}
+        </form>
+
+        {/* ── RESULT: Newly Created Invite Link ── */}
+        {mode === 'invite' && latestInvite && (
+          <div className="mx-4 sm:mx-5 mb-5 p-3.5 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>ລິ້ງພ້ອມສົ່ງແລ້ວ!</span>
+              </span>
+              <span className="text-[10.5px] font-bold text-emerald-600/80 dark:text-emerald-400">
+                {formatInvitePlan(latestInvite)}
+              </span>
+            </div>
+            <code className="block w-full text-xs font-mono font-bold break-all bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-800/60 px-3 py-2 rounded-xl text-slate-800 dark:text-emerald-200">
+              {buildInviteRegistrationUrl(adminAppUrl, latestInvite.token)}
+            </code>
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => void copyInviteLinkOnly(latestInvite)}
+                className="h-9 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95"
+              >
+                {copiedToken === latestInvite.token ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedToken === latestInvite.token ? 'ແລ້ວ!' : 'ລິ້ງ'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openWhatsAppInvite(latestInvite)}
+                className="h-9 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-white text-xs font-black flex items-center justify-center gap-1 cursor-pointer active:scale-95"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>WhatsApp</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void copyInviteShareMsg(latestInvite)}
+                className="h-9 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95"
+              >
+                {copiedShareToken === latestInvite.token ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedShareToken === latestInvite.token ? 'ແລ້ວ!' : 'ຂໍ້ຄວາມ'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ── RESULT: Newly Created Manual Shop ── */}
+        {mode === 'manual' && createdShopResult && (
+          <div className="mx-4 sm:mx-5 mb-5 p-3.5 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>ສ້າງ &quot;{createdShopResult.shopName}&quot; ສຳເລັດ!</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => navigateSettingsTab('shops')}
+                className="text-[11px] font-bold text-teal-700 dark:text-teal-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>{allShops.length} ຮ້ານ</span>
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200/70 dark:border-slate-700 font-mono text-[11.5px] space-y-1 text-slate-700 dark:text-slate-200">
+              <p>🔗 {displayAdminHost}</p>
+              <p>
+                📱 <strong>0{createdShopResult.phone}</strong> · 🔑{' '}
+                <strong>{createdShopResult.pin}</strong>
+              </p>
+              {createdShopResult.allowStorefront && (
+                <p className="text-teal-600 dark:text-teal-400 break-all">
+                  🛍️ {getShopStorefrontUrl(createdShopResult.shopSlug)}
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => void copyManualCredentials()}
+                className="h-10 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+              >
+                {copiedNewCredentials ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedNewCredentials ? 'ຄັດລອກແລ້ວ!' : 'ຄັດລອກຂໍ້ມູນ'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={openWhatsAppManual}
+                className="h-10 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>ສົ່ງ WhatsApp</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ═══ SLIM 1-ROW APP LINK BAR ═══ */}
+      <div className="px-4 py-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 shadow-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-7 h-7 rounded-lg bg-teal-500/10 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+            <Link2 className="w-3.5 h-3.5" />
+          </span>
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold text-slate-400 leading-none">ລິ້ງເຂົ້າແອັບ</p>
+            <p className="text-xs font-mono font-bold text-slate-700 dark:text-slate-200 truncate mt-0.5">
+              {displayAdminHost}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            void copyToClipboard(adminAppUrl).then((ok) => {
+              if (!ok) return;
+              setCopiedAppLink(true);
+              showToast('success', 'ຄັດລອກລິ້ງແອັບແລ້ວ!');
+              setTimeout(() => setCopiedAppLink(false), 2200);
+            });
+          }}
+          className="px-3 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95"
+        >
+          {copiedAppLink ? (
+            <Check className="w-3.5 h-3.5 text-emerald-500" />
+          ) : (
+            <Copy className="w-3.5 h-3.5" />
+          )}
+          <span>{copiedAppLink ? 'ແລ້ວ' : 'ຄັດລອກ'}</span>
+        </button>
+      </div>
+
+      {/* ═══ COLLAPSIBLE INVITE HISTORY DRAWER ═══ */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setHistoryOpen((v) => !v)}
+          className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Clock className="w-4 h-4 text-slate-400 shrink-0" />
+            <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
+              ປະຫວັດລິ້ງເຊີນ ({invites.length})
+            </span>
+            {pendingCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 text-[10.5px] font-black">
+                ລໍຖ້າ {pendingCount}
+              </span>
+            )}
+          </div>
+          <ChevronDown
+            className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
+              historyOpen ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
+
+        {historyOpen && (
+          <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            {/* Compact Filter Pills + Refresh */}
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: 'all', label: 'ທັງໝົດ' },
+                    { id: 'pending', label: `ລໍຖ້າ (${pendingCount})` },
+                    { id: 'used', label: 'ໃຊ້ແລ້ວ' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setHistoryFilter(f.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                      historyFilter === f.id
+                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadInvites()}
+                disabled={loadingInvites}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-teal-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                title="ໂຫຼດໃໝ່"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingInvites ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            {filteredInvites.length === 0 ? (
+              <p className="text-xs text-slate-400 text-center py-4">ບໍ່ມີລາຍການ</p>
+            ) : (
+              <div className="space-y-2 max-h-[300px] overflow-y-auto pr-0.5">
+                {filteredInvites.map((inv) => {
+                  const isPending = inv.status === 'pending';
+                  const isUsed = inv.status === 'used';
+                  return (
+                    <div
+                      key={inv.token}
+                      className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {isPending && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-teal-500/15 text-teal-700 dark:text-teal-300 text-[10px] font-black">
+                              ລໍຖ້າ
+                            </span>
+                          )}
+                          {isUsed && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
+                              <CheckCircle2 className="w-2.5 h-2.5" /> ໃຊ້ແລ້ວ
+                            </span>
+                          )}
+                          {inv.status === 'revoked' && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[10px] font-black">
+                              <XCircle className="w-2.5 h-2.5" /> ຍົກເລີກ
+                            </span>
+                          )}
+                          {inv.status === 'expired' && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-slate-200 dark:bg-slate-700 text-slate-500 text-[10px] font-bold">
+                              ໝົດອາຍຸ
+                            </span>
+                          )}
+                          <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                            {inv.note || (isUsed && inv.usedShopSlug ? `@${inv.usedShopSlug}` : 'ລິ້ງເຊີນ')}
+                          </span>
+                        </div>
+
+                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 flex items-center flex-wrap gap-x-2">
+                          <span>{formatInvitePlan(inv)}</span>
+                          {inv.allowStorefront && <span>· 🛍️ ໜ້າຮ້ານ</span>}
+                          <span>· ໝົດ {formatExpiry(inv.expiresAt)}</span>
+                        </div>
+
+                        {isUsed && inv.usedByEmail && (
+                          <div className="text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1 truncate">
+                            <Mail className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{inv.usedByEmail}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {isPending && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void copyInviteLinkOnly(inv)}
+                            className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer"
+                            title="ຄັດລອກລິ້ງ"
+                          >
+                            {copiedToken === inv.token ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            <span>ລິ້ງ</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openWhatsAppInvite(inv)}
+                            className="w-8 h-8 rounded-lg bg-[#25D366] hover:bg-[#20bd5a] text-white flex items-center justify-center cursor-pointer"
+                            title="ສົ່ງ WhatsApp"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleRevoke(inv.token)}
+                            disabled={revokingToken === inv.token}
+                            className="w-8 h-8 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center cursor-pointer disabled:opacity-50"
+                            title="ຍົກເລີກ"
+                          >
+                            {revokingToken === inv.token ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Ban className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
-          </SettingSection>
-        </div>
-      )}
-    </>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
