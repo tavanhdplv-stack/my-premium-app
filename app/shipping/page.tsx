@@ -938,58 +938,46 @@ function ShippingContent() {
         : `https://api.whatsapp.com/send?text=${encodeURIComponent(waTextToCopy)}`);
 
     return (
-      <div className="min-h-screen bg-gradient-to-b from-emerald-50/50 via-slate-50 to-slate-100 py-6 px-3 sm:px-6 flex flex-col items-center justify-center">
-        <div className="max-w-lg w-full bg-white rounded-[28px] p-6 sm:p-8 shadow-xl border border-emerald-100 flex flex-col gap-5 relative overflow-hidden">
-          <div className="absolute top-0 inset-x-0 h-2 bg-gradient-to-r from-emerald-400 to-teal-500" />
+      <div className="min-h-screen bg-gradient-to-b from-emerald-50/50 via-slate-50 to-slate-100 py-5 px-3 sm:px-6 flex flex-col items-center justify-center">
+        <div className="max-w-md w-full bg-white rounded-[26px] p-5 sm:p-6 shadow-xl border border-emerald-100/90 flex flex-col gap-4 relative overflow-hidden">
+          <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-emerald-400 to-teal-500" />
 
-          {/* Success Header */}
-          <div className="flex flex-col items-center text-center gap-2 pt-2">
-            <div className="relative">
-              <div className="w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center shadow-sm overflow-hidden border-2 border-emerald-200">
+          {/* Compact Success Header */}
+          <div className="flex flex-col items-center text-center gap-1.5 pt-1">
+            <div className="relative mb-0.5">
+              <div className="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-xs overflow-hidden border border-emerald-200">
                 {shopLogo ? (
                   <img src={shopLogo} alt={shopName || 'Shop Logo'} className="w-full h-full object-cover" />
                 ) : (
-                  <CheckCircle2 className="w-9 h-9 stroke-[2.5]" />
+                  <CheckCircle2 className="w-8 h-8 stroke-[2.5]" />
                 )}
               </div>
               {shopLogo && (
-                <div className="absolute -bottom-1 -right-1 w-6 h-6 bg-emerald-500 text-white rounded-full flex items-center justify-center border-2 border-white shadow-xs">
-                  <CheckCircle2 className="w-4 h-4 stroke-[3]" />
+                <div className="absolute -bottom-1 -right-1 w-5 h-5 bg-emerald-500 text-white rounded-full flex items-center justify-center border-2 border-white shadow-xs">
+                  <CheckCircle2 className="w-3.5 h-3.5 stroke-[3]" />
                 </div>
               )}
             </div>
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-              ບັນທຶກຂໍ້ມູນຈັດສົ່ງສຳເລັດ!
+            <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
+              ບັນທຶກທີ່ຢູ່ສຳເລັດ!
             </h1>
-            <p className="text-xs sm:text-sm text-slate-500 leading-relaxed max-w-sm">
-              {shopName || 'ທາງຮ້ານ'} ໄດ້ຮັບຂໍ້ມູນຈັດສົ່ງຂອງທ່ານຮຽບຮ້ອຍແລ້ວ ຈະດຳເນີນການຈັດສົ່ງຕາມທີ່ຢູ່ນີ້💗
+            <p className="text-xs font-semibold text-slate-400">
+              {shopName || 'ທາງຮ້ານ'}
             </p>
           </div>
 
-          {/* WhatsApp Direct Action Banner */}
-          <div className="bg-gradient-to-br from-emerald-50 via-teal-50/60 to-emerald-100/50 border-2 border-emerald-500/30 rounded-2xl p-4 sm:p-5 flex flex-col items-center gap-3 text-center shadow-sm">
-            <div className="flex items-center gap-2 text-[#128C7E] font-black text-sm sm:text-base">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping inline-block" />
-              <span>ສົ່ງແຈ້ງເຕືອນຫາແມ່ຄ້າຜ່ານ WhatsApp</span>
-            </div>
-            <p className="text-xs text-slate-600 max-w-sm leading-relaxed">
-              ລະບົບໄດ້ບັນທຶກທີ່ຢູ່ແລ້ວ ແລະ ກຳລັງເປີດ WhatsApp ສົ່ງຫາເບີແມ່ຄ້າ
-              {effectiveShopPhone ? <> (<strong>{effectiveShopPhone}</strong>)</> : null} ຫາກລະບົບບໍ່ເປີດອັດຕະໂນມັດ ກະລຸນາກົດປຸ່ມສີຂຽວຂ້າງລຸ່ມ:
-            </p>
-
-            {/* Compact Green WhatsApp Button */}
+          {/* Sleek WhatsApp + Copy Action Row */}
+          <div className="flex items-center gap-2">
             <a
               href={waUrlToUse}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] active:scale-95 text-white font-extrabold text-[12.5px] sm:text-[13px] shadow-md shadow-[#25D366]/25 transition-all cursor-pointer border border-[#25D366]"
+              className="flex-1 inline-flex items-center justify-center gap-2 h-11 px-4 rounded-2xl bg-[#25D366] hover:bg-[#20bd5a] active:scale-[0.98] text-white font-extrabold text-[13px] shadow-md shadow-[#25D366]/20 transition-all cursor-pointer"
             >
               <WhatsAppIcon className="w-4 h-4 fill-white shrink-0" />
-              <span>ສົ່ງຂໍ້ຄວາມຫາ WhatsApp ແມ່ຄ້າ</span>
-              <ExternalLink className="w-3.5 h-3.5 text-white/80 shrink-0" />
+              <span>ສົ່ງຫາ WhatsApp ຮ້ານ</span>
             </a>
 
-            {/* Secondary Copy Text Button */}
             <button
               type="button"
               onClick={() => {
@@ -997,73 +985,80 @@ function ShippingContent() {
                 setCopiedMsg(true);
                 setTimeout(() => setCopiedMsg(false), 2000);
               }}
-              className="inline-flex items-center gap-1.5 text-xs text-emerald-800 hover:text-emerald-950 font-bold bg-white/80 hover:bg-white px-3 py-1.5 rounded-lg border border-emerald-200 transition-all cursor-pointer shadow-2xs mt-0.5"
+              className="inline-flex items-center justify-center gap-1.5 h-11 px-3.5 rounded-2xl bg-slate-100 hover:bg-slate-200/80 active:scale-[0.98] text-slate-700 font-bold text-xs transition-all cursor-pointer shrink-0"
+              title="ຄັດລອກຂໍ້ຄວາມ"
             >
-              <Copy className="w-3.5 h-3.5 text-emerald-700" />
-              <span>{copiedMsg ? 'ຄັດລອກຂໍ້ຄວາມແລ້ວ! ✅' : 'ຄັດລອກຂໍ້ຄວາມສຳຮອງ'}</span>
+              <Copy className="w-3.5 h-3.5 text-slate-600" />
+              <span>{copiedMsg ? 'ແລ້ວ ✓' : 'ຄັດລອກ'}</span>
             </button>
           </div>
 
-          {/* Submitted Info Card */}
-          <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/80 flex flex-col gap-3 text-xs sm:text-sm">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-200">
-              <span className="text-slate-500 font-semibold">ຜູ້ຮັບສິນຄ້າ:</span>
-              <span className="font-bold text-slate-900">{order.customer_name}</span>
+          {/* Compact Submitted Info Card */}
+          <div className="bg-slate-50/90 rounded-2xl px-4 py-1.5 border border-slate-200/70 divide-y divide-slate-200/70 text-xs sm:text-[13px]">
+            <div className="flex items-center justify-between gap-3 py-2.5">
+              <span className="text-slate-500 font-medium shrink-0">ຜູ້ຮັບ</span>
+              <span className="font-bold text-slate-900 text-right truncate">{order.customer_name}</span>
             </div>
 
-            <div className="flex items-center justify-between pb-2 border-b border-slate-200">
-              <span className="text-slate-500 font-semibold">ບໍລິສັດຂົນສົ່ງ:</span>
-              <span className="font-extrabold text-emerald-800 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200 flex items-center gap-2">
+            <div className="flex items-center justify-between gap-3 py-2.5">
+              <span className="text-slate-500 font-medium shrink-0">ເບີໂທ</span>
+              <span className="font-mono font-bold text-slate-900">
+                {customerPhone ? normalizeLaoPhone(customerPhone) : normalizeLaoPhone(order.phone)}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-2.5">
+              <span className="text-slate-500 font-medium shrink-0">ຂົນສົ່ງ</span>
+              <span className="font-extrabold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-xl border border-emerald-200/80 inline-flex items-center gap-1.5">
                 <img
                   src={transport === 'ອານຸສິດ' ? '/anousith_logo.png' : '/hal_logo_official.jpg'}
                   alt={transport}
-                  className={`w-5 h-5 ${transport === 'ຮຸ່ງອາລຸນ' ? 'object-cover rounded-md' : 'object-contain'}`}
+                  className={`w-4 h-4 ${transport === 'ຮຸ່ງອາລຸນ' ? 'object-cover rounded-sm' : 'object-contain'}`}
                 />
                 <span>{transport}</span>
               </span>
             </div>
 
-            <div className="flex flex-col gap-1 pb-2 border-b border-slate-200">
-              <span className="text-slate-500 font-semibold">ທີ່ຢູ່ຈັດສົ່ງ:</span>
-              <span className="font-bold text-slate-800 leading-relaxed">
-                ບ້ານ/ສາຂາ {village}, ເມືອງ {district}, ແຂວງ {province}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500 font-semibold">ເບີໂທຕິດຕໍ່:</span>
-              <span className="font-mono font-bold text-slate-900">
-                {customerPhone ? normalizeLaoPhone(customerPhone) : normalizeLaoPhone(order.phone)}
+            <div className="flex items-start justify-between gap-4 py-2.5">
+              <span className="text-slate-500 font-medium shrink-0">ທີ່ຢູ່</span>
+              <span className="font-bold text-slate-800 text-right leading-snug">
+                {village}, {district}, {province}
               </span>
             </div>
           </div>
 
-          {/* COD Notice */}
-          <div className="bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/80 rounded-2xl p-4 text-center flex flex-col gap-1">
-            <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wider">
-              {remainingAfterClaim > 0 ? 'ຍອດຄ້າງຈ່າຍປາຍທາງ (COD)' : 'ສະຖານະການຊຳລະເງິນ'}
-            </span>
-            {remainingAfterClaim > 0 ? (
-              <>
-                <span className="text-2xl font-black text-amber-700 font-mono tabular-nums">
+          {/* Compact COD Strip */}
+          <div
+            className={`rounded-2xl px-4 py-3 border ${
+              remainingAfterClaim > 0
+                ? 'bg-amber-50/90 border-amber-200/70'
+                : 'bg-emerald-50/80 border-emerald-200/70'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`text-xs font-bold ${
+                  remainingAfterClaim > 0 ? 'text-amber-800' : 'text-emerald-800'
+                }`}
+              >
+                {remainingAfterClaim > 0 ? 'ຍອດປາຍທາງ (COD)' : 'ການຊຳລະເງິນ'}
+              </span>
+              {remainingAfterClaim > 0 ? (
+                <span className="text-lg font-black text-amber-700 font-mono tabular-nums">
                   {remainingAfterClaim.toLocaleString()} ₭
                 </span>
-                <span className="text-[11px] text-amber-600">
-                  ກະລຸນາກຽມເງິນພໍດີກັບຍອດນີ້ໃນມື້ຮັບເຄື່ອງນ່າ
+              ) : (
+                <span className="text-sm font-black text-emerald-700">
+                  ຊຳລະຄົບແລ້ວ ✓
                 </span>
-              </>
-            ) : (
-              <span className="text-lg font-black text-emerald-700">
-                0 ₭ • ຊຳລະຄົບແລ້ວ ✅
-              </span>
-            )}
+              )}
+            </div>
+
             {order.depositClaim && order.depositClaim.amount > 0 && (
-              <div className="mt-2 pt-2 border-t border-amber-200/80 flex flex-col items-center gap-1.5">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/90 border border-amber-300 text-amber-800 text-[11px] font-extrabold">
-                  <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                  <span>
-                    ໂອນມັດຈຳແລ້ວ: {order.depositClaim.amount.toLocaleString()} ₭ (ລໍຖ້າທາງຮ້ານກວດສອບ)
-                  </span>
+              <div className="mt-2 pt-2 border-t border-amber-200/60 flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1 text-amber-800 font-bold">
+                  <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                  <span>ມັດຈຳແລ້ວ {order.depositClaim.amount.toLocaleString()} ₭</span>
                 </span>
                 {order.depositClaim.slipUrl && (
                   <button
@@ -1075,26 +1070,26 @@ function ShippingContent() {
                         subtitle: `${order.depositClaim!.amount.toLocaleString()} ₭`,
                       })
                     }
-                    className="text-[11px] font-bold text-emerald-700 underline underline-offset-2 cursor-pointer"
+                    className="font-bold text-emerald-700 underline underline-offset-2 cursor-pointer shrink-0"
                   >
-                    ເບິ່ງຮູບສະລິບທີ່ແນບໄວ້
+                    ເບິ່ງສະລິບ
                   </button>
                 )}
               </div>
             )}
           </div>
 
-          {/* Back button to edit shipping address (deposit remains locked once submitted) */}
+          {/* Minimal Back button to edit shipping address */}
           <button
             type="button"
             onClick={() => {
               setSubmitted(false);
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="w-full py-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-98 text-slate-700 font-extrabold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-2xs"
+            className="w-full py-2.5 rounded-xl border border-slate-200/80 bg-white hover:bg-slate-50 active:scale-[0.99] text-slate-600 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>ກັບໄປແກ້ໄຂທີ່ຢູ່</span>
+            <span>ແກ້ໄຂທີ່ຢູ່</span>
           </button>
         </div>
       </div>
