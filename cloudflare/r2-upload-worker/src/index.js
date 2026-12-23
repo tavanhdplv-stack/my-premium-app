@@ -23,6 +23,8 @@ const ALLOWED_AI_MODELS = new Set(['gpt-4o-mini', 'gpt-4.1-mini']);
 const MAX_AI_TOKENS = 2000;
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB (authenticated upload)
 const MAX_PUBLIC_BYTES = 5 * 1024 * 1024; // 5 MB (public slip upload)
+const MAX_ARCHIVE_BATCH = 100;
+const D1_FREE_TIER_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB free tier
 
 const rateLimitStore = new Map();
 
@@ -715,6 +717,338 @@ export default {
       } catch (err) {
         console.error(JSON.stringify({ event: 'upload_public_error', shop: shopId, msg: String(err?.message || err) }));
         return jsonResponse({ ok: false, error: 'Upload failed' }, 500, corsHeaders);
+      }
+    }
+
+    // ── Cloudflare D1 Hybrid Archive Endpoints (strict JWT + claims.shop_id isolation) ──
+    if (request.method === 'GET' && url.pathname === '/archive/stats') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+
+      const auth = await verifySessionJwt(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
+        return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
+      }
+      if (!env.ARCHIVE_DB) {
+        return jsonResponse({ ok: false, error: 'Archive database not configured' }, 503, corsHeaders);
+      }
+
+      const rl = checkRateLimit(request, `archive_stats:${auth.claims.shop_id}`, 60, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      try {
+        const shopId = auth.claims.shop_id;
+        const row = await env.ARCHIVE_DB.prepare(
+          `SELECT
+             COUNT(*) AS total_orders,
+             COALESCE(SUM(LENGTH(payload_json)), 0) AS payload_bytes,
+             MIN(order_date) AS oldest_order_date,
+             MAX(order_date) AS newest_order_date,
+             MAX(archived_at) AS last_archived_at
+           FROM archived_orders
+           WHERE shop_id = ?`
+        )
+          .bind(shopId)
+          .first();
+
+        const totalOrders = Number(row?.total_orders || 0);
+        const payloadBytes = Number(row?.payload_bytes || 0);
+        const estimatedBytes = payloadBytes + totalOrders * 256;
+
+        return jsonResponse(
+          {
+            ok: true,
+            shop_id: shopId,
+            totalOrders,
+            payloadBytes,
+            estimatedBytes,
+            oldestOrderDate: row?.oldest_order_date || null,
+            newestOrderDate: row?.newest_order_date || null,
+            lastArchivedAt: row?.last_archived_at || null,
+            freeTierLimitBytes: D1_FREE_TIER_BYTES,
+          },
+          200,
+          corsHeaders
+        );
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'archive_stats_error', shop: auth.claims.shop_id, msg: String(err?.message || err) }));
+        return jsonResponse({ ok: false, error: 'Archive stats lookup failed' }, 500, corsHeaders);
+      }
+    }
+
+    if (request.method === 'GET' && url.pathname === '/archive/orders') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+
+      const auth = await verifySessionJwt(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
+        return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
+      }
+      if (!env.ARCHIVE_DB) {
+        return jsonResponse({ ok: false, error: 'Archive database not configured' }, 503, corsHeaders);
+      }
+
+      const rl = checkRateLimit(request, `archive_read:${auth.claims.shop_id}`, 60, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      try {
+        const shopId = auth.claims.shop_id;
+        const rawQuery = (url.searchParams.get('q') || '').trim().slice(0, 100);
+        const parsedLimit = Number(url.searchParams.get('limit'));
+        const limit = Number.isFinite(parsedLimit)
+          ? Math.min(100, Math.max(1, Math.round(parsedLimit)))
+          : 30;
+        const parsedOffset = Number(url.searchParams.get('offset'));
+        const offset = Number.isFinite(parsedOffset) ? Math.max(0, Math.round(parsedOffset)) : 0;
+
+        let total = 0;
+        let rows = [];
+
+        if (rawQuery) {
+          const like = `%${rawQuery.toLowerCase()}%`;
+          const countRow = await env.ARCHIVE_DB.prepare(
+            `SELECT COUNT(*) AS total
+             FROM archived_orders
+             WHERE shop_id = ?
+               AND (
+                 LOWER(COALESCE(customer_name, '')) LIKE ?
+                 OR LOWER(COALESCE(phone, '')) LIKE ?
+                 OR LOWER(COALESCE(customer_phone, '')) LIKE ?
+                 OR LOWER(id) LIKE ?
+               )`
+          )
+            .bind(shopId, like, like, like, like)
+            .first();
+          total = Number(countRow?.total || 0);
+
+          const listRes = await env.ARCHIVE_DB.prepare(
+            `SELECT id, shop_id, customer_name, phone, customer_phone, status, order_date,
+                    total_sales, total_cost, total_profit, deposit, payload_json, archived_at
+             FROM archived_orders
+             WHERE shop_id = ?
+               AND (
+                 LOWER(COALESCE(customer_name, '')) LIKE ?
+                 OR LOWER(COALESCE(phone, '')) LIKE ?
+                 OR LOWER(COALESCE(customer_phone, '')) LIKE ?
+                 OR LOWER(id) LIKE ?
+               )
+             ORDER BY COALESCE(order_date, archived_at) DESC, archived_at DESC
+             LIMIT ? OFFSET ?`
+          )
+            .bind(shopId, like, like, like, like, limit, offset)
+            .all();
+          rows = Array.isArray(listRes?.results) ? listRes.results : [];
+        } else {
+          const countRow = await env.ARCHIVE_DB.prepare(
+            `SELECT COUNT(*) AS total FROM archived_orders WHERE shop_id = ?`
+          )
+            .bind(shopId)
+            .first();
+          total = Number(countRow?.total || 0);
+
+          const listRes = await env.ARCHIVE_DB.prepare(
+            `SELECT id, shop_id, customer_name, phone, customer_phone, status, order_date,
+                    total_sales, total_cost, total_profit, deposit, payload_json, archived_at
+             FROM archived_orders
+             WHERE shop_id = ?
+             ORDER BY COALESCE(order_date, archived_at) DESC, archived_at DESC
+             LIMIT ? OFFSET ?`
+          )
+            .bind(shopId, limit, offset)
+            .all();
+          rows = Array.isArray(listRes?.results) ? listRes.results : [];
+        }
+
+        const orders = rows.map((r) => {
+          let payload = null;
+          try {
+            payload = typeof r.payload_json === 'string' ? JSON.parse(r.payload_json) : null;
+          } catch {
+            payload = null;
+          }
+          return {
+            ...(payload && typeof payload === 'object' ? payload : {}),
+            id: r.id,
+            shop_id: r.shop_id,
+            customer_name: r.customer_name ?? payload?.customer_name ?? '',
+            phone: r.phone ?? payload?.phone ?? '',
+            customer_phone: r.customer_phone ?? payload?.customer_phone ?? '',
+            status: r.status ?? payload?.status ?? '',
+            order_date: r.order_date ?? payload?.order_date ?? '',
+            total_sales: Number(r.total_sales ?? payload?.total_sales ?? 0),
+            total_cost: Number(r.total_cost ?? payload?.total_cost ?? 0),
+            total_profit: Number(r.total_profit ?? payload?.total_profit ?? 0),
+            deposit: Number(r.deposit ?? payload?.deposit ?? 0),
+            archived_at: r.archived_at,
+          };
+        });
+
+        return jsonResponse(
+          {
+            ok: true,
+            shop_id: shopId,
+            total,
+            limit,
+            offset,
+            hasMore: offset + orders.length < total,
+            orders,
+          },
+          200,
+          corsHeaders
+        );
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'archive_list_error', shop: auth.claims.shop_id, msg: String(err?.message || err) }));
+        return jsonResponse({ ok: false, error: 'Archive query failed' }, 500, corsHeaders);
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/archive/orders') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+
+      const auth = await verifySessionJwt(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (!['primary_admin', 'shop_owner'].includes(auth.claims.app_role || '')) {
+        return jsonResponse({ ok: false, error: 'Insufficient permissions: shop owner required' }, 403, corsHeaders);
+      }
+      if (!env.ARCHIVE_DB) {
+        return jsonResponse({ ok: false, error: 'Archive database not configured' }, 503, corsHeaders);
+      }
+
+      const rl = checkRateLimit(request, `archive_write:${auth.claims.shop_id}`, 40, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      try {
+        const body = await request.json();
+        const inputOrders = Array.isArray(body?.orders) ? body.orders : null;
+        if (!inputOrders || inputOrders.length === 0) {
+          return jsonResponse({ ok: false, error: 'Missing non-empty orders array' }, 400, corsHeaders);
+        }
+        if (inputOrders.length > MAX_ARCHIVE_BATCH) {
+          return jsonResponse(
+            { ok: false, error: `Batch exceeds maximum of ${MAX_ARCHIVE_BATCH} orders` },
+            400,
+            corsHeaders
+          );
+        }
+
+        const shopId = auth.claims.shop_id;
+        const archivedAt = new Date().toISOString();
+        const insertSql = `INSERT OR REPLACE INTO archived_orders (
+          id, shop_id, customer_name, phone, customer_phone, status, order_date,
+          total_sales, total_cost, total_profit, deposit, payload_json, archived_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+        const statements = [];
+        const archivedIds = [];
+        const seenIds = new Set();
+
+        for (const rawOrder of inputOrders) {
+          if (!rawOrder || typeof rawOrder !== 'object') {
+            return jsonResponse({ ok: false, error: 'Invalid order entry in batch' }, 400, corsHeaders);
+          }
+          const id = String(rawOrder.id || '').trim();
+          if (!id || id.length > 120) {
+            return jsonResponse({ ok: false, error: 'Each order must include a valid id' }, 400, corsHeaders);
+          }
+          if (seenIds.has(id)) continue;
+          seenIds.add(id);
+
+          // Force tenant isolation: always overwrite shop_id with JWT claims.shop_id
+          const scopedPayload = { ...rawOrder, id, shop_id: shopId };
+          const payloadJson = JSON.stringify(scopedPayload);
+          if (payloadJson.length > 512 * 1024) {
+            return jsonResponse({ ok: false, error: `Order ${id} payload exceeds 512KB limit` }, 413, corsHeaders);
+          }
+
+          const toNum = (v) => {
+            const n = Number(v);
+            return Number.isFinite(n) ? n : 0;
+          };
+
+          const orderDate = String(rawOrder.order_date || rawOrder.created_at || '').trim() || null;
+
+          statements.push(
+            env.ARCHIVE_DB.prepare(insertSql).bind(
+              id,
+              shopId,
+              String(rawOrder.customer_name || '').trim() || null,
+              String(rawOrder.phone || '').trim() || null,
+              String(rawOrder.customer_phone || '').trim() || null,
+              String(rawOrder.status || '').trim() || null,
+              orderDate,
+              toNum(rawOrder.total_sales ?? rawOrder.price),
+              toNum(rawOrder.total_cost),
+              toNum(rawOrder.total_profit),
+              toNum(rawOrder.deposit),
+              payloadJson,
+              archivedAt
+            )
+          );
+          archivedIds.push(id);
+        }
+
+        const results = await env.ARCHIVE_DB.batch(statements);
+        if (!Array.isArray(results) || results.length !== statements.length) {
+          return jsonResponse({ ok: false, error: 'Incomplete D1 batch write' }, 500, corsHeaders);
+        }
+        for (const r of results) {
+          if (r && r.success === false) {
+            return jsonResponse({ ok: false, error: 'D1 batch statement failed' }, 500, corsHeaders);
+          }
+        }
+
+        console.log(
+          JSON.stringify({
+            event: 'archive_orders_success',
+            shop: shopId,
+            count: archivedIds.length,
+          })
+        );
+
+        return jsonResponse(
+          {
+            ok: true,
+            shop_id: shopId,
+            archived: archivedIds.length,
+            archivedIds,
+            archivedAt,
+          },
+          200,
+          corsHeaders
+        );
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'archive_write_error', shop: auth.claims.shop_id, msg: String(err?.message || err) }));
+        return jsonResponse({ ok: false, error: 'Archive write failed' }, 500, corsHeaders);
       }
     }
 

@@ -15,6 +15,12 @@ enabled = true
 binding = "IMAGES_BUCKET"
 bucket_name = "preorder-images"
 
+[[d1_databases]]
+binding = "ARCHIVE_DB"
+database_name = "preorder-archive"
+database_id = "6eaa5942-50e6-4c47-99b0-1536f6317eb4"
+migrations_dir = "migrations"
+
 [vars]
 PUBLIC_URL = "https://pub-1888cf4e11cb486781c3f90e3a3f38a3.r2.dev"
 ALLOWED_ORIGINS = "https://myshop-preorder.web.app,https://myshop-preorder.firebaseapp.com,https://namfon-shop.web.app,https://namfon-shop.firebaseapp.com,https://*.lao-preoder.pages.dev,https://*.lao-preoder-shop.pages.dev"

@@ -14,6 +14,7 @@ import {
   Crown,
 } from 'lucide-react';
 import SecurityBackupCard from '@/app/components/SecurityBackupCard';
+import ArchiveStorageCard from './ArchiveStorageCard';
 import { logoutAdmin, returnToPrimaryAdmin } from '@/app/components/PhoneAuth';
 import { card, inputCls, lbl, primaryBtn, SettingSection } from './orderSettingsUi';
 import type { OrderSettingsCtx } from './useOrderSettingsState';
@@ -272,7 +273,10 @@ export function SettingsSecurityTab({ ctx }: { ctx: OrderSettingsCtx }) {
 
           {/* Card 4: Security Shield & 1-Click Cloud Backup */}
           {(activeTab === 'security' || activeTab === 'backup') && (
-            <SecurityBackupCard shopSlug={shopSlug || 'namfon'} isPrimaryAdmin={shopSlug === 'namfon'} />
+            <>
+              <ArchiveStorageCard shopSlug={shopSlug || 'namfon'} />
+              <SecurityBackupCard shopSlug={shopSlug || 'namfon'} isPrimaryAdmin={shopSlug === 'namfon'} />
+            </>
           )}
         </div>
       )}
