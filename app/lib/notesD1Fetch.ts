@@ -17,6 +17,8 @@ const STOREFRONT_TABLES = new Set(['stocks', 'storefront_products', 'storefront_
 const FINANCE_BRANCH_TABLES = new Set(['wallets', 'transactions', 'lao_transport_branches']);
 const ORDER_TABLES = new Set(['orders', 'storefront_orders']);
 const PUBLIC_STOREFRONT_RPCS = new Set(['get_public_stock_catalog', 'get_public_shop_profile']);
+const PUBLIC_ORDER_READ_RPCS = new Set(['get_public_order', 'get_public_order_by_code']);
+const PUBLIC_ORDER_WRITE_RPCS = new Set(['update_public_shipping', 'update_public_order_items']);
 
 let cfCoreUnavailableUntil = 0;
 
@@ -46,7 +48,11 @@ export function matchCoreRestTarget(
   const cleanPath = url.pathname.replace(/\/+$/, '');
   if (cleanPath.startsWith('/rest/v1/rpc/')) {
     const fn = cleanPath.slice('/rest/v1/rpc/'.length);
-    if (PUBLIC_STOREFRONT_RPCS.has(fn)) {
+    if (
+      PUBLIC_STOREFRONT_RPCS.has(fn) ||
+      PUBLIC_ORDER_READ_RPCS.has(fn) ||
+      PUBLIC_ORDER_WRITE_RPCS.has(fn)
+    ) {
       return { kind: 'rpc', fn, url };
     }
     return null;
@@ -123,9 +129,48 @@ export async function handleCoreFetchWithCloudflareD1(
   const ordersPrimary =
     options?.ordersPrimaryOverride !== undefined ? options.ordersPrimaryOverride : FLAGS.ordersPrimary;
 
-  // ── A. Public Storefront / Stock Catalog RPCs -> Cloudflare Edge Worker + D1 ─
+  // ── A. Public RPCs (Storefront / Stock Catalog / Customer Order Read & Write Mirror) ─
   if (target.kind === 'rpc') {
-    if (!storefrontEnabled || Date.now() < cfCoreUnavailableUntil) {
+    // A1. Public customer order write RPCs -> Supabase first + token-verified D1 mirror + Realtime broadcast
+    if (PUBLIC_ORDER_WRITE_RPCS.has(target.fn)) {
+      if (!ordersDualWrite && !ordersPrimary) return passThrough();
+      const supaRes = await passThrough();
+      if (supaRes.ok && typeof init?.body === 'string') {
+        try {
+          const reqBody = JSON.parse(init.body) as Record<string, unknown>;
+          const resJson = (await supaRes.clone().json().catch(() => null)) as Record<string, unknown> | null;
+          const orderId = String(reqBody.p_order_id || '').trim();
+          const token = String(reqBody.p_token || '').trim();
+          if (orderId) {
+            const patch: Record<string, unknown> = {};
+            if (target.fn === 'update_public_shipping') {
+              if (reqBody.p_transport !== undefined) patch.transport = reqBody.p_transport;
+              if (reqBody.p_village !== undefined) patch.village = reqBody.p_village;
+              if (reqBody.p_district !== undefined) patch.district = reqBody.p_district;
+              if (reqBody.p_province !== undefined) patch.province = reqBody.p_province;
+              if (reqBody.p_customer_phone !== undefined) patch.customer_phone = reqBody.p_customer_phone;
+            } else if (target.fn === 'update_public_order_items') {
+              if (reqBody.p_items !== undefined) patch.items = reqBody.p_items;
+            }
+            if (resJson && typeof resJson.notes === 'string') patch.notes = resJson.notes;
+            if (resJson && typeof resJson.status === 'string' && resJson.status) patch.status = resJson.status;
+            if (resJson && Array.isArray(resJson.items)) patch.items = resJson.items;
+
+            await baseFetch(`${cfCoreBase}/public/mirror-order`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ orderId, token, patch }),
+            }).catch(() => {});
+          }
+        } catch {}
+      }
+      return supaRes;
+    }
+
+    // A2. Public read RPCs -> Cloudflare Edge Worker + D1 (with fallback to Supabase)
+    const isOrderReadRpc = PUBLIC_ORDER_READ_RPCS.has(target.fn);
+    const rpcEnabled = isOrderReadRpc ? ordersPrimary : storefrontEnabled;
+    if (!rpcEnabled || Date.now() < cfCoreUnavailableUntil) {
       return passThrough();
     }
     try {
@@ -150,6 +195,13 @@ export async function handleCoreFetchWithCloudflareD1(
       if (cfRes.status >= 500 || cfRes.status === 404) {
         cfCoreUnavailableUntil = Date.now() + 60_000;
         return passThrough();
+      }
+      // If a brand-new order isn't in D1 yet (null), fall back once to Supabase cleanly
+      if (isOrderReadRpc && cfRes.ok) {
+        const preview = await cfRes.clone().text().catch(() => '');
+        if (preview.trim() === 'null') {
+          return passThrough();
+        }
       }
       cfCoreUnavailableUntil = 0;
       return cfRes;
@@ -241,8 +293,35 @@ export async function handleCoreFetchWithCloudflareD1(
     }
   }
 
-  // 2. WRITE PATH (POST / PATCH / DELETE) -> Supabase first + Real-Time D1 Mirror (authenticated writes only)
+  // 2. WRITE PATH (POST / PATCH / DELETE) -> Supabase first + Real-Time D1 Mirror
+  // Special case: Public customer storefront checkout (`POST /rest/v1/storefront_orders` without admin JWT)
   if (!jwt) {
+    if (table === 'storefront_orders' && method === 'POST' && (ordersDualWrite || ordersPrimary)) {
+      const origPrefer = reqHeaders.get('Prefer') || '';
+      const callerWantedRep = origPrefer.toLowerCase().includes('return=representation');
+      const supaHeaders = new Headers(reqHeaders);
+      if (!callerWantedRep) {
+        supaHeaders.set('Prefer', origPrefer ? `${origPrefer}, return=representation` : 'return=representation');
+      }
+      const supaRes = await baseFetch(input, { ...init, headers: supaHeaders });
+      if (supaRes.ok) {
+        try {
+          const bodyJson = await supaRes.clone().json().catch(() => null);
+          const row = Array.isArray(bodyJson) ? bodyJson[0] : bodyJson;
+          if (row && typeof row === 'object' && row.id) {
+            await baseFetch(`${cfCoreBase}/public/mirror-storefront-order`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ row }),
+            }).catch(() => {});
+          }
+        } catch {}
+        if (!callerWantedRep) {
+          return new Response(null, { status: supaRes.status, statusText: supaRes.statusText, headers: supaRes.headers });
+        }
+      }
+      return supaRes;
+    }
     return passThrough();
   }
   const mirrorUrl = `${cfCoreBase}/rest/${table}/mirror`;

@@ -100,5 +100,5 @@ export const CLOUDFLARE_MIGRATION_PHASES = [
   { id: 4, key: 'storefront', label: 'Stock & Storefront Catalog', status: 'completed' },
   { id: 5, key: 'realtime', label: 'Durable Objects WebSocket Realtime', status: 'completed' },
   { id: 6, key: 'orders_dual_write', label: 'Live Orders Dual-Write & Canary Cutover', status: 'completed' },
-  { id: 7, key: 'cutover_complete', label: '100% Cloudflare Cutover & Cleanup', status: 'pending' },
+  { id: 7, key: 'cutover_complete', label: '100% Cloudflare Cutover & Cleanup', status: 'completed' },
 ] as const;

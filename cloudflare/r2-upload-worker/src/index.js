@@ -15,6 +15,9 @@ import {
   handleCoreTableMirror,
   handlePublicStockCatalogRpc,
   handlePublicShopProfileRpc,
+  handlePublicOrderRpc,
+  handlePublicOrderMirror,
+  handlePublicStorefrontOrderMirror,
 } from './coreRest.js';
 import { ShopRealtimeRoom, publishShopRealtimeEvent } from './shopRealtimeRoom.js';
 
@@ -1293,6 +1296,32 @@ export default {
       const originErr = checkAllowedOrigin(request, env, corsHeaders);
       if (originErr) return originErr;
       return handlePublicShopProfileRpc(request, env, corsHeaders);
+    }
+
+    if (
+      request.method === 'POST' &&
+      (url.pathname === '/core/rpc/get_public_order' || url.pathname === '/core/rpc/get_public_order_by_code')
+    ) {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+      const fnName = url.pathname.slice('/core/rpc/'.length);
+      return handlePublicOrderRpc(fnName, request, env, corsHeaders);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/core/public/mirror-order') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+      const rl = checkRateLimit(request, 'pub_mirror_order', 30, 60_000);
+      if (!rl.allowed) return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsHeaders);
+      return handlePublicOrderMirror(request, env, corsHeaders);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/core/public/mirror-storefront-order') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+      const rl = checkRateLimit(request, 'pub_mirror_sf_order', 20, 60_000);
+      if (!rl.allowed) return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsHeaders);
+      return handlePublicStorefrontOrderMirror(request, env, corsHeaders);
     }
 
     // ── Phase 2: Edge Auth & Shop Invite Session Router (D1 CORE_DB + Dual-Write Mirror) ──
