@@ -87,7 +87,7 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy out-admin --project-name=${{ vars.CF_PAGES_ADMIN_PROJECT || 'myshop-preorder' }} --branch=main
+          command: pages deploy out-admin --project-name=${{ vars.CF_PAGES_ADMIN_PROJECT || 'lao-preoder' }} --branch=main
 
       - name: Deploy Storefront to Cloudflare Pages
         if: ${{ inputs.deploy_target == 'all' || inputs.deploy_target == 'storefront' }}
@@ -95,4 +95,4 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy out-storefront --project-name=${{ vars.CF_PAGES_STOREFRONT_PROJECT || 'myshop-store' }} --branch=main
+          command: pages deploy out-storefront --project-name=${{ vars.CF_PAGES_STOREFRONT_PROJECT || 'lao-preoder-shop' }} --branch=main

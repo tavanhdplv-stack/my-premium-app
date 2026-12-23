@@ -18,7 +18,7 @@ const ALLOWED_TYPES = {
 
 const DEFAULT_PUBLIC_URL = 'https://pub-1888cf4e11cb486781c3f90e3a3f38a3.r2.dev';
 const DEFAULT_ALLOWED_ORIGINS =
-  'https://myshop-preorder.web.app,https://myshop-preorder.firebaseapp.com,https://namfon-shop.web.app,https://namfon-shop.firebaseapp.com';
+  'https://myshop-preorder.web.app,https://myshop-preorder.firebaseapp.com,https://namfon-shop.web.app,https://namfon-shop.firebaseapp.com,https://*.lao-preoder.pages.dev,https://*.lao-preoder-shop.pages.dev';
 const ALLOWED_AI_MODELS = new Set(['gpt-4o-mini', 'gpt-4.1-mini']);
 const MAX_AI_TOKENS = 2000;
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB (authenticated upload)

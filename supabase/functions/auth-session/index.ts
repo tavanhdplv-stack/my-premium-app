@@ -13,7 +13,7 @@ const RESEND_API_KEY = (Deno.env.get("RESEND_API_KEY") || "").trim();
 const RESEND_FROM_EMAIL = (Deno.env.get("RESEND_FROM_EMAIL") || "PreOrder <onboarding@resend.dev>").trim();
 const ALLOWED_ORIGINS = (
   Deno.env.get("ALLOWED_ORIGINS") ||
-  "https://myshop-preorder.web.app,https://myshop-preorder.firebaseapp.com,https://namfon-shop.web.app,https://namfon-shop.firebaseapp.com,http://localhost:3000,http://127.0.0.1:3000"
+  "https://myshop-preorder.web.app,https://myshop-preorder.firebaseapp.com,https://namfon-shop.web.app,https://namfon-shop.firebaseapp.com,https://*.lao-preoder.pages.dev,https://*.lao-preoder-shop.pages.dev,http://localhost:3000,http://127.0.0.1:3000"
 )
   .split(",")
   .map((s) => s.trim())
