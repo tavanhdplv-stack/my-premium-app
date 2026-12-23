@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../cloudflare/r2-upload-worker/src/index.js';
-import { handleCoreFetchWithCloudflareD1 } from '../app/lib/notesD1Fetch.ts';
+import { handleCoreFetchWithCloudflareD1, clearCoreD1ReadCache } from '../app/lib/notesD1Fetch.ts';
 import { CLOUDFLARE_MIGRATION_PHASES } from '../app/lib/cloudflareBackendFlags.ts';
 
 describe('Phase 7: 100% Cloudflare Cutover (Customer Order RPCs, Public Checkout Mirror & Full Phase Completion)', () => {
@@ -206,5 +206,59 @@ describe('Phase 7: 100% Cloudflare Cutover (Customer Order RPCs, Public Checkout
       'https://proj.supabase.co/rest/v1/storefront_orders',
       'https://cf.example/core/public/mirror-storefront-order',
     ]);
+  });
+
+  it('Layer 7 anti-duplicate-read shield deduplicates concurrent GETs, serves 5s micro-cache, and invalidates immediately on write', async () => {
+    clearCoreD1ReadCache();
+    let fetchCount = 0;
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = String(init?.method || 'GET').toUpperCase();
+      if (method === 'GET') {
+        fetchCount += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return new Response(JSON.stringify([{ id: `v${fetchCount}` }]), { status: 200 });
+      }
+      if (url.includes('/mirror')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify([{ id: 'n-updated' }]), { status: 200 });
+    };
+
+    const opts = {
+      notesEnabledOverride: true,
+      cfCoreBaseOverride: 'https://cf.example/core',
+      baseFetch: mockFetch,
+    };
+
+    // 1. 3 concurrent identical GETs collapse into 1 single network call to Cloudflare D1
+    const [r1, r2, r3] = await Promise.all([
+      handleCoreFetchWithCloudflareD1('https://proj.supabase.co/rest/v1/notes?select=*', { method: 'GET' }, 'jwt-abc', new Headers(), opts),
+      handleCoreFetchWithCloudflareD1('https://proj.supabase.co/rest/v1/notes?select=*', { method: 'GET' }, 'jwt-abc', new Headers(), opts),
+      handleCoreFetchWithCloudflareD1('https://proj.supabase.co/rest/v1/notes?select=*', { method: 'GET' }, 'jwt-abc', new Headers(), opts),
+    ]);
+    assert.equal(fetchCount, 1, '3 concurrent GETs MUST collapse into 1 D1 read');
+    assert.equal(((await r1.json()) as Array<{ id: string }>)[0].id, 'v1');
+    assert.equal(((await r2.json()) as Array<{ id: string }>)[0].id, 'v1');
+    assert.equal(((await r3.json()) as Array<{ id: string }>)[0].id, 'v1');
+
+    // 2. Subsequent GET within 5s hits micro-cache (0 additional D1 reads!)
+    const r4 = await handleCoreFetchWithCloudflareD1('https://proj.supabase.co/rest/v1/notes?select=*', { method: 'GET' }, 'jwt-abc', new Headers(), opts);
+    assert.equal(fetchCount, 1, 'Repeat GET within 5s TTL must hit micro-cache');
+    assert.equal(((await r4.json()) as Array<{ id: string }>)[0].id, 'v1');
+
+    // 3. PATCH write invalidates `notes` cache immediately -> next GET fetches fresh data
+    await handleCoreFetchWithCloudflareD1(
+      'https://proj.supabase.co/rest/v1/notes?id=eq.n1',
+      { method: 'PATCH', body: JSON.stringify({ content: 'fresh' }) },
+      'jwt-abc',
+      new Headers(),
+      opts
+    );
+    const r5 = await handleCoreFetchWithCloudflareD1('https://proj.supabase.co/rest/v1/notes?select=*', { method: 'GET' }, 'jwt-abc', new Headers(), opts);
+    assert.equal(fetchCount, 2, 'Write MUST invalidate micro-cache so next GET is fresh');
+    assert.equal(((await r5.json()) as Array<{ id: string }>)[0].id, 'v2');
+
+    clearCoreD1ReadCache();
   });
 });

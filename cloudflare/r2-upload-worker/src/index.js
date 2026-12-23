@@ -1266,6 +1266,16 @@ export default {
           const auth = await verifySessionJwt(request, env);
           if (auth.ok) claims = auth.claims;
         }
+        const rlKey = claims?.shop_id ? `core_read:${claims.shop_id}` : `core_pub_read:${tableName}`;
+        const rl = checkRateLimit(request, rlKey, 180, 60_000);
+        if (!rl.allowed) {
+          return jsonResponse(
+            { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+            429,
+            corsHeaders,
+            { 'Retry-After': String(rl.retryAfterSec) }
+          );
+        }
         return handleCoreTableGet(tableName, request, env, corsHeaders, claims);
       }
     }
@@ -1282,6 +1292,15 @@ export default {
         if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
           return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
         }
+        const rl = checkRateLimit(request, `core_mirror:${auth.claims.shop_id}`, 120, 60_000);
+        if (!rl.allowed) {
+          return jsonResponse(
+            { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+            429,
+            corsHeaders,
+            { 'Retry-After': String(rl.retryAfterSec) }
+          );
+        }
         return handleCoreTableMirror(tableName, request, env, corsHeaders, auth.claims);
       }
     }
@@ -1289,12 +1308,16 @@ export default {
     if (request.method === 'POST' && url.pathname === '/core/rpc/get_public_stock_catalog') {
       const originErr = checkAllowedOrigin(request, env, corsHeaders);
       if (originErr) return originErr;
+      const rl = checkRateLimit(request, 'core_rpc_stock', 120, 60_000);
+      if (!rl.allowed) return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsHeaders, { 'Retry-After': String(rl.retryAfterSec) });
       return handlePublicStockCatalogRpc(request, env, corsHeaders);
     }
 
     if (request.method === 'POST' && url.pathname === '/core/rpc/get_public_shop_profile') {
       const originErr = checkAllowedOrigin(request, env, corsHeaders);
       if (originErr) return originErr;
+      const rl = checkRateLimit(request, 'core_rpc_profile', 120, 60_000);
+      if (!rl.allowed) return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsHeaders, { 'Retry-After': String(rl.retryAfterSec) });
       return handlePublicShopProfileRpc(request, env, corsHeaders);
     }
 
@@ -1304,6 +1327,8 @@ export default {
     ) {
       const originErr = checkAllowedOrigin(request, env, corsHeaders);
       if (originErr) return originErr;
+      const rl = checkRateLimit(request, 'core_rpc_order', 120, 60_000);
+      if (!rl.allowed) return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsHeaders, { 'Retry-After': String(rl.retryAfterSec) });
       const fnName = url.pathname.slice('/core/rpc/'.length);
       return handlePublicOrderRpc(fnName, request, env, corsHeaders);
     }

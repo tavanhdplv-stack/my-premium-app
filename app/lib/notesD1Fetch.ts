@@ -22,6 +22,75 @@ const PUBLIC_ORDER_WRITE_RPCS = new Set(['update_public_shipping', 'update_publi
 
 let cfCoreUnavailableUntil = 0;
 
+// Layer 7: Short 5-second read micro-cache + in-flight deduplication across all `/core/rest/*` & read RPCs
+// Automatically invalidated immediately on any local write OR incoming `cf_realtime_event`!
+const CORE_READ_CACHE_TTL_MS = 5_000;
+const MAX_CORE_CACHE_ENTRIES = 60;
+
+interface CachedHttpResponse {
+  status: number;
+  statusText: string;
+  headers: Array<[string, string]>;
+  bodyText: string;
+  table: string;
+  expiresAt: number;
+}
+
+const coreReadCache = new Map<string, CachedHttpResponse>();
+const coreReadInFlight = new Map<string, Promise<CachedHttpResponse | null>>();
+let realtimeInvalidationBound = false;
+
+function ensureRealtimeCacheInvalidation() {
+  if (realtimeInvalidationBound || typeof window === 'undefined') return;
+  realtimeInvalidationBound = true;
+  window.addEventListener('cf_realtime_event', (ev: Event) => {
+    const detail = (ev as CustomEvent<{ table?: string }>).detail;
+    if (detail?.table) {
+      invalidateCoreD1Cache(detail.table);
+    }
+  });
+}
+
+export function invalidateCoreD1Cache(table?: string): void {
+  if (!table) {
+    coreReadCache.clear();
+    return;
+  }
+  for (const [k, entry] of coreReadCache.entries()) {
+    if (entry.table === table) {
+      coreReadCache.delete(k);
+    }
+  }
+}
+
+export function clearCoreD1ReadCache(): void {
+  coreReadCache.clear();
+  coreReadInFlight.clear();
+  cfCoreUnavailableUntil = 0;
+}
+
+function toResponse(snap: CachedHttpResponse): Response {
+  return new Response(snap.bodyText, {
+    status: snap.status,
+    statusText: snap.statusText,
+    headers: snap.headers,
+  });
+}
+
+function storeInCoreCache(key: string, snap: CachedHttpResponse): void {
+  if (coreReadCache.size >= MAX_CORE_CACHE_ENTRIES) {
+    const firstKey = coreReadCache.keys().next().value;
+    if (firstKey !== undefined) coreReadCache.delete(firstKey);
+  }
+  coreReadCache.set(key, snap);
+}
+
+function jwtScopeTag(jwt: string | null): string {
+  if (!jwt) return 'anon';
+  // Use last 16 chars of signature as per-session cache scope (never stores raw secret)
+  return jwt.slice(-16);
+}
+
 function extractRequestUrl(input: RequestInfo | URL): URL | null {
   try {
     if (input instanceof URL) return input;
@@ -161,54 +230,95 @@ export async function handleCoreFetchWithCloudflareD1(
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ orderId, token, patch }),
             }).catch(() => {});
+            invalidateCoreD1Cache('orders');
           }
         } catch {}
       }
       return supaRes;
     }
 
-    // A2. Public read RPCs -> Cloudflare Edge Worker + D1 (with fallback to Supabase)
+    // A2. Public read RPCs -> Cloudflare Edge Worker + D1 (with in-flight dedupe, 5s cache & fallback)
     const isOrderReadRpc = PUBLIC_ORDER_READ_RPCS.has(target.fn);
     const rpcEnabled = isOrderReadRpc ? ordersPrimary : storefrontEnabled;
     if (!rpcEnabled || Date.now() < cfCoreUnavailableUntil) {
       return passThrough();
     }
-    try {
-      const rpcHeaders = new Headers();
-      rpcHeaders.set('Content-Type', 'application/json');
-      if (jwt) rpcHeaders.set('Authorization', `Bearer ${jwt}`);
+    ensureRealtimeCacheInvalidation();
+    const rpcTableTag = isOrderReadRpc
+      ? 'orders'
+      : target.fn === 'get_public_stock_catalog'
+        ? 'stocks'
+        : 'public_shop_profiles';
+    const bodyKey = typeof init?.body === 'string' ? init.body : '';
+    const rpcCacheKey = `rpc|${target.fn}|${bodyKey}|${jwtScopeTag(jwt)}`;
 
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
-      let cfRes: Response;
-      try {
-        cfRes = await baseFetch(`${cfCoreBase}/rpc/${target.fn}`, {
-          method: 'POST',
-          headers: rpcHeaders,
-          body: init?.body,
-          ...(controller ? { signal: controller.signal } : {}),
-        });
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
+    const cachedRpc = coreReadCache.get(rpcCacheKey);
+    if (cachedRpc && cachedRpc.expiresAt > Date.now()) {
+      return toResponse(cachedRpc);
+    }
 
-      if (cfRes.status >= 500 || cfRes.status === 404) {
-        cfCoreUnavailableUntil = Date.now() + 60_000;
-        return passThrough();
-      }
-      // If a brand-new order isn't in D1 yet (null), fall back once to Supabase cleanly
-      if (isOrderReadRpc && cfRes.ok) {
-        const preview = await cfRes.clone().text().catch(() => '');
-        if (preview.trim() === 'null') {
-          return passThrough();
-        }
-      }
-      cfCoreUnavailableUntil = 0;
-      return cfRes;
-    } catch {
-      cfCoreUnavailableUntil = Date.now() + 60_000;
+    const inflightRpc = coreReadInFlight.get(rpcCacheKey);
+    if (inflightRpc) {
+      const snap = await inflightRpc;
+      if (snap) return toResponse(snap);
       return passThrough();
     }
+
+    const rpcPromise = (async (): Promise<CachedHttpResponse | null> => {
+      try {
+        const rpcHeaders = new Headers();
+        rpcHeaders.set('Content-Type', 'application/json');
+        if (jwt) rpcHeaders.set('Authorization', `Bearer ${jwt}`);
+
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+        let cfRes: Response;
+        try {
+          cfRes = await baseFetch(`${cfCoreBase}/rpc/${target.fn}`, {
+            method: 'POST',
+            headers: rpcHeaders,
+            body: init?.body,
+            ...(controller ? { signal: controller.signal } : {}),
+          });
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+
+        if (cfRes.status >= 500 || cfRes.status === 404 || cfRes.status === 429) {
+          if (cfRes.status >= 500 || cfRes.status === 404) {
+            cfCoreUnavailableUntil = Date.now() + 60_000;
+          }
+          return null;
+        }
+        const bodyText = await cfRes.text();
+        // If a brand-new order isn't in D1 yet (null), fall back once to Supabase cleanly
+        if (isOrderReadRpc && cfRes.ok && bodyText.trim() === 'null') {
+          return null;
+        }
+        cfCoreUnavailableUntil = 0;
+        const snap: CachedHttpResponse = {
+          status: cfRes.status,
+          statusText: cfRes.statusText,
+          headers: Array.from(cfRes.headers.entries()),
+          bodyText,
+          table: rpcTableTag,
+          expiresAt: Date.now() + CORE_READ_CACHE_TTL_MS,
+        };
+        if (cfRes.status === 200) {
+          storeInCoreCache(rpcCacheKey, snap);
+        }
+        return snap;
+      } catch {
+        cfCoreUnavailableUntil = Date.now() + 60_000;
+        return null;
+      } finally {
+        coreReadInFlight.delete(rpcCacheKey);
+      }
+    })();
+
+    coreReadInFlight.set(rpcCacheKey, rpcPromise);
+    const rpcSnap = await rpcPromise;
+    return rpcSnap ? toResponse(rpcSnap) : passThrough();
   }
 
   // ── B. Core REST Tables (Phases 3, 4 & 6) ─
@@ -245,7 +355,7 @@ export async function handleCoreFetchWithCloudflareD1(
   const reqHeaders =
     headers || new Headers(init?.headers || (typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined));
 
-  // 1. READ PATH (GET / HEAD) -> Cloudflare Edge Worker + D1 (when read enabled for this table)
+  // 1. READ PATH (GET / HEAD) -> Cloudflare Edge Worker + D1 (with in-flight dedupe + 5s micro-cache)
   if (method === 'GET' || method === 'HEAD') {
     if (!readFromD1Enabled) {
       return passThrough();
@@ -257,43 +367,91 @@ export async function handleCoreFetchWithCloudflareD1(
     if (Date.now() < cfCoreUnavailableUntil) {
       return passThrough();
     }
-    try {
-      const cfHeaders = new Headers();
-      if (jwt) cfHeaders.set('Authorization', `Bearer ${jwt}`);
-      for (const hName of ['Accept', 'Prefer', 'Range']) {
-        const val = reqHeaders.get(hName);
-        if (val) cfHeaders.set(hName, val);
-      }
 
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
-      let cfRes: Response;
-      try {
-        cfRes = await baseFetch(`${cfCoreBase}/rest/${table}${restUrl.search}`, {
-          method,
-          headers: cfHeaders,
-          ...(controller ? { signal: controller.signal } : {}),
-        });
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
+    ensureRealtimeCacheInvalidation();
+    const cacheableGet = method === 'GET';
+    const getCacheKey = cacheableGet
+      ? `get|${table}|${restUrl.search}|${reqHeaders.get('Accept') || ''}|${reqHeaders.get('Prefer') || ''}|${reqHeaders.get('Range') || ''}|${jwtScopeTag(jwt)}`
+      : '';
 
-      if (cfRes.status === 501) {
-        return passThrough();
+    if (cacheableGet) {
+      const cached = coreReadCache.get(getCacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return toResponse(cached);
       }
-      if (cfRes.status >= 500 || cfRes.status === 404) {
-        cfCoreUnavailableUntil = Date.now() + 60_000;
-        return passThrough();
+      const inflight = coreReadInFlight.get(getCacheKey);
+      if (inflight) {
+        const snap = await inflight;
+        return snap ? toResponse(snap) : passThrough();
       }
-      cfCoreUnavailableUntil = 0;
-      return cfRes;
-    } catch {
-      cfCoreUnavailableUntil = Date.now() + 60_000;
-      return passThrough();
     }
+
+    const fetchRead = async (): Promise<CachedHttpResponse | null> => {
+      try {
+        const cfHeaders = new Headers();
+        if (jwt) cfHeaders.set('Authorization', `Bearer ${jwt}`);
+        for (const hName of ['Accept', 'Prefer', 'Range']) {
+          const val = reqHeaders.get(hName);
+          if (val) cfHeaders.set(hName, val);
+        }
+
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+        let cfRes: Response;
+        try {
+          cfRes = await baseFetch(`${cfCoreBase}/rest/${table}${restUrl.search}`, {
+            method,
+            headers: cfHeaders,
+            ...(controller ? { signal: controller.signal } : {}),
+          });
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+
+        if (cfRes.status === 501 || cfRes.status === 429) {
+          return null;
+        }
+        if (cfRes.status >= 500 || cfRes.status === 404) {
+          cfCoreUnavailableUntil = Date.now() + 60_000;
+          return null;
+        }
+        cfCoreUnavailableUntil = 0;
+        const bodyText = method === 'HEAD' ? '' : await cfRes.text();
+        const snap: CachedHttpResponse = {
+          status: cfRes.status,
+          statusText: cfRes.statusText,
+          headers: Array.from(cfRes.headers.entries()),
+          bodyText,
+          table,
+          expiresAt: Date.now() + CORE_READ_CACHE_TTL_MS,
+        };
+        if (cacheableGet && cfRes.status === 200) {
+          storeInCoreCache(getCacheKey, snap);
+        }
+        return snap;
+      } catch {
+        cfCoreUnavailableUntil = Date.now() + 60_000;
+        return null;
+      } finally {
+        if (cacheableGet) coreReadInFlight.delete(getCacheKey);
+      }
+    };
+
+    if (cacheableGet) {
+      const p = fetchRead();
+      coreReadInFlight.set(getCacheKey, p);
+      const snap = await p;
+      return snap ? toResponse(snap) : passThrough();
+    }
+
+    const headSnap = await fetchRead();
+    return headSnap
+      ? new Response(null, { status: headSnap.status, statusText: headSnap.statusText, headers: headSnap.headers })
+      : passThrough();
   }
 
-  // 2. WRITE PATH (POST / PATCH / DELETE) -> Supabase first + Real-Time D1 Mirror
+  // 2. WRITE PATH (POST / PATCH / DELETE) -> Invalidate local read cache + Supabase + Real-Time D1 Mirror
+  invalidateCoreD1Cache(table);
   // Special case: Public customer storefront checkout (`POST /rest/v1/storefront_orders` without admin JWT)
   if (!jwt) {
     if (table === 'storefront_orders' && method === 'POST' && (ordersDualWrite || ordersPrimary)) {
