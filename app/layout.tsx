@@ -98,8 +98,27 @@ export default function RootLayout({
   });
   var swReg = null;
   if ('serviceWorker' in navigator) {
+    var hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener('controllerchange', function() {
+      if (hadController && !reloadingNow) {
+        checkVersion(true);
+      }
+      hadController = true;
+    });
     navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(function(reg) {
       swReg = reg;
+      if (reg.waiting) {
+        try { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (_) {}
+      }
+      reg.addEventListener('updatefound', function() {
+        var nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', function() {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+            try { nw.postMessage({ type: 'SKIP_WAITING' }); } catch (_) {}
+          }
+        });
+      });
       reg.update().catch(function() {});
     }).catch(function() {});
   }
@@ -109,13 +128,31 @@ export default function RootLayout({
   // Seamless auto-update check (compares server version.txt against in-memory EMBEDDED_BUILD_ID)
   var checkingVersion = false;
   var reloadingNow = false;
+  function showUpdatingToast() {
+    try {
+      if (!document.body || document.getElementById('__auto_upd_pill')) return;
+      var el = document.createElement('div');
+      el.id = '__auto_upd_pill';
+      el.textContent = '✨ ພົບເວີຊັນໃໝ່ · ກຳລັງອັບເດດອັດຕະໂນມັດ...';
+      el.setAttribute(
+        'style',
+        'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:99999;background:#0f172a;color:#fff;padding:10px 18px;border-radius:999px;font-size:12.5px;font-weight:700;box-shadow:0 10px 30px rgba(0,0,0,0.28);white-space:nowrap;pointer-events:none;'
+      );
+      document.body.appendChild(el);
+    } catch (_) {}
+  }
+
   function performHardRefresh(nextVersion) {
     if (reloadingNow) return;
     try {
-      if (sessionStorage.getItem('__reloaded_ver') === nextVersion) return;
+      var prevKey = sessionStorage.getItem('__reloaded_ver') || '';
+      var prevTs = Number(sessionStorage.getItem('__reloaded_ver_ts') || '0');
+      if (prevKey === nextVersion && Date.now() - prevTs < 15000) return;
       sessionStorage.setItem('__reloaded_ver', nextVersion);
+      sessionStorage.setItem('__reloaded_ver_ts', String(Date.now()));
     } catch (_) {}
     reloadingNow = true;
+    showUpdatingToast();
     try { localStorage.setItem('app_version', nextVersion); } catch (_) {}
     try { localStorage.setItem('app_build_version', nextVersion); } catch (_) {}
 
@@ -126,13 +163,15 @@ export default function RootLayout({
       : Promise.resolve();
 
     clearCachesPromise.finally(function() {
-      try {
-        var nextUrl = new URL(window.location.href);
-        nextUrl.searchParams.set('_v', nextVersion);
-        window.location.replace(nextUrl.toString());
-      } catch (_) {
-        window.location.reload();
-      }
+      setTimeout(function() {
+        try {
+          var nextUrl = new URL(window.location.href);
+          nextUrl.searchParams.set('_v', nextVersion);
+          window.location.replace(nextUrl.toString());
+        } catch (_) {
+          window.location.reload();
+        }
+      }, 350);
     });
   }
 
@@ -146,7 +185,7 @@ export default function RootLayout({
       swReg.update().catch(function() {});
     }
     var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    var verTimer = ctrl ? setTimeout(function() { ctrl.abort(); }, 8000) : null;
+    var verTimer = ctrl ? setTimeout(function() { ctrl.abort(); }, 6000) : null;
     fetch('/version.txt?t=' + Date.now(), {
       cache: 'no-store',
       headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' },
@@ -176,6 +215,7 @@ export default function RootLayout({
     if (document.visibilityState === 'visible') checkVersion(true);
   });
   window.addEventListener('focus', function() { checkVersion(true); });
+  window.addEventListener('online', function() { checkVersion(true); });
   window.addEventListener('pageshow', function(e) {
     if (e && e.persisted) {
       checkVersion(true);
@@ -183,7 +223,7 @@ export default function RootLayout({
   });
   setInterval(function() {
     if (document.visibilityState === 'visible') checkVersion(false);
-  }, 30000);
+  }, 12000);
 })();
         `}} />
       </head>
