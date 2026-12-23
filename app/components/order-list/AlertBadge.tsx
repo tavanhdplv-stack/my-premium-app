@@ -13,6 +13,7 @@ export const AlertBadge = React.memo(function AlertBadge({
   overdueEval,
   arrivedNotifyTotalSteps = 3,
   align = 'left',
+  part = 'all',
 }: {
   order: Order;
   now: number;
@@ -20,11 +21,14 @@ export const AlertBadge = React.memo(function AlertBadge({
   overdueEval?: OverdueEvaluation;
   arrivedNotifyTotalSteps?: number;
   align?: 'left' | 'right';
+  /** 'all' = notify + time pills (default); 'time' = inline overdue/time pill only; 'notify' = notify action pill only */
+  part?: 'all' | 'time' | 'notify';
 }) {
   const alignCls = align === 'right' ? 'justify-end' : '';
   const updatedAt = tsToDate(order.status_updated_at) || tsToDate(order.created_at) || (order.order_date ? tsToDate(order.order_date) : null) || new Date();
   const isPickupOverdue = Boolean(overdueEval?.isOverdue && overdueEval.kind === 'pickup');
   const isOrderedOverdue = Boolean(overdueEval?.isOverdue && overdueEval.kind === 'ordered');
+  const isCompactTime = part === 'time';
 
   const pickupOverduePill =
     isPickupOverdue && overdueEval ? (
@@ -34,7 +38,7 @@ export const AlertBadge = React.memo(function AlertBadge({
           e.stopPropagation();
           onQuickCheck();
         }}
-        className={`inline-flex h-5.5 items-center gap-1 text-[10px] font-bold px-2 rounded-full transition-all cursor-pointer whitespace-nowrap active:scale-95 ${
+        className={`inline-flex ${isCompactTime ? 'h-5 px-1.5 text-[10px]' : 'h-5.5 px-2 text-[10px]'} items-center gap-1 font-bold rounded-full transition-all cursor-pointer whitespace-nowrap shrink-0 active:scale-95 tabular-nums ${
           overdueEval.severity === 'critical'
             ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-2xs'
             : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-200 border border-amber-200/90 dark:border-amber-500/35'
@@ -49,6 +53,49 @@ export const AlertBadge = React.memo(function AlertBadge({
         <span>ຄ້າງ {overdueEval.daysElapsed} ມື້</span>
       </button>
     ) : null;
+
+  const deliveredOverduePill = (() => {
+    if ((order.status === 'ສົ່ງເຄື່ອງໃຫ້ລູກຄ້າແລ້ວ' || order.status === 'ສົ່ງເຄື່ອງແລ້ວ') && updatedAt) {
+      const hrs = (now - updatedAt.getTime()) / 3600000;
+      if (hrs > 48) {
+        const days = Math.floor(hrs / 24);
+        return (
+          <span
+            className={`inline-flex ${isCompactTime ? 'h-5 px-1.5 text-[10px]' : 'h-5.5 px-2 text-[10px]'} items-center gap-1 font-bold rounded-full bg-rose-50 dark:bg-rose-500/20 text-rose-600 dark:text-rose-300 border border-rose-200/70 dark:border-rose-500/35 whitespace-nowrap shrink-0 tabular-nums`}
+          >
+            <ExclamationTriangleIcon className="w-3 h-3 shrink-0" />
+            <span>ຄ້າງ {days} ມື້</span>
+          </span>
+        );
+      }
+    }
+    return null;
+  })();
+
+  const orderedOverduePill =
+    isOrderedOverdue && overdueEval ? (
+      <span
+        className={`inline-flex ${isCompactTime ? 'h-5 px-1.5 text-[10px]' : 'h-5.5 px-2 text-[10px]'} items-center gap-1 font-bold rounded-full whitespace-nowrap shrink-0 tabular-nums ${
+          overdueEval.severity === 'critical'
+            ? 'bg-rose-600 text-white shadow-2xs'
+            : 'bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-200 border border-amber-200/90 dark:border-amber-500/35'
+        }`}
+        title={`ສັ່ງເຄື່ອງຄ້າງ ${overdueEval.daysElapsed} ມື້ (ເກີນກຳນົດ ${overdueEval.thresholdDays} ມື້)`}
+      >
+        <span
+          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+            overdueEval.severity === 'critical' ? 'bg-white' : 'bg-amber-500'
+          }`}
+        />
+        <span>ຄ້າງສັ່ງ {overdueEval.daysElapsed} ມື້</span>
+      </span>
+    ) : null;
+
+  if (part === 'time') {
+    return pickupOverduePill || deliveredOverduePill || orderedOverduePill || null;
+  }
+
+  const inlinePickupPill = part === 'all' ? pickupOverduePill : null;
 
   // Case 0: Goods arrived (all items arrived OR partial item arrived) -> compact Quick Notify pill
   const allArrived = isOrderAllArrived(order);
@@ -107,7 +154,7 @@ export const AlertBadge = React.memo(function AlertBadge({
               : `ແຈ້ງອີກ · ${nextStep}`}
           </span>
         </button>
-        {pickupOverduePill}
+        {inlinePickupPill}
       </div>
     );
   }
@@ -139,7 +186,7 @@ export const AlertBadge = React.memo(function AlertBadge({
             <CheckIcon className="w-3 h-3 text-emerald-500 stroke-[2.6] shrink-0" />
             <span>ຄົບ {maxRounds} ຄັ້ງ</span>
           </button>
-          {pickupOverduePill}
+          {inlinePickupPill}
         </div>
       );
     }
@@ -169,7 +216,7 @@ export const AlertBadge = React.memo(function AlertBadge({
             />
             <span>ແຈ້ງອີກ · {nextRound}</span>
           </button>
-          {pickupOverduePill}
+          {inlinePickupPill}
         </div>
       );
     }
@@ -193,7 +240,7 @@ export const AlertBadge = React.memo(function AlertBadge({
             </span>
             <span>ແຈ້ງຮັບ · 1</span>
           </button>
-          {pickupOverduePill}
+          {inlinePickupPill}
         </div>
       );
     } else {
@@ -211,47 +258,23 @@ export const AlertBadge = React.memo(function AlertBadge({
             <BellIcon className="w-3 h-3 stroke-[2.3] shrink-0" />
             <span>ແຈ້ງຮັບ · 1</span>
           </button>
-          {pickupOverduePill}
+          {inlinePickupPill}
         </div>
       );
     }
   }
 
-  if ((order.status === 'ສົ່ງເຄື່ອງໃຫ້ລູກຄ້າແລ້ວ' || order.status === 'ສົ່ງເຄື່ອງແລ້ວ') && updatedAt) {
-    const hrs = (now - updatedAt.getTime()) / 3600000;
-    if (hrs > 48) {
-      const days = Math.floor(hrs / 24);
-      return (
-        <span className="inline-flex h-5.5 items-center gap-1 text-[10px] font-bold px-2 rounded-full bg-rose-50 dark:bg-rose-500/20 text-rose-600 dark:text-rose-300 border border-rose-200/70 dark:border-rose-500/35 whitespace-nowrap">
-          <ExclamationTriangleIcon className="w-3 h-3 shrink-0" />
-          <span>ຄ້າງ {days} ມື້</span>
-        </span>
-      );
-    }
+  if (part === 'notify') {
+    return null;
+  }
+
+  if (deliveredOverduePill) {
+    return deliveredOverduePill;
   }
 
   // Ordered overdue (delayed China shipment — e.g. ສັ່ງເຄື່ອງແລ້ວ past threshold)
-  if (isOrderedOverdue && overdueEval) {
-    const isCritical = overdueEval.severity === 'critical';
-    return (
-      <div className="flex flex-wrap items-center gap-1">
-        <span
-          className={`inline-flex h-5.5 items-center gap-1 text-[10px] font-bold px-2 rounded-full whitespace-nowrap ${
-            isCritical
-              ? 'bg-rose-600 text-white shadow-2xs'
-              : 'bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-200 border border-amber-200/90 dark:border-amber-500/35'
-          }`}
-          title={`ສັ່ງເຄື່ອງຄ້າງ ${overdueEval.daysElapsed} ມື້ (ເກີນກຳນົດ ${overdueEval.thresholdDays} ມື້)`}
-        >
-          <span
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              isCritical ? 'bg-white' : 'bg-amber-500'
-            }`}
-          />
-          <span>ຄ້າງສັ່ງ {overdueEval.daysElapsed} ມື້</span>
-        </span>
-      </div>
-    );
+  if (orderedOverduePill) {
+    return <div className="flex flex-wrap items-center gap-1">{orderedOverduePill}</div>;
   }
 
   // Fallback for pickup overdue orders not covered by Case 0 / Case 1-3 (e.g. mixed item statuses)

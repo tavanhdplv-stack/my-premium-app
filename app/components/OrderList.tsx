@@ -4680,7 +4680,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
                             {copiedNameId === order.id && (
                               <span className="text-[10px] text-teal-600 font-black shrink-0">✓</span>
                             )}
-                            {showArrivedTime && (
+                            {showArrivedTime && !overdueSummary.byOrderId[order.id]?.isOverdue && (
                               <span
                                 className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-rose-600 dark:text-rose-300 shrink-0 whitespace-nowrap tabular-nums"
                                 title={`ສິນຄ້າມາຮອດແລ້ວ ${arrivedTimeStr}`}
@@ -4689,6 +4689,14 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
                                 <span>{arrivedTimeStr}</span>
                               </span>
                             )}
+                            <AlertBadge
+                              order={order}
+                              now={now}
+                              overdueEval={overdueSummary.byOrderId[order.id]}
+                              arrivedNotifyTotalSteps={arrivedNotifyTemplates.length}
+                              part="time"
+                              onQuickCheck={() => triggerQuickOrderCheck(order, remaining)}
+                            />
                           </div>
                         </div>
                       </div>
@@ -4784,6 +4792,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
                         overdueEval={overdueSummary.byOrderId[order.id]}
                         arrivedNotifyTotalSteps={arrivedNotifyTemplates.length}
                         align="right"
+                        part="notify"
                         onQuickCheck={() => triggerQuickOrderCheck(order, remaining)}
                       />
                     </div>
