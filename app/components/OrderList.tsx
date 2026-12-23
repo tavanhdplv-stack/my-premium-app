@@ -30,7 +30,7 @@ import {
   hasCancelKeepDepositTag,
   stripCancelAccountingTags,
 } from '@/app/lib/companyFinance';
-import { normalizeLaoPhone, getWhatsAppUrl, formatPhoneWithZero, getCopyablePhoneNumber, resolvePrimaryAndBackupPhones } from '@/app/lib/phoneUtils';
+import { normalizeLaoPhone, getWhatsAppUrl, isValidWhatsAppPhone, formatPhoneWithZero, getCopyablePhoneNumber, resolvePrimaryAndBackupPhones } from '@/app/lib/phoneUtils';
 import { type UserAccount } from './PhoneAuth';
 import { canUserEditOrder, fetchStaffRoster, getEffectivePermissions } from '@/app/lib/staffUtils';
 import Swal from 'sweetalert2';
@@ -2280,11 +2280,13 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
   const handleQuickArrivedNotify = useCallback(
     async (order: Order) => {
       const targetPhone = (order.phone || order.customer_phone || '').trim();
-      if (!targetPhone) {
+      if (!isValidWhatsAppPhone(targetPhone)) {
         Swal.fire({
           icon: 'warning',
-          title: 'ບໍ່ມີເບີໂທລູກຄ້າ',
-          text: 'ກະລຸນາເພີ່ມເບີໂທ ຫຼື ເບີ WhatsApp ຂອງລູກຄ້າກ່ອນແຈ້ງເຕືອນ',
+          title: targetPhone ? 'ເບີໂທບໍ່ຖືກຕ້ອງ' : 'ບໍ່ມີເບີໂທລູກຄ້າ',
+          text: targetPhone
+            ? `ເບີ "${targetPhone}" ບໍ່ແມ່ນເບີລາວທີ່ຖືກຕ້ອງ — ກະລຸນາໃສ່ເບີ WhatsApp ທີ່ຖືກຕ້ອງ (ເຊັ່ນ 020 5xxx xxxx) ກ່ອນກົດສົ່ງ`
+            : 'ກະລຸນາເພີ່ມເບີໂທ ຫຼື ເບີ WhatsApp ຂອງລູກຄ້າໃຫ້ຖືກຕ້ອງກ່ອນແຈ້ງເຕືອນ',
           confirmButtonText: 'ຕົກລົງ',
         });
         return;
@@ -2377,11 +2379,14 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         void handleQuickArrivedNotify(order);
         return;
       }
-      if (!order.phone || !order.phone.trim()) {
+      const targetPhone = (order.phone || order.customer_phone || '').trim();
+      if (!isValidWhatsAppPhone(targetPhone)) {
         Swal.fire({
           icon: 'warning',
-          title: 'ບໍ່ມີເບີໂທລູກຄ້າ',
-          text: 'ກະລຸນາເພີ່ມເບີໂທ ຫຼື ເບີ WhatsApp ຂອງລູກຄ້າກ່ອນແຈ້ງເຕືອນ',
+          title: targetPhone ? 'ເບີໂທບໍ່ຖືກຕ້ອງ' : 'ບໍ່ມີເບີໂທລູກຄ້າ',
+          text: targetPhone
+            ? `ເບີ "${targetPhone}" ບໍ່ແມ່ນເບີລາວທີ່ຖືກຕ້ອງ — ກະລຸນາໃສ່ເບີ WhatsApp ທີ່ຖືກຕ້ອງ (ເຊັ່ນ 020 5xxx xxxx) ກ່ອນກົດສົ່ງ`
+            : 'ກະລຸນາເພີ່ມເບີໂທ ຫຼື ເບີ WhatsApp ຂອງລູກຄ້າໃຫ້ຖືກຕ້ອງກ່ອນແຈ້ງເຕືອນ',
           confirmButtonText: 'ຕົກລົງ',
         });
         return;
@@ -2426,7 +2431,8 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         shopPhone,
         remaining,
       });
-      const url = getWhatsAppUrl(order.phone || '', msg);
+      const url = getWhatsAppUrl(targetPhone, msg);
+      if (!url || url === '#') return;
       window.open(url, '_blank');
 
       const updatedNotes = setOrderNotifyCountInNotes(order.notes, nextCount);

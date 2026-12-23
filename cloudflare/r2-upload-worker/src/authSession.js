@@ -5,6 +5,8 @@
 // - Self-healing fallback: if a newly created account/invite from a legacy tab is not yet in D1, transparently
 //   checks Supabase once and backfills D1 so no user is ever locked out.
 
+import { publishShopRealtimeEvent } from './shopRealtimeRoom.js';
+
 const SESSION_TTL_SEC = 30 * 24 * 60 * 60;
 const MAX_ATTEMPTS = 5;
 const LOCKOUT_MS = 60_000;
@@ -443,7 +445,7 @@ async function upsertInviteIntoD1(db, inv, createdBy) {
  * Mirrors successful Supabase auth-session write results into Cloudflare D1 `CORE_DB`
  * so D1 stays real-time synchronized without requiring any Supabase service key on the Worker.
  */
-async function mirrorMutationToD1(db, action, body, resData, claims) {
+async function mirrorMutationToD1(db, action, body, resData, claims, env) {
   if (!db || !resData?.ok) return;
   const nowIso = new Date().toISOString();
   try {
@@ -581,6 +583,134 @@ async function mirrorMutationToD1(db, action, body, resData, claims) {
     }
     if (action === 'delete_shop' && body?.phone) {
       await db.prepare('DELETE FROM shop_accounts WHERE phone = ?').bind(cleanPhone(body.phone)).run();
+      return;
+    }
+    if (action === 'setup_or_reset_demo_shop' && resData.account) {
+      const demoSlug = 'demo_shop';
+      const demoPin = String(resData.credentials?.pin || '123456');
+      const hashed = await hashPinPbkdf2(normalizeSecret(demoPin));
+      await upsertShopAccountIntoD1(db, resData.account, hashed);
+
+      await db
+        .prepare(
+          `INSERT OR REPLACE INTO public_shop_profiles (
+             shop_id, shop_name, shop_phone, shop_logo, allow_storefront,
+             transport_phones, updated_at, allow_stock_catalog
+           ) VALUES (?, ?, ?, '', 1, NULL, ?, 1)`
+        )
+        .bind(demoSlug, resData.account.shopName || 'ຮ້ານທົດລອງ (Demo)', resData.account.phone || '2099990000', nowIso)
+        .run();
+
+      await db
+        .prepare(
+          `INSERT OR REPLACE INTO storefront_settings (
+             id, shop_name, shop_phone, shop_notice, bcel_account_name,
+             bcel_account_number, bcel_qr_image, flat_shipping_fee, free_shipping_threshold, updated_at
+           ) VALUES (?, ?, ?, ?, '', '', '', 0, 0, ?)`
+        )
+        .bind(
+          demoSlug,
+          resData.account.shopName || 'ຮ້ານທົດລອງ (Demo)',
+          resData.credentials?.displayPhone || '020 9999 0000',
+          'ຍິນດີຕ້ອນຮັບສູ່ຮ້ານທົດລອງ (Demo) — ສາມາດທົດລອງສັ່ງຊື້ໄດ້ເລີຍ!',
+          nowIso
+        )
+        .run();
+
+      // Wipe ONLY demo_shop operational rows in D1
+      for (const tbl of ['orders', 'storefront_orders', 'stocks', 'wallets', 'transactions', 'notes']) {
+        await db.prepare(`DELETE FROM ${tbl} WHERE shop_id = ?`).bind(demoSlug).run();
+      }
+      await db.prepare('DELETE FROM notes WHERE title = ?').bind(`___SYSTEM_SETTINGS_${demoSlug}___`).run();
+
+      const seededWallets = Array.isArray(resData.seeded?.wallets) ? resData.seeded.wallets : [];
+      for (const w of seededWallets) {
+        await db
+          .prepare(
+            `INSERT OR REPLACE INTO wallets (id, shop_id, name, type, share_percent, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)`
+          )
+          .bind(w.id, demoSlug, w.name || '', w.type || 'company', Number(w.share_percent || 100), w.created_at || nowIso)
+          .run();
+      }
+
+      const seededStocks = Array.isArray(resData.seeded?.stocks) ? resData.seeded.stocks : [];
+      for (const st of seededStocks) {
+        await db
+          .prepare(
+            `INSERT OR REPLACE INTO stocks (id, shop_id, item_name, quantity, cost_price, selling_price, image_url, notes, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            st.id,
+            demoSlug,
+            st.item_name || '',
+            Number(st.quantity || 0),
+            Number(st.cost_price || 0),
+            Number(st.selling_price || 0),
+            st.image_url || '',
+            st.notes || '',
+            st.created_at || nowIso
+          )
+          .run();
+      }
+
+      const seededOrders = Array.isArray(resData.seeded?.orders) ? resData.seeded.orders : [];
+      for (const o of seededOrders) {
+        await db
+          .prepare(
+            `INSERT OR REPLACE INTO orders (
+               id, shop_id, customer_name, customer_phone, price, payment_method, status,
+               order_date, items, total_cost, total_profit, image_url, notes, created_at,
+               phone, transport, village, district, province, wallet, deposit, shipping_fee,
+               expenses, total_expenses, is_pre_order, ordered_by, updated_at, product_name,
+               size, total_sales, status_updated_at, public_token
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            o.id,
+            demoSlug,
+            o.customer_name || '',
+            o.customer_phone || '',
+            Number(o.price || 0),
+            o.payment_method || 'ປາຍທາງ (COD)',
+            o.status || 'ຮັບອໍເດີແລ້ວ',
+            o.order_date || '',
+            JSON.stringify(Array.isArray(o.items) ? o.items : []),
+            Number(o.total_cost || 0),
+            Number(o.total_profit || 0),
+            o.image_url || '',
+            o.notes || '',
+            o.created_at || nowIso,
+            o.phone || '',
+            o.transport || '',
+            o.village || '',
+            o.district || '',
+            o.province || '',
+            o.wallet || '',
+            Number(o.deposit || 0),
+            Number(o.shipping_fee || 0),
+            JSON.stringify(Array.isArray(o.expenses) ? o.expenses : []),
+            Number(o.total_expenses || 0),
+            o.is_pre_order ? 1 : 0,
+            o.ordered_by || '',
+            o.updated_at || nowIso,
+            o.product_name || '',
+            o.size || '',
+            Number(o.total_sales || 0),
+            o.status_updated_at || nowIso,
+            o.public_token || ''
+          )
+          .run();
+      }
+
+      if (env) {
+        await Promise.allSettled([
+          publishShopRealtimeEvent(env, demoSlug, { table: 'orders', eventType: 'UPSERT' }),
+          publishShopRealtimeEvent(env, demoSlug, { table: 'stocks', eventType: 'UPSERT' }),
+          publishShopRealtimeEvent(env, demoSlug, { table: 'wallets', eventType: 'UPSERT' }),
+        ]);
+      }
       return;
     }
     if (action === 'staff_save' && resData.staff) {
@@ -1117,7 +1247,7 @@ export async function handleAuthSessionRequest(request, env, corsHeaders) {
     const claims = await verifyBearerJwt(request, env);
     const forwarded = await forwardToSupabaseAuth(request, env, body);
     if (forwarded.ok && forwarded.data?.ok) {
-      await mirrorMutationToD1(db, action, body, forwarded.data, claims);
+      await mirrorMutationToD1(db, action, body, forwarded.data, claims, env);
     }
     return respondJson(
       forwarded.data || { ok: false, error: 'Upstream auth error' },

@@ -52,8 +52,11 @@ export function normalizeLaoPhone(raw: string | undefined | null): string {
     return '20' + digits.slice(1);
   }
 
-  // 8. 10 digits starting with 20 or 30 -> standard format
+  // 8. 9-10 digits starting with 30 (landline/Winphone) or 10 digits starting with 20 -> standard format
   if (digits.length === 10 && (digits.startsWith('20') || digits.startsWith('30'))) {
+    return digits;
+  }
+  if (digits.length === 9 && digits.startsWith('30')) {
     return digits;
   }
 
@@ -163,6 +166,15 @@ export function isValidLaoPhone(norm: string | undefined | null): boolean {
   if (/^20[25789]\d{7}$/.test(norm)) return true;
   if (/^30\d{7,8}$/.test(norm)) return true;
   return false;
+}
+
+/**
+ * Validates whether a raw phone string normalizes to a valid Lao WhatsApp-reachable number
+ * (10-digit mobile starting with 20[25789] or 9-10 digit 30x landline).
+ */
+export function isValidWhatsAppPhone(raw: string | undefined | null): boolean {
+  if (!raw || !raw.trim()) return false;
+  return isValidLaoPhone(normalizeLaoPhone(raw));
 }
 
 /**

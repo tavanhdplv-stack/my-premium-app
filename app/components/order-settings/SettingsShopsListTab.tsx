@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import Swal from 'sweetalert2';
 import {
   Phone,
   Loader2,
@@ -12,9 +13,19 @@ import {
   X,
   ChevronRight,
   HardDrive,
+  FlaskConical,
+  Copy,
+  Check,
+  RotateCcw,
+  Send,
 } from 'lucide-react';
 import { returnToPrimaryAdmin } from '@/app/components/PhoneAuth';
+import { DEMO_SHOP_CONFIG, setupOrResetDemoShop } from '@/app/lib/authUtils';
+import { copyToClipboard } from '@/app/lib/clipboard';
+import { invalidateCoreD1Cache } from '@/app/lib/notesD1Fetch';
+import { invalidateOrderFetchCache } from '@/app/lib/orderFetch';
 import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
+import { getAdminBaseUrl } from '@/app/lib/siteUrls';
 import { ShopDetailView } from './ShopDetailView';
 import type { OrderSettingsCtx } from './useOrderSettingsState';
 
@@ -34,6 +45,82 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
   } = ctx;
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [resettingDemo, setResettingDemo] = useState(false);
+  const [copiedDemo, setCopiedDemo] = useState(false);
+
+  const demoAccount = useMemo(
+    () => allShops.find((acc) => acc.shopSlug === DEMO_SHOP_CONFIG.shopSlug),
+    [allShops]
+  );
+
+  const buildDemoShareMessage = () => {
+    const adminUrl = getAdminBaseUrl();
+    return [
+      '🧪 ບັນຊີທົດລອງໃຊ້ລະບົບຈັດການອໍເດີ (Demo)',
+      `🔗 ເຂົ້າໃຊ້ງານ: ${adminUrl}`,
+      `📞 ເບີໂທ: ${DEMO_SHOP_CONFIG.displayPhone}`,
+      `🔑 ລະຫັດ PIN: ${DEMO_SHOP_CONFIG.pin}`,
+      '',
+      'ສາມາດກົດທົດລອງເພີ່ມອໍເດີ, ສົ່ງບິນ, ຈັດການສະຕັອກ ແລະ ປ່ຽນສະຖານະໄດ້ເຕັມຮູບແບບເລີຍ!',
+    ].join('\n');
+  };
+
+  const handleCopyDemoShare = async () => {
+    const ok = await copyToClipboard(buildDemoShareMessage());
+    if (ok) {
+      setCopiedDemo(true);
+      setTimeout(() => setCopiedDemo(false), 2000);
+    }
+  };
+
+  const handleWhatsAppDemoShare = () => {
+    const text = buildDemoShareMessage();
+    const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  const handleSetupOrResetDemo = async () => {
+    if (resettingDemo) return;
+    const isReset = Boolean(demoAccount);
+    const confirm = await Swal.fire({
+      icon: 'question',
+      title: isReset ? 'ຣີເຊັດຂໍ້ມູນບັນຊີ Demo?' : 'ສ້າງບັນຊີທົດລອງ (Demo)?',
+      text: isReset
+        ? 'ລະບົບຈະລ້າງອໍເດີ/ສະຕັອກເກົ່າຂອງ @demo_shop ທັງໝົດ ແລ້ວສ້າງຂໍ້ມູນຕົວຢ່າງໃໝ່ໃຫ້ພ້ອມໃຊ້ (ບໍ່ກະທົບຮ້ານອື່ນ)'
+        : `ສ້າງບັນຊີ @${DEMO_SHOP_CONFIG.shopSlug} (ເບີ ${DEMO_SHOP_CONFIG.displayPhone}, PIN ${DEMO_SHOP_CONFIG.pin}) ພ້ອມອໍເດີ ແລະ ສະຕັອກຕົວຢ່າງ`,
+      showCancelButton: true,
+      confirmButtonText: isReset ? 'ຢືນຢັນຣີເຊັດ' : 'ສ້າງບັນຊີ Demo',
+      cancelButtonText: 'ຍົກເລີກ',
+      confirmButtonColor: '#0284c7',
+    });
+    if (!confirm.isConfirmed) return;
+
+    setResettingDemo(true);
+    try {
+      const res = await setupOrResetDemoShop();
+      if (!res.success) {
+        await Swal.fire({
+          icon: 'error',
+          title: 'ດຳເນີນການບໍ່ສຳເລັດ',
+          text: res.error || 'ກະລຸນາລອງໃໝ່ອີກຄັ້ງ',
+          confirmButtonText: 'ຕົກລົງ',
+        });
+        return;
+      }
+      invalidateCoreD1Cache();
+      invalidateOrderFetchCache();
+      await fetchAllShops();
+      await Swal.fire({
+        icon: 'success',
+        title: isReset ? 'ຣີເຊັດຂໍ້ມູນ Demo ສຳເລັດ!' : 'ສ້າງບັນຊີ Demo ສຳເລັດ!',
+        text: `ພ້ອມແຊຣ໌ແລ້ວ — ອໍເດີຕົວຢ່າງ ${res.seededCounts?.orders ?? 3} ລາຍການ · ສະຕັອກ ${res.seededCounts?.stocks ?? 3} ລາຍການ`,
+        timer: 2600,
+        showConfirmButton: false,
+      });
+    } finally {
+      setResettingDemo(false);
+    }
+  };
 
   const filteredShops = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -121,6 +208,88 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
         </div>
       </div>
 
+      {/* Dedicated Demo Shop Share & 1-Tap Reset Card */}
+      <div className="rounded-2xl p-3.5 bg-gradient-to-br from-sky-50/95 via-indigo-50/55 to-white dark:from-sky-950/35 dark:via-indigo-950/25 dark:to-[#152038] border border-sky-200/80 dark:border-sky-800/50 shadow-[0_2px_10px_-3px_rgba(2,132,199,0.12)] space-y-2.5">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <FlaskConical className="w-4.5 h-4.5" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <h4 className="text-[13.5px] font-extrabold text-slate-900 dark:text-white leading-tight">
+                  ບັນຊີທົດລອງໃຊ້ (Demo)
+                </h4>
+                <span
+                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                    demoAccount
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {demoAccount ? 'ພ້ອມແຊຣ໌ ✓' : 'ຍັງບໍ່ໄດ້ສ້າງ'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                ສົ່ງໃຫ້ຮ້ານຄ້າອື່ນທົດລອງໃຊ້ · ລັອກລະຫັດ · ຣີເຊັດຂໍ້ມູນໄດ້ທຸກເວລາ
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Credentials Pill */}
+        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/90 dark:bg-slate-900/60 border border-sky-100 dark:border-sky-900/50 text-[11.5px] font-mono">
+          <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
+            📞 {DEMO_SHOP_CONFIG.displayPhone}
+          </span>
+          <span className="text-slate-300 dark:text-slate-600">|</span>
+          <span className="font-bold text-indigo-700 dark:text-indigo-300 shrink-0">
+            🔑 PIN: {DEMO_SHOP_CONFIG.pin}
+          </span>
+        </div>
+
+        {/* Actions */}
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            disabled={!demoAccount}
+            onClick={handleCopyDemoShare}
+            className="h-9 px-2 rounded-xl bg-white dark:bg-slate-900/80 hover:bg-sky-50 dark:hover:bg-slate-800 border border-sky-200/90 dark:border-sky-800/60 text-sky-700 dark:text-sky-300 text-[11px] font-extrabold flex items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            {copiedDemo ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="truncate">{copiedDemo ? 'ຄັດລອກແລ້ວ' : 'ຄັດລອກ'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!demoAccount}
+            onClick={handleWhatsAppDemoShare}
+            className="h-9 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <Send className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">ສົ່ງ WA</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={resettingDemo}
+            onClick={handleSetupOrResetDemo}
+            className="h-9 px-2 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-60"
+          >
+            {resettingDemo ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="truncate">{demoAccount ? 'ຣີເຊັດ Demo' : 'ສ້າງ Demo'}</span>
+          </button>
+        </div>
+      </div>
+
       {/* Quick Search Bar */}
       {allShops.length > 1 && (
         <div className="relative">
@@ -159,6 +328,7 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
         <div className="bg-white dark:bg-[#152038] rounded-2xl border border-slate-200/75 dark:border-white/10 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] divide-y divide-slate-100 dark:divide-white/[0.07] overflow-hidden">
           {filteredShops.map((acc) => {
             const isPrimary = acc.shopSlug === 'namfon' || acc.phone === '2055796816';
+            const isDemo = acc.shopSlug === DEMO_SHOP_CONFIG.shopSlug;
             const isCurrentActive = acc.shopSlug === shopSlug;
             const hasStorefront = isPrimary || acc.allowStorefront === true;
             const hasStockCatalog = isPrimary || acc.allowStockCatalog === true;
@@ -182,10 +352,12 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
                     className={`w-11 h-11 rounded-2xl flex items-center justify-center font-black text-base shadow-xs ${
                       isPrimary
                         ? 'bg-gradient-to-br from-violet-600 to-indigo-600 text-white'
+                        : isDemo
+                        ? 'bg-gradient-to-br from-sky-500 to-indigo-600 text-white'
                         : 'bg-gradient-to-br from-teal-500 to-emerald-600 text-white'
                     }`}
                   >
-                    {acc.shopName.charAt(0).toUpperCase()}
+                    {isDemo ? '🧪' : acc.shopName.charAt(0).toUpperCase()}
                   </div>
                   {isCurrentActive && (
                     <span
@@ -207,6 +379,11 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
                     {isPrimary && (
                       <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-violet-100 dark:bg-violet-500/20 text-violet-700 dark:text-violet-300">
                         👑 Admin
+                      </span>
+                    )}
+                    {isDemo && (
+                      <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-500/20 text-sky-700 dark:text-sky-300">
+                        🧪 Demo
                       </span>
                     )}
                     {isCurrentActive && (

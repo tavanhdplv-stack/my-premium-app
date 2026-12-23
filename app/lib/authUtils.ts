@@ -1611,14 +1611,53 @@ export async function resetPasswordWithOtp(params: {
   return { success: false, error: 'ຣີເຊັດລະຫັດຜ່ານບໍ່ສຳເລັດ ກະລຸນາລອງໃໝ່' };
 }
 
+export const DEMO_SHOP_CONFIG = {
+  shopSlug: 'demo_shop',
+  shopName: 'ຮ້ານທົດລອງ (Demo)',
+  phone: '2099990000',
+  displayPhone: '020 9999 0000',
+  pin: '123456',
+  email: 'demo@preorder.app',
+} as const;
+
+export async function setupOrResetDemoShop(): Promise<{
+  success: boolean;
+  account?: UserAccount;
+  seededCounts?: { orders: number; stocks: number; wallets: number };
+  error?: string;
+}> {
+  const edgeRes = await callAuthSessionEdge<{
+    ok: true;
+    account: UserAccount;
+    seeded?: { orders?: unknown[]; stocks?: unknown[]; wallets?: unknown[] };
+  }>('setup_or_reset_demo_shop', {}, { bypassUnavailableCache: true });
+
+  if (edgeRes.kind === 'ok' && edgeRes.data.account) {
+    return {
+      success: true,
+      account: edgeRes.data.account,
+      seededCounts: {
+        orders: Array.isArray(edgeRes.data.seeded?.orders) ? edgeRes.data.seeded!.orders!.length : 0,
+        stocks: Array.isArray(edgeRes.data.seeded?.stocks) ? edgeRes.data.seeded!.stocks!.length : 0,
+        wallets: Array.isArray(edgeRes.data.seeded?.wallets) ? edgeRes.data.seeded!.wallets!.length : 0,
+      },
+    };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { success: false, error: edgeRes.error };
+  }
+  return { success: false, error: 'ບໍ່ສາມາດສ້າງ ຫຼື ຣີເຊັດບັນຊີ Demo ໄດ້ ກະລຸນາລອງໃໝ່' };
+}
+
 /**
  * Returns true when an authenticated shop owner (primary admin OR sub-shop) is on a legacy account
  * that has not yet registered a verified Gmail address or owner name.
- * Never prompts staff accounts or when the primary admin is impersonating another shop.
+ * Never prompts staff accounts, the protected Demo Shop, or when the primary admin is impersonating another shop.
  */
 export function needsAccountSecurityUpgrade(account?: UserAccount | null): boolean {
   if (!account) return false;
   if (account.isStaff) return false;
+  if (account.shopSlug === DEMO_SHOP_CONFIG.shopSlug) return false;
   const isImpersonatingSubShop =
     account.superAdminOriginPhone === PRIMARY_ADMIN_PHONE && account.shopSlug !== 'namfon';
   if (isImpersonatingSubShop) return false;

@@ -82,7 +82,8 @@ describe('Shop WhatsApp & Phone Isolation', () => {
     const fnSrc = readWorkspaceFile('supabase/functions/auth-session/index.ts');
     const changePhoneIdx = fnSrc.indexOf('action === "change_phone"');
     assert.ok(changePhoneIdx > 0);
-    const slice = fnSrc.slice(changePhoneIdx, changePhoneIdx + 4200);
+    const nextActionIdx = fnSrc.indexOf('action === "get_shop_quota"', changePhoneIdx);
+    const slice = fnSrc.slice(changePhoneIdx, nextActionIdx > changePhoneIdx ? nextActionIdx : changePhoneIdx + 5500);
     assert.match(slice, /from\("shop_accounts"\)/);
     assert.match(slice, /from\("public_shop_profiles"\)/);
     assert.match(slice, /from\("notes"\)/);
