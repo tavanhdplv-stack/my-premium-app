@@ -415,6 +415,11 @@ export default {
           ok: true,
           service: 'preorder-r2-upload',
           authModes,
+          bindings: {
+            r2: Boolean(env.IMAGES_BUCKET),
+            archiveDb: Boolean(env.ARCHIVE_DB),
+            coreDb: Boolean(env.CORE_DB),
+          },
           security: ['cors-origin', 'jwt-session-auth', 'shop-key-isolation', 'magic-byte-validation'],
         },
         200,
@@ -1119,6 +1124,71 @@ export default {
       } catch (err) {
         console.error(JSON.stringify({ event: 'archive_write_error', shop: auth.claims.shop_id, msg: String(err?.message || err) }));
         return jsonResponse({ ok: false, error: 'Archive write failed' }, 500, corsHeaders);
+      }
+    }
+
+    // ── Phase 1: Core D1 Mirror Status (strict primary_admin JWT, O(1) metadata read) ──
+    if (request.method === 'GET' && url.pathname === '/core/status') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+
+      const auth = await verifySessionJwt(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (auth.claims.app_role !== 'primary_admin') {
+        return jsonResponse({ ok: false, error: 'Insufficient permissions: primary admin required' }, 403, corsHeaders);
+      }
+      if (!env.CORE_DB) {
+        return jsonResponse({ ok: false, error: 'Core D1 database not configured' }, 503, corsHeaders);
+      }
+
+      const rl = checkRateLimit(request, `core_status:${auth.claims.shop_id}`, 30, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      try {
+        const t0 = Date.now();
+        const res = await env.CORE_DB.prepare(
+          `SELECT table_name, row_count, source_count, parity_ok, last_synced_at, sync_ms
+           FROM d1_sync_metadata
+           ORDER BY table_name ASC`
+        ).all();
+        const tables = Array.isArray(res?.results) ? res.results : [];
+        const totalRows = tables.reduce((sum, t) => sum + Number(t.row_count || 0), 0);
+        const totalSourceRows = tables.reduce((sum, t) => sum + Number(t.source_count || 0), 0);
+        const parityTables = tables.filter((t) => Number(t.parity_ok) === 1).length;
+        const lastSyncedAt = tables.reduce(
+          (latest, t) => (t.last_synced_at && (!latest || t.last_synced_at > latest) ? t.last_synced_at : latest),
+          null
+        );
+
+        return jsonResponse(
+          {
+            ok: true,
+            phase: 1,
+            totalPhases: 7,
+            tablesCount: tables.length,
+            parityTables,
+            allParityOk: tables.length > 0 && parityTables === tables.length,
+            totalRows,
+            totalSourceRows,
+            lastSyncedAt,
+            queryMs: Date.now() - t0,
+            tables,
+          },
+          200,
+          corsHeaders
+        );
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'core_status_error', shop: auth.claims.shop_id, msg: String(err?.message || err) }));
+        return jsonResponse({ ok: false, error: 'Core D1 status lookup failed' }, 500, corsHeaders);
       }
     }
 
