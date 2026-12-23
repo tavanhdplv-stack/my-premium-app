@@ -2222,7 +2222,7 @@ serve(async (req: Request) => {
         return json({ ok: false, error: "ບໍ່ສາມາດສ້າງລະຫັດ OTP ໄດ້ ກະລຸນາລອງໃໝ່" }, 500, req);
       }
 
-      const sendRes = await sendOtpEmail({ to: email, code, purpose: "register_invite" });
+      const sendRes = await sendOtpEmail({ to: email, code, purpose: "account_upgrade" });
       if (!sendRes.ok) {
         await supabase.from("email_otps").delete().eq("id", otpRow.id);
         return json({ ok: false, error: sendRes.error || "ສົ່ງອີເມວ OTP ບໍ່ສຳເລັດ" }, 502, req);

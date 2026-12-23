@@ -46,6 +46,21 @@ describe('OTP Email Anti-Spam Builder & Provider Routing', () => {
     assert.equal(built.replyTo, 'support@example.com');
   });
 
+  it('builds pure Lao account_upgrade email without Support spam trigger in default senderName', () => {
+    const built = buildOtpEmailContent({
+      code: '731904',
+      purpose: 'account_upgrade',
+      appName: 'PreOrder',
+      expireMinutes: 10,
+      refId: 'PO-UPG01',
+    });
+    assert.equal(built.senderName, 'PreOrder');
+    assert.ok(built.subject.includes('ບັນຊີ'));
+    assert.ok(built.text.includes('731904'));
+    assert.ok(built.html.includes('731904'));
+    assert.equal(/[\u0E00-\u0E7F]/.test(built.subject + built.text + built.html), false);
+  });
+
   it('escapes HTML entities in appName cleanly', () => {
     const built = buildOtpEmailContent({
       code: '123456',

@@ -3,7 +3,7 @@
 // exact plain-text/HTML parity, unique reference IDs, and verified-domain priority (Resend/Brevo)
 // with seamless fallback to the Google Apps Script Gmail webhook.
 
-export type OtpPurpose = "register_invite" | "forgot_password";
+export type OtpPurpose = "register_invite" | "forgot_password" | "account_upgrade";
 export type OtpProviderName = "resend" | "brevo" | "gmail_webhook";
 
 export interface OtpEmailEnv {
@@ -90,26 +90,34 @@ export function buildOtpEmailContent(params: {
   senderName?: string;
 }): BuiltOtpEmail {
   const appName = (params.appName || "PreOrder").trim() || "PreOrder";
-  const senderName = (params.senderName || `${appName} Support`).trim() || appName;
+  // Avoid "Support" / "Admin" / "Security" in display name — consumer Gmail flags those as impersonation/phishing
+  const senderName = (params.senderName || appName).trim() || appName;
   const code = String(params.code || "").replace(/\D/g, "");
   const expireMinutes = Math.max(1, Math.round(Number(params.expireMinutes) || 10));
   const refId = (params.refId || generateOtpRefId()).trim();
   const replyTo = (params.replyTo || "").trim() || undefined;
   const isReset = params.purpose === "forgot_password";
+  const isUpgrade = params.purpose === "account_upgrade";
 
   // Natural Lao subject without [Bracket] prefixes, ALL-CAPS "OTP", or exposed 6-digit code
   // (all common Gmail phishing/brand-impersonation triggers when sent via consumer Gmail).
   const subject = isReset
     ? `ລະຫັດຢືນຢັນການຕັ້ງລະຫັດຜ່ານໃໝ່ ${appName}`
-    : `ລະຫັດຢືນຢັນການສະໝັກຮ້ານຄ້າ ${appName}`;
+    : isUpgrade
+      ? `ລະຫັດຢືນຢັນອີເມວບັນຊີ ${appName}`
+      : `ລະຫັດຢືນຢັນການສະໝັກຮ້ານຄ້າ ${appName}`;
 
   const heading = isReset
     ? `ຢືນຢັນການຕັ້ງລະຫັດຜ່ານໃໝ່ ${appName}`
-    : `ຢືນຢັນອີເມວສຳລັບສະໝັກຮ້ານຄ້າ ${appName}`;
+    : isUpgrade
+      ? `ຢືນຢັນອີເມວສຳລັບບັນຊີ ${appName}`
+      : `ຢືນຢັນອີເມວສຳລັບສະໝັກຮ້ານຄ້າ ${appName}`;
 
   const intro = isReset
     ? `ກະລຸນານຳລະຫັດ 6 ຕົວເລກດ້ານລຸ່ມນີ້ໄປປ້ອນເພື່ອຕັ້ງລະຫັດຜ່ານໃໝ່ໃນລະບົບ ${appName}:`
-    : `ກະລຸນານຳລະຫັດ 6 ຕົວເລກດ້ານລຸ່ມນີ້ໄປປ້ອນເພື່ອຢືນຢັນການສະໝັກເປີດຮ້ານຄ້າໃນລະບົບ ${appName}:`;
+    : isUpgrade
+      ? `ກະລຸນານຳລະຫັດ 6 ຕົວເລກດ້ານລຸ່ມນີ້ໄປປ້ອນເພື່ອຢືນຢັນອີເມວ ແລະ ຍົກລະດັບຄວາມປອດໄພໃຫ້ບັນຊີເດີມຂອງທ່ານໃນລະບົບ ${appName}:`
+      : `ກະລຸນານຳລະຫັດ 6 ຕົວເລກດ້ານລຸ່ມນີ້ໄປປ້ອນເພື່ອຢືນຢັນການສະໝັກເປີດຮ້ານຄ້າໃນລະບົບ ${appName}:`;
 
   const expiryLine = `ລະຫັດນີ້ໃຊ້ໄດ້ຄັ້ງດຽວ ແລະ ໝົດອາຍຸພາຍໃນ ${expireMinutes} ນາທີ.`;
   const refLine = `ເລກອ້າງອີງ: ${refId}`;
