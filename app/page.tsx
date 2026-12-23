@@ -15,7 +15,7 @@ import PhoneAuth, {
   applySessionToStorage,
   UserAccount,
 } from './components/PhoneAuth';
-import { verifyExistingAdminSession } from '@/app/lib/authUtils';
+import { verifyExistingAdminSession, needsAccountSecurityUpgrade } from '@/app/lib/authUtils';
 import { filterOrdersForCurrentShop, isOrderForCurrentShop, getCurrentShopSlug, canAccessChatRoom } from '@/app/lib/shopFilter';
 import { getCustomerItemsCountFromNotes, getCustomerItemsTag } from '@/app/lib/orderLinkUtils';
 import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
@@ -48,6 +48,10 @@ const OrderCod = dynamic(() => import('./components/OrderCod'), { loading: TabLo
 const OrderIssues = dynamic(() => import('./components/OrderIssues'), { loading: TabLoadingFallback });
 const OrderStaff = dynamic(() => import('./components/OrderStaff'), { loading: TabLoadingFallback });
 const ChatInbox = dynamic(() => import('./components/ChatInbox'), { loading: TabLoadingFallback });
+const AccountSecurityUpgradeModal = dynamic(
+  () => import('./components/AccountSecurityUpgradeModal').then((m) => m.AccountSecurityUpgradeModal),
+  { ssr: false }
+);
 
 const CHAT_COMING_SOON = true;
 
@@ -280,6 +284,30 @@ export default function DashboardPage() {
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [isInsideMobileChat, setIsInsideMobileChat] = useState(false);
   const [showChatComingSoon, setShowChatComingSoon] = useState(false);
+  const [showSecurityUpgradeModal, setShowSecurityUpgradeModal] = useState(false);
+
+  // Prompt legacy shop accounts (both Admin & customer shops missing Gmail/owner name) smoothly after unlock
+  useEffect(() => {
+    if (typeof window === 'undefined' || !pinUnlocked || !currentUser) return;
+    if (!needsAccountSecurityUpgrade(currentUser)) {
+      setShowSecurityUpgradeModal(false);
+      return;
+    }
+    const snoozeKey = `security_upgrade_snoozed_${currentUser.shopSlug}`;
+    if (sessionStorage.getItem(snoozeKey) === '1') return;
+    const timer = window.setTimeout(() => {
+      setShowSecurityUpgradeModal(true);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [pinUnlocked, currentUser]);
+
+  // Allow opening the upgrade modal on demand from Settings -> Account Profile
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOpenUpgrade = () => setShowSecurityUpgradeModal(true);
+    window.addEventListener('open_account_security_upgrade', onOpenUpgrade);
+    return () => window.removeEventListener('open_account_security_upgrade', onOpenUpgrade);
+  }, []);
   const [globalUnreadChatCount, setGlobalUnreadChatCount] = useState(0);
   const [fbChatError, setFbChatError] = useState(false);
   const [pendingExternalConvoId, setPendingExternalConvoId] = useState<string | null>(null);
@@ -2116,6 +2144,28 @@ export default function DashboardPage() {
           </div>
         </div>
       </BaseModal>
+
+      {/* ─── LEGACY ACCOUNT SECURITY UPGRADE MODAL (Updates existing shop in-place) ─── */}
+      {currentUser && !currentUser.isStaff && (
+        <AccountSecurityUpgradeModal
+          isOpen={showSecurityUpgradeModal}
+          account={currentUser}
+          onClose={() => {
+            setShowSecurityUpgradeModal(false);
+            if (typeof window !== 'undefined' && currentUser?.shopSlug) {
+              sessionStorage.setItem(`security_upgrade_snoozed_${currentUser.shopSlug}`, '1');
+            }
+          }}
+          onUpgraded={(updatedAcc) => {
+            applySessionToStorage(updatedAcc);
+            setCurrentUser(updatedAcc);
+            if (typeof window !== 'undefined') {
+              sessionStorage.removeItem(`security_upgrade_snoozed_${updatedAcc.shopSlug}`);
+              window.dispatchEvent(new CustomEvent('shop_profile_updated'));
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

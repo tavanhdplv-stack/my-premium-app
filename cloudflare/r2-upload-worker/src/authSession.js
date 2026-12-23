@@ -517,6 +517,23 @@ async function mirrorMutationToD1(db, action, body, resData, claims) {
         .run();
       return;
     }
+    if (action === 'complete_account_security_upgrade' && resData.account) {
+      const existing = await db
+        .prepare('SELECT pin_hash FROM shop_accounts WHERE shop_slug = ? LIMIT 1')
+        .bind(String(resData.account.shopSlug || claims?.shop_id || ''))
+        .first();
+      const hashed = body?.newPassword
+        ? await hashPinPbkdf2(normalizeSecret(body.newPassword))
+        : existing?.pin_hash || '';
+      await upsertShopAccountIntoD1(db, resData.account, hashed);
+      if (resData.account.shopName && resData.account.shopSlug) {
+        await db
+          .prepare('UPDATE public_shop_profiles SET shop_name = ?, updated_at = ? WHERE shop_id = ?')
+          .bind(String(resData.account.shopName), nowIso, String(resData.account.shopSlug))
+          .run();
+      }
+      return;
+    }
     if (action === 'admin_toggle_flag' && body?.phone) {
       const phone = cleanPhone(body.phone);
       const val = body.value ? 1 : 0;

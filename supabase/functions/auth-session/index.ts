@@ -2151,6 +2151,313 @@ serve(async (req: Request) => {
       return json({ ok: true, phone: owner.phone, message: "ຕັ້ງລະຫັດຜ່ານໃໝ່ສຳເລັດແລ້ວ! ທ່ານສາມາດເຂົ້າສູ່ລະບົບໄດ້ເລີຍ" }, 200, req);
     }
 
+    // ── Legacy Account Security Upgrade (updates EXISTING shop in-place — NEVER creates a new shop) ──
+    if (action === "send_upgrade_email_otp") {
+      const claims = await verifyJwt(req);
+      if (!claims || !["primary_admin", "shop_owner"].includes(claims.app_role) || !claims.shop_id) {
+        return json({ ok: false, error: "Unauthorized" }, 401, req);
+      }
+      const shopSlug = String(claims.shop_id).trim().toLowerCase();
+      const email = normalizeEmail(String(body?.email || ""));
+      if (!isValidEmail(email)) {
+        return json({ ok: false, error: "ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ" }, 400, req);
+      }
+
+      const { data: conflictShop } = await supabase
+        .from("shop_accounts")
+        .select("shop_slug")
+        .ilike("email", email)
+        .neq("shop_slug", shopSlug)
+        .maybeSingle();
+      if (conflictShop) {
+        return json({ ok: false, error: "ອີເມວນີ້ຖືກໃຊ້ກັບຮ້ານຄ້າອື່ນແລ້ວ ກະລຸນາໃຊ້ອີເມວອື່ນ" }, 409, req);
+      }
+
+      const upgradeScope = `upgrade:${shopSlug}`;
+      const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      const { data: recentOtps } = await supabase
+        .from("email_otps")
+        .select("created_at")
+        .eq("purpose", "register_invite")
+        .eq("invite_token", upgradeScope)
+        .gte("created_at", oneHourAgo)
+        .order("created_at", { ascending: false });
+
+      if (recentOtps && recentOtps.length > 0) {
+        const lastMs = new Date(recentOtps[0].created_at).getTime();
+        const elapsed = Date.now() - lastMs;
+        if (elapsed < OTP_COOLDOWN_MS) {
+          const waitSec = Math.ceil((OTP_COOLDOWN_MS - elapsed) / 1000);
+          return json({ ok: false, error: `ກະລຸນາລໍຖ້າ ${waitSec} ວິນາທີ ກ່ອນຂໍລະຫັດ OTP ໃໝ່` }, 429, req);
+        }
+        if (recentOtps.length >= OTP_MAX_SENDS_PER_HOUR) {
+          return json({ ok: false, error: "ຂໍລະຫັດ OTP ເກີນກຳນົດ ກະລຸນາລໍຖ້າ 1 ຊົ່ວໂມງ" }, 429, req);
+        }
+      }
+
+      const code = generateOtpCode();
+      const codeHash = await hashOtpCode(email, "register_invite", upgradeScope, code);
+      const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
+
+      await supabase
+        .from("email_otps")
+        .update({ consumed_at: new Date().toISOString() })
+        .eq("purpose", "register_invite")
+        .eq("invite_token", upgradeScope)
+        .is("consumed_at", null);
+
+      const { data: otpRow, error: otpErr } = await supabase
+        .from("email_otps")
+        .insert({
+          purpose: "register_invite",
+          email,
+          invite_token: upgradeScope,
+          code_hash: codeHash,
+          attempts: 0,
+          expires_at: expiresAt,
+        })
+        .select("id")
+        .single();
+      if (otpErr || !otpRow) {
+        return json({ ok: false, error: "ບໍ່ສາມາດສ້າງລະຫັດ OTP ໄດ້ ກະລຸນາລອງໃໝ່" }, 500, req);
+      }
+
+      const sendRes = await sendOtpEmail({ to: email, code, purpose: "register_invite" });
+      if (!sendRes.ok) {
+        await supabase.from("email_otps").delete().eq("id", otpRow.id);
+        return json({ ok: false, error: sendRes.error || "ສົ່ງອີເມວ OTP ບໍ່ສຳເລັດ" }, 502, req);
+      }
+
+      return json({ ok: true, cooldownSec: 60, expireMinutes: Math.round(OTP_TTL_MS / 60_000) }, 200, req);
+    }
+
+    if (action === "verify_upgrade_email_otp") {
+      const claims = await verifyJwt(req);
+      if (!claims || !["primary_admin", "shop_owner"].includes(claims.app_role) || !claims.shop_id) {
+        return json({ ok: false, error: "Unauthorized" }, 401, req);
+      }
+      const shopSlug = String(claims.shop_id).trim().toLowerCase();
+      const email = normalizeEmail(String(body?.email || ""));
+      const otp = String(body?.otp || "").replace(/\D/g, "");
+      if (!isValidEmail(email)) {
+        return json({ ok: false, error: "ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ" }, 400, req);
+      }
+      if (otp.length !== 6) {
+        return json({ ok: false, error: "ກະລຸນາໃສ່ລະຫັດ OTP 6 ຕົວເລກໃຫ້ຄົບຖ້ວນ" }, 400, req);
+      }
+
+      const upgradeScope = `upgrade:${shopSlug}`;
+      const { data: otpRow } = await supabase
+        .from("email_otps")
+        .select("*")
+        .eq("purpose", "register_invite")
+        .eq("invite_token", upgradeScope)
+        .eq("email", email)
+        .is("consumed_at", null)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (!otpRow) {
+        return json({ ok: false, error: "ບໍ່ພົບລະຫັດ OTP ສຳລັບອີເມວນີ້ ກະລຸນາກົດສົ່ງ OTP ກ່ອນ" }, 400, req);
+      }
+      if (new Date(otpRow.expires_at).getTime() <= Date.now()) {
+        return json({ ok: false, error: "ລະຫັດ OTP ໝົດອາຍຸແລ້ວ ກະລຸນາກົດຂໍລະຫັດໃໝ່" }, 400, req);
+      }
+      if ((otpRow.attempts || 0) >= OTP_MAX_VERIFY_ATTEMPTS) {
+        return json({ ok: false, error: "ໃສ່ລະຫັດ OTP ຜິດເກີນກຳນົດ ກະລຸນາກົດຂໍລະຫັດ OTP ໃໝ່" }, 429, req);
+      }
+
+      const expectedHash = await hashOtpCode(email, "register_invite", upgradeScope, otp);
+      if (!timingSafeEqualStr(expectedHash, String(otpRow.code_hash || ""))) {
+        const nextAttempts = (otpRow.attempts || 0) + 1;
+        await supabase
+          .from("email_otps")
+          .update({
+            attempts: nextAttempts,
+            ...(nextAttempts >= OTP_MAX_VERIFY_ATTEMPTS ? { consumed_at: new Date().toISOString() } : {}),
+          })
+          .eq("id", otpRow.id);
+        const left = Math.max(0, OTP_MAX_VERIFY_ATTEMPTS - nextAttempts);
+        return json(
+          {
+            ok: false,
+            error:
+              left > 0
+                ? `ລະຫັດ OTP ບໍ່ຖືກຕ້ອງ (ເຫຼືອອີກ ${left} ຄັ້ງ)`
+                : "ໃສ່ລະຫັດ OTP ຜິດເກີນກຳນົດ ກະລຸນາຂໍລະຫັດໃໝ່",
+          },
+          401,
+          req
+        );
+      }
+
+      return json({ ok: true }, 200, req);
+    }
+
+    if (action === "complete_account_security_upgrade") {
+      const claims = await verifyJwt(req);
+      if (!claims || !["primary_admin", "shop_owner"].includes(claims.app_role) || !claims.shop_id) {
+        return json({ ok: false, error: "Unauthorized" }, 401, req);
+      }
+      const shopSlug = String(claims.shop_id).trim().toLowerCase();
+      const ownerName = String(body?.ownerName || "").trim().slice(0, 80);
+      const requestedShopName = String(body?.shopName || "").trim().slice(0, 80);
+      const email = normalizeEmail(String(body?.email || ""));
+      const otp = String(body?.otp || "").replace(/\D/g, "");
+      const rawNewPassword = String(body?.newPassword || "").trim();
+      const newPassword = rawNewPassword ? normalizeSecret(rawNewPassword) : "";
+
+      if (!ownerName || ownerName.length < 2) {
+        return json({ ok: false, error: "ກະລຸນາໃສ່ຊື່ເຈົ້າຂອງຮ້ານ" }, 400, req);
+      }
+      if (!isValidEmail(email)) {
+        return json({ ok: false, error: "ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ" }, 400, req);
+      }
+      if (otp.length !== 6) {
+        return json({ ok: false, error: "ກະລຸນາໃສ່ລະຫັດ OTP 6 ຕົວເລກໃຫ້ຄົບຖ້ວນ" }, 400, req);
+      }
+      if (newPassword && !isValidNewPassword(newPassword)) {
+        return json({ ok: false, error: "ລະຫັດຜ່ານໃໝ່ຕ້ອງມີ 6-64 ຕົວອັກສອນ ແລະ ບໍ່ມີຊ່ອງວ່າງ" }, 400, req);
+      }
+
+      const { data: existingShop } = await supabase
+        .from("shop_accounts")
+        .select("*")
+        .eq("shop_slug", shopSlug)
+        .maybeSingle();
+      if (!existingShop) {
+        return json({ ok: false, error: "ບໍ່ພົບບັນຊີຮ້ານຄ້າເດີມໃນລະບົບ" }, 404, req);
+      }
+
+      const { data: conflictShop } = await supabase
+        .from("shop_accounts")
+        .select("shop_slug")
+        .ilike("email", email)
+        .neq("shop_slug", shopSlug)
+        .maybeSingle();
+      if (conflictShop) {
+        return json({ ok: false, error: "ອີເມວນີ້ຖືກໃຊ້ກັບຮ້ານຄ້າອື່ນແລ້ວ ກະລຸນາໃຊ້ອີເມວອື່ນ" }, 409, req);
+      }
+
+      const upgradeScope = `upgrade:${shopSlug}`;
+      const { data: otpRow } = await supabase
+        .from("email_otps")
+        .select("*")
+        .eq("purpose", "register_invite")
+        .eq("invite_token", upgradeScope)
+        .eq("email", email)
+        .is("consumed_at", null)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (!otpRow || new Date(otpRow.expires_at).getTime() <= Date.now()) {
+        return json({ ok: false, error: "ລະຫັດ OTP ໝົດອາຍຸ ຫຼື ບໍ່ຖືກຕ້ອງ ກະລຸນາຂໍລະຫັດໃໝ່" }, 400, req);
+      }
+      if ((otpRow.attempts || 0) >= OTP_MAX_VERIFY_ATTEMPTS) {
+        return json({ ok: false, error: "ໃສ່ລະຫັດ OTP ຜິດເກີນກຳນົດ ກະລຸນາຂໍລະຫັດໃໝ່" }, 429, req);
+      }
+
+      const expectedHash = await hashOtpCode(email, "register_invite", upgradeScope, otp);
+      if (!timingSafeEqualStr(expectedHash, String(otpRow.code_hash || ""))) {
+        const nextAttempts = (otpRow.attempts || 0) + 1;
+        await supabase
+          .from("email_otps")
+          .update({
+            attempts: nextAttempts,
+            ...(nextAttempts >= OTP_MAX_VERIFY_ATTEMPTS ? { consumed_at: new Date().toISOString() } : {}),
+          })
+          .eq("id", otpRow.id);
+        return json({ ok: false, error: "ລະຫັດ OTP ບໍ່ຖືກຕ້ອງ" }, 401, req);
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextShopName = requestedShopName.length >= 2 ? requestedShopName : existingShop.shop_name;
+      const updatePatch: Record<string, unknown> = {
+        owner_name: ownerName,
+        email,
+        shop_name: nextShopName,
+        updated_at: nowIso,
+      };
+      if (newPassword) {
+        updatePatch.pin_hash = await hashPinPbkdf2(newPassword);
+      }
+
+      const { data: updatedShop, error: updErr } = await supabase
+        .from("shop_accounts")
+        .update(updatePatch)
+        .eq("shop_slug", shopSlug)
+        .select("*")
+        .single();
+
+      if (updErr || !updatedShop) {
+        return json({ ok: false, error: "ອັບເດດຂໍ້ມູນບັນຊີບໍ່ສຳເລັດ ກະລຸນາລອງໃໝ່" }, 500, req);
+      }
+
+      await supabase.from("email_otps").update({ consumed_at: nowIso }).eq("id", otpRow.id);
+
+      if (nextShopName && nextShopName !== existingShop.shop_name) {
+        await supabase
+          .from("public_shop_profiles")
+          .update({ shop_name: nextShopName, updated_at: nowIso })
+          .eq("shop_id", shopSlug);
+        await supabase
+          .from("storefront_settings")
+          .update({ shop_name: nextShopName })
+          .eq("shop_id", shopSlug);
+      }
+
+      // Keep legacy owner note row in sync without changing shop_slug or any existing orders
+      try {
+        const noteTitle = `___SHOP_USER_${existingShop.phone}___`;
+        const { data: existingNote } = await supabase
+          .from("notes")
+          .select("id, content")
+          .eq("title", noteTitle)
+          .maybeSingle();
+        if (existingNote?.id) {
+          let parsed: Record<string, unknown> = {};
+          try {
+            parsed = JSON.parse(String(existingNote.content || "{}"));
+          } catch {}
+          const merged = {
+            ...parsed,
+            phone: updatedShop.phone,
+            shopSlug: updatedShop.shop_slug,
+            shopName: updatedShop.shop_name,
+            ownerName,
+            email,
+          };
+          await supabase
+            .from("notes")
+            .update({ content: JSON.stringify(merged), updated_at: nowIso })
+            .eq("id", existingNote.id);
+        }
+      } catch {
+        // Non-blocking legacy note sync
+      }
+
+      const resolvedRole = updatedShop.shop_slug === "namfon" ? "primary_admin" : "shop_owner";
+      const freshToken = await signJwt({
+        sub: updatedShop.phone,
+        app_role: resolvedRole,
+        ...(claims.origin_role ? { origin_role: claims.origin_role } : {}),
+        shop_id: updatedShop.shop_slug,
+        phone: updatedShop.phone,
+      });
+
+      return json(
+        {
+          ok: true,
+          token: freshToken,
+          account: sanitizeOwnerResponse({ ...updatedShop, app_role: resolvedRole }),
+        },
+        200,
+        req
+      );
+    }
+
     return json({ ok: false, error: "Unknown action" }, 400, req);
   } catch (err) {
     console.error(JSON.stringify({ event: "auth_session_error", msg: String(err) }));

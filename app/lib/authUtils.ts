@@ -1610,3 +1610,119 @@ export async function resetPasswordWithOtp(params: {
   }
   return { success: false, error: 'ຣີເຊັດລະຫັດຜ່ານບໍ່ສຳເລັດ ກະລຸນາລອງໃໝ່' };
 }
+
+/**
+ * Returns true when an authenticated shop owner (primary admin OR sub-shop) is on a legacy account
+ * that has not yet registered a verified Gmail address or owner name.
+ * Never prompts staff accounts or when the primary admin is impersonating another shop.
+ */
+export function needsAccountSecurityUpgrade(account?: UserAccount | null): boolean {
+  if (!account) return false;
+  if (account.isStaff) return false;
+  const isImpersonatingSubShop =
+    account.superAdminOriginPhone === PRIMARY_ADMIN_PHONE && account.shopSlug !== 'namfon';
+  if (isImpersonatingSubShop) return false;
+  const hasEmail = Boolean((account.email || '').trim());
+  const hasOwner = Boolean((account.ownerName || '').trim());
+  return !hasEmail || !hasOwner;
+}
+
+export async function sendAccountUpgradeOtp(
+  emailRaw: string
+): Promise<{ success: boolean; cooldownSec?: number; expireMinutes?: number; error?: string }> {
+  const email = normalizeEmailInput(emailRaw);
+  if (!isValidEmailAddress(email)) {
+    return { success: false, error: 'ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ' };
+  }
+  const edgeRes = await callAuthSessionEdge<{ ok: true; cooldownSec?: number; expireMinutes?: number }>(
+    'send_upgrade_email_otp',
+    { email },
+    { bypassUnavailableCache: true }
+  );
+  if (edgeRes.kind === 'ok') {
+    return {
+      success: true,
+      cooldownSec: edgeRes.data.cooldownSec || 60,
+      expireMinutes: edgeRes.data.expireMinutes || 10,
+    };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { success: false, error: edgeRes.error };
+  }
+  return { success: false, error: 'ບໍ່ສາມາດສົ່ງລະຫັດ OTP ໄດ້ ກະລຸນາລອງໃໝ່' };
+}
+
+export async function verifyAccountUpgradeOtp(
+  emailRaw: string,
+  otpRaw: string
+): Promise<{ success: boolean; error?: string }> {
+  const email = normalizeEmailInput(emailRaw);
+  const otp = normalizeOtpCode(otpRaw);
+  if (!isValidEmailAddress(email)) {
+    return { success: false, error: 'ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ' };
+  }
+  if (otp.length !== 6) {
+    return { success: false, error: 'ກະລຸນາໃສ່ລະຫັດ OTP 6 ຕົວເລກໃຫ້ຄົບຖ້ວນ' };
+  }
+  const edgeRes = await callAuthSessionEdge<{ ok: true }>(
+    'verify_upgrade_email_otp',
+    { email, otp },
+    { bypassUnavailableCache: true }
+  );
+  if (edgeRes.kind === 'ok') {
+    return { success: true };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { success: false, error: edgeRes.error };
+  }
+  return { success: false, error: 'ບໍ່ສາມາດກວດສອບ OTP ໄດ້ ກະລຸນາລອງໃໝ່' };
+}
+
+export async function completeAccountSecurityUpgrade(params: {
+  ownerName: string;
+  shopName?: string;
+  email: string;
+  otp: string;
+  newPassword?: string;
+}): Promise<{ success: boolean; account?: UserAccount; error?: string }> {
+  const ownerName = (params.ownerName || '').trim();
+  const shopName = (params.shopName || '').trim();
+  const email = normalizeEmailInput(params.email);
+  const otp = normalizeOtpCode(params.otp);
+  const newPassword = (params.newPassword || '').trim() ? normalizeAuthSecret(params.newPassword || '') : '';
+
+  if (ownerName.length < 2) {
+    return { success: false, error: 'ກະລຸນາໃສ່ຊື່ເຈົ້າຂອງຮ້ານ' };
+  }
+  if (!isValidEmailAddress(email)) {
+    return { success: false, error: 'ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ' };
+  }
+  if (otp.length !== 6) {
+    return { success: false, error: 'ກະລຸນາໃສ່ລະຫັດ OTP 6 ຕົວເລກໃຫ້ຄົບຖ້ວນ' };
+  }
+  if (newPassword && !isValidNewPassword(newPassword)) {
+    return { success: false, error: 'ລະຫັດຜ່ານໃໝ່ຕ້ອງມີຢ່າງໜ້ອຍ 6 ຕົວອັກສອນ ແລະ ບໍ່ມີຊ່ອງວ່າງ' };
+  }
+
+  const edgeRes = await callAuthSessionEdge<{ ok: true; token: string; account: UserAccount }>(
+    'complete_account_security_upgrade',
+    {
+      ownerName,
+      ...(shopName ? { shopName } : {}),
+      email,
+      otp,
+      ...(newPassword ? { newPassword } : {}),
+    },
+    { bypassUnavailableCache: true }
+  );
+
+  if (edgeRes.kind === 'ok' && edgeRes.data.token && edgeRes.data.account) {
+    setAdminSessionJwt(edgeRes.data.token);
+    syncSupabaseRealtimeAuth(edgeRes.data.token);
+    return { success: true, account: edgeRes.data.account };
+  }
+  if (edgeRes.kind === 'rejected') {
+    return { success: false, error: edgeRes.error };
+  }
+  return { success: false, error: 'ອັບເດດຂໍ້ມູນຄວາມປອດໄພບໍ່ສຳເລັດ ກະລຸນາລອງໃໝ່' };
+}

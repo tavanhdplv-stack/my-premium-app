@@ -18,7 +18,10 @@ import {
   Save,
   User,
   Calendar,
+  ArrowRight,
+  AlertTriangle,
 } from 'lucide-react';
+import { needsAccountSecurityUpgrade } from '@/app/lib/authUtils';
 import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
 import { copyToClipboard } from '@/app/lib/clipboard';
 import { inputCls } from './orderSettingsUi';
@@ -67,6 +70,12 @@ export function SettingsAccountProfileTab({ ctx }: { ctx: OrderSettingsCtx }) {
   const displayPhone = formatPhoneWithZero(currentPhone || currentUser?.phone || shopPhone) || '-';
   const displayEmail = (currentUser?.email || '').trim();
   const displayOwner = (currentUser?.ownerName || '').trim();
+  const needsUpgrade = needsAccountSecurityUpgrade(currentUser);
+  const openSecurityUpgrade = () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('open_account_security_upgrade'));
+    }
+  };
   const createdDateStr = (() => {
     if (!currentUser?.createdAt) return '';
     try {
@@ -141,10 +150,17 @@ export function SettingsAccountProfileTab({ ctx }: { ctx: OrderSettingsCtx }) {
             <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white truncate">
               {shopName || 'PreOrder'}
             </h2>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-extrabold shrink-0">
-              <ShieldCheck className="w-3 h-3" />
-              <span>ຢືນຢັນຕົວຕົນແລ້ວ</span>
-            </span>
+            {needsUpgrade ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10.5px] font-extrabold shrink-0">
+                <AlertTriangle className="w-3 h-3" />
+                <span>ຍັງບໍ່ໄດ້ຢືນຢັນ Gmail</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-extrabold shrink-0">
+                <ShieldCheck className="w-3 h-3" />
+                <span>ຢືນຢັນຕົວຕົນແລ້ວ</span>
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2 mt-1 flex-wrap">
             <span className="text-xs font-mono font-bold text-teal-600 dark:text-teal-400">
@@ -159,6 +175,33 @@ export function SettingsAccountProfileTab({ ctx }: { ctx: OrderSettingsCtx }) {
           </div>
         </div>
       </div>
+
+      {/* Legacy Account Security Upgrade Callout (when Gmail or owner name not yet registered) */}
+      {needsUpgrade && (
+        <div className="rounded-3xl bg-gradient-to-br from-emerald-600 via-teal-600 to-cyan-700 p-4 text-white shadow-md shadow-teal-600/20 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-white/18 backdrop-blur-sm ring-1 ring-white/25 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5 text-white" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-[13.5px] font-black leading-snug">
+                ຍົກລະດັບຄວາມປອດໄພບັນຊີ
+              </div>
+              <div className="text-[11px] text-emerald-50/90 leading-snug">
+                ຜູກ Gmail OTP & ຊື່ເຈົ້າຂອງ (ຂໍ້ມູນເດີມຢູ່ຄົບ 100%)
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={openSecurityUpgrade}
+            className="h-9 px-3.5 rounded-xl bg-white text-emerald-700 hover:bg-emerald-50 text-xs font-black inline-flex items-center gap-1 shrink-0 shadow-xs cursor-pointer transition-colors"
+          >
+            <span>ອັບເດດ</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Inline feedback banner for security updates */}
       {securityMessage.text && (
@@ -338,7 +381,7 @@ export function SettingsAccountProfileTab({ ctx }: { ctx: OrderSettingsCtx }) {
               </span>
             </div>
           </div>
-          {displayEmail && (
+          {displayEmail ? (
             <button
               type="button"
               onClick={() => handleCopy(displayEmail, 'email', 'Gmail')}
@@ -350,6 +393,14 @@ export function SettingsAccountProfileTab({ ctx }: { ctx: OrderSettingsCtx }) {
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={openSecurityUpgrade}
+              className="px-3 py-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold cursor-pointer shrink-0 transition-colors"
+            >
+              ຜູກ Gmail
             </button>
           )}
         </div>

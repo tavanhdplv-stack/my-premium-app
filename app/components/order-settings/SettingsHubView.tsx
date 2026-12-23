@@ -17,6 +17,7 @@ import {
   Database,
 } from 'lucide-react';
 import { STAFF_ROLE_META } from '@/app/lib/staffUtils';
+import { needsAccountSecurityUpgrade } from '@/app/lib/authUtils';
 import { logoutAdmin, returnToPrimaryAdmin } from '@/app/components/PhoneAuth';
 import WhatsAppIcon from '@/app/storefront/components/WhatsAppIcon';
 import { getWhatsAppUrl } from '@/app/lib/phoneUtils';
@@ -138,34 +139,53 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
           </div>
 
           {/* Card 1: Verified Account & Profile Row (Owner Only) */}
-          {!isStaffSession && (
-          <div className="bg-white dark:bg-[#152038] rounded-2xl border border-slate-100 dark:border-white/10 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.05)] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => navigateSettingsTab('profile')}
-              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-3.5 min-w-0">
-                <svg viewBox="0 0 28 28" fill="none" className="w-6 h-6 text-emerald-500 shrink-0">
-                  <path d="M14 3L5 6.8v6.7c0 5.95 3.84 11.48 9 12.9 5.16-1.42 9-6.95 9-12.9V6.8L14 3Z" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="round" />
-                  <path d="M10.2 14.2l2.6 2.6 5.2-5.4" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                <div className="min-w-0 text-left">
-                  <span className="text-[14px] sm:text-[15px] font-semibold text-emerald-600 dark:text-emerald-400 truncate block">
-                    ຢືນຢັນຕົວຕົນສຳເລັດ
-                  </span>
-                  <span className="text-[11px] text-slate-400 truncate block">
-                    ຂໍ້ມູນບັນຊີ • ເບີໂທ • Gmail • ລະຫັດຜ່ານ
-                  </span>
-                </div>
+          {!isStaffSession && (() => {
+            const needsUpgrade = needsAccountSecurityUpgrade(currentUser);
+            return (
+              <div className="bg-white dark:bg-[#152038] rounded-2xl border border-slate-100 dark:border-white/10 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.05)] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => navigateSettingsTab('profile')}
+                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <svg
+                      viewBox="0 0 28 28"
+                      fill="none"
+                      className={`w-6 h-6 shrink-0 ${needsUpgrade ? 'text-amber-500' : 'text-emerald-500'}`}
+                    >
+                      <path d="M14 3L5 6.8v6.7c0 5.95 3.84 11.48 9 12.9 5.16-1.42 9-6.95 9-12.9V6.8L14 3Z" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="round" />
+                      <path d="M10.2 14.2l2.6 2.6 5.2-5.4" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    <div className="min-w-0 text-left">
+                      <span
+                        className={`text-[14px] sm:text-[15px] font-semibold truncate block ${
+                          needsUpgrade
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {needsUpgrade ? 'ຍົກລະດັບຄວາມປອດໄພ (ຜູກ Gmail)' : 'ຢືນຢັນຕົວຕົນສຳເລັດ'}
+                      </span>
+                      <span className="text-[11px] text-slate-400 truncate block">
+                        ຂໍ້ມູນບັນຊີ • ເບີໂທ • Gmail • ລະຫັດຜ່ານ
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {needsUpgrade ? (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-black">
+                        ແນະນຳ
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-mono font-bold text-slate-400">@{shopSlug || 'namfon'}</span>
+                    )}
+                    <ChevronRightIcon />
+                  </div>
+                </button>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-[11px] font-mono font-bold text-slate-400">@{shopSlug || 'namfon'}</span>
-                <ChevronRightIcon />
-              </div>
-            </button>
-          </div>
-          )}
+            );
+          })()}
 
           {/* Storage & Database Quota Card (Primary Admin server overview only; sub-shops use Monthly Order Card below) */}
           {isPrimaryAdmin && <StorageUsage variant="settings" />}
