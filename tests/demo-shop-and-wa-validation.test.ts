@@ -71,13 +71,12 @@ describe('Demo Shop Configuration & Protection', () => {
     assert.equal(needsAccountSecurityUpgrade(legacyShop), true);
   });
 
-  it('hardcodes demo_shop isolation in auth-session and mirrors demo reset to Cloudflare D1', () => {
-    const fnSrc = readWorkspaceFile('supabase/functions/auth-session/index.ts');
+  it('handles demo_shop setup/reset and protection natively on Cloudflare Worker + D1', () => {
     const workerSrc = readWorkspaceFile('cloudflare/r2-upload-worker/src/authSession.js');
-    assert.match(fnSrc, /action === "setup_or_reset_demo_shop"/);
-    assert.match(fnSrc, /owner\.shop_slug === DEMO_SHOP_SLUG/);
-    assert.match(fnSrc, /targetPhone === DEMO_SHOP_PHONE/);
     assert.match(workerSrc, /action === 'setup_or_reset_demo_shop'/);
-    assert.match(workerSrc, /publishShopRealtimeEvent\(env, demoSlug/);
+    assert.match(workerSrc, /claims\?\.shop_id === DEMO_SHOP_SLUG/);
+    assert.match(workerSrc, /targetPhone === DEMO_SHOP_PHONE/);
+    assert.match(workerSrc, /publishShopRealtimeEvent\(env, DEMO_SHOP_SLUG/);
+    assert.match(workerSrc, /'cloudflare-d1'/);
   });
 });

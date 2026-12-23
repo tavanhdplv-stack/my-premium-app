@@ -12,6 +12,18 @@ const MAX_ATTEMPTS = 5;
 const LOCKOUT_MS = 60_000;
 const PRIMARY_ADMIN_PHONE = '2055796816';
 const DEFAULT_SUPABASE_AUTH_URL = 'https://njfswwlqawjugdzrbwcv.supabase.co/functions/v1/auth-session';
+const DEMO_SHOP_SLUG = 'demo_shop';
+const DEMO_SHOP_PHONE = '2099990000';
+const DEMO_SHOP_PIN = '123456';
+const DEMO_SHOP_NAME = 'ຮ້ານທົດລອງ (Demo)';
+const DEMO_OWNER_NAME = 'Demo Shop';
+const DEMO_SHOP_EMAIL = 'demo@preorder.app';
+
+function generateRandomHex(byteLen = 16) {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 function cleanPhone(raw) {
   let cleaned = String(raw || '').replace(/\D/g, '');
@@ -1176,11 +1188,370 @@ export async function handleAuthSessionRequest(request, env, corsHeaders) {
       return respondJson({ ok: true, staff: rows.map(formatStaffRosterRow) }, 200, corsHeaders);
     }
 
-    // ── 6. Native D1 Primary Admin Read & Switch Shop Actions ────────────────
-    if (['list_shops', 'list_shop_invites', 'impersonate_shop', 'return_primary'].includes(action)) {
+    // ── 6. Native D1 Primary Admin Read, Switch Shop & Demo Reset Actions ────
+    if (
+      [
+        'list_shops',
+        'list_shop_invites',
+        'impersonate_shop',
+        'return_primary',
+        'setup_or_reset_demo_shop',
+      ].includes(action)
+    ) {
       const claims = await verifyBearerJwt(request, env);
       const isPrimary = claims && (claims.app_role === 'primary_admin' || claims.origin_role === 'primary_admin');
       if (!isPrimary) return respondJson({ ok: false, error: 'Forbidden' }, 403, corsHeaders);
+
+      if (action === 'setup_or_reset_demo_shop') {
+        const nowIso = new Date().toISOString();
+        const vientianeDate = new Date(Date.now() + 7 * 60 * 60_000).toISOString().slice(0, 10);
+        const yesterdayDate = new Date(Date.now() + 7 * 60 * 60_000 - 24 * 60 * 60_000).toISOString().slice(0, 10);
+        const hashed = await hashPinPbkdf2(normalizeSecret(DEMO_SHOP_PIN));
+
+        const demoAccountObj = {
+          phone: DEMO_SHOP_PHONE,
+          shopSlug: DEMO_SHOP_SLUG,
+          shopName: DEMO_SHOP_NAME,
+          ownerName: DEMO_OWNER_NAME,
+          email: DEMO_SHOP_EMAIL,
+          allowStorefront: true,
+          allowStockCatalog: true,
+          allowChatRoom: false,
+          dbLimitMb: 50,
+          imgLimitMb: 100,
+          excessFeeLak: 0,
+          monthlyOrderLimit: 0,
+          monthlyPriceLak: 0,
+          createdAt: nowIso,
+        };
+
+        // 1. Upsert protected Demo Shop account + public profiles directly in Cloudflare D1
+        await db.prepare('DELETE FROM shop_accounts WHERE shop_slug = ? AND phone != ?').bind(DEMO_SHOP_SLUG, DEMO_SHOP_PHONE).run();
+        await upsertShopAccountIntoD1(db, demoAccountObj, hashed);
+
+        await db
+          .prepare(
+            `INSERT OR REPLACE INTO public_shop_profiles (
+               shop_id, shop_name, shop_phone, shop_logo, allow_storefront,
+               transport_phones, updated_at, allow_stock_catalog
+             ) VALUES (?, ?, ?, '', 1, NULL, ?, 1)`
+          )
+          .bind(DEMO_SHOP_SLUG, DEMO_SHOP_NAME, DEMO_SHOP_PHONE, nowIso)
+          .run();
+
+        await db
+          .prepare(
+            `INSERT OR REPLACE INTO storefront_settings (
+               id, shop_name, shop_phone, shop_notice, bcel_account_name,
+               bcel_account_number, bcel_qr_image, flat_shipping_fee, free_shipping_threshold, updated_at
+             ) VALUES (?, ?, ?, ?, '', '', '', 0, 0, ?)`
+          )
+          .bind(
+            DEMO_SHOP_SLUG,
+            DEMO_SHOP_NAME,
+            '020 9999 0000',
+            'ຍິນດີຕ້ອນຮັບສູ່ຮ້ານທົດລອງ (Demo) — ສາມາດທົດລອງສັ່ງຊື້ໄດ້ເລີຍ!',
+            nowIso
+          )
+          .run();
+
+        // 2. Wipe ONLY demo_shop operational rows in Cloudflare D1 (never touches other shops)
+        for (const tbl of ['orders', 'storefront_orders', 'stocks', 'wallets', 'transactions', 'notes']) {
+          await db.prepare(`DELETE FROM ${tbl} WHERE shop_id = ?`).bind(DEMO_SHOP_SLUG).run();
+        }
+        await db.prepare('DELETE FROM notes WHERE title = ?').bind(`___SYSTEM_SETTINGS_${DEMO_SHOP_SLUG}___`).run();
+
+        // 3. Seed realistic sample wallet, stocks, and orders directly in Cloudflare D1
+        const seededWallets = [
+          {
+            id: crypto.randomUUID(),
+            shop_id: DEMO_SHOP_SLUG,
+            name: 'ກະເປົາຫຼັກ (Demo)',
+            type: 'company',
+            share_percent: 100,
+            created_at: nowIso,
+          },
+        ];
+        for (const w of seededWallets) {
+          await db
+            .prepare(
+              `INSERT OR REPLACE INTO wallets (id, shop_id, name, type, share_percent, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)`
+            )
+            .bind(w.id, DEMO_SHOP_SLUG, w.name, w.type, w.share_percent, w.created_at)
+            .run();
+        }
+
+        const seededStocks = [
+          {
+            id: crypto.randomUUID(),
+            shop_id: DEMO_SHOP_SLUG,
+            item_name: 'ເສື້ອຢືດ Oversize (ສີຂາວ)',
+            quantity: 15,
+            cost_price: 45000,
+            selling_price: 89000,
+            image_url: '',
+            notes: `[SHOP:${DEMO_SHOP_SLUG}] #INSTOCK# ພ້ອມສົ່ງ`,
+            created_at: nowIso,
+          },
+          {
+            id: crypto.randomUUID(),
+            shop_id: DEMO_SHOP_SLUG,
+            item_name: 'ກະເປົາສະພາຍຂ້າງ Minimal',
+            quantity: 8,
+            cost_price: 85000,
+            selling_price: 159000,
+            image_url: '',
+            notes: `[SHOP:${DEMO_SHOP_SLUG}] #INSTOCK# ສິນຄ້າຂາຍດີ`,
+            created_at: nowIso,
+          },
+          {
+            id: crypto.randomUUID(),
+            shop_id: DEMO_SHOP_SLUG,
+            item_name: 'ຄຣີມກັນແດດ SPF50+',
+            quantity: 20,
+            cost_price: 55000,
+            selling_price: 99000,
+            image_url: '',
+            notes: `[SHOP:${DEMO_SHOP_SLUG}] #INSTOCK#`,
+            created_at: nowIso,
+          },
+        ];
+        for (const st of seededStocks) {
+          await db
+            .prepare(
+              `INSERT OR REPLACE INTO stocks (id, shop_id, item_name, quantity, cost_price, selling_price, image_url, notes, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(
+              st.id,
+              DEMO_SHOP_SLUG,
+              st.item_name,
+              st.quantity,
+              st.cost_price,
+              st.selling_price,
+              st.image_url,
+              st.notes,
+              st.created_at
+            )
+            .run();
+        }
+
+        const seededOrders = [
+          {
+            id: crypto.randomUUID(),
+            shop_id: DEMO_SHOP_SLUG,
+            customer_name: 'ນາງ ມະລິ (ຕົວຢ່າງ)',
+            phone: '2055112233',
+            customer_phone: '2055112233',
+            product_name: 'ເສື້ອຢືດ Oversize (ສີຂາວ)',
+            size: 'M',
+            price: 89000,
+            total_sales: 89000,
+            total_cost: 45000,
+            total_profit: 44000,
+            deposit: 20000,
+            shipping_fee: 0,
+            total_expenses: 0,
+            expenses: [],
+            payment_method: 'ປາຍທາງ (COD)',
+            status: 'ເຄື່ອງມາຮອດແລ້ວ',
+            order_date: yesterdayDate,
+            wallet: 'ກະເປົາຫຼັກ (Demo)',
+            transport: 'ອານຸສິດ',
+            village: 'ໂພນສະຫວັນ',
+            district: 'ໄຊເສດຖາ',
+            province: 'ນະຄອນຫຼວງວຽງຈັນ',
+            image_url: '',
+            is_pre_order: false,
+            ordered_by: DEMO_OWNER_NAME,
+            notes: `[SHOP:${DEMO_SHOP_SLUG}]`,
+            public_token: generateRandomHex(16),
+            items: [
+              {
+                name: 'ເສື້ອຢືດ Oversize (ສີຂາວ)',
+                price: 89000,
+                cost: 45000,
+                qty: 1,
+                description: 'ໄຊ້ M',
+                imageUrl: '',
+                status: 'ເຄື່ອງມາຮອດແລ້ວ',
+              },
+            ],
+            created_at: nowIso,
+            updated_at: nowIso,
+            status_updated_at: nowIso,
+          },
+          {
+            id: crypto.randomUUID(),
+            shop_id: DEMO_SHOP_SLUG,
+            customer_name: 'ທ້າວ ສົມຊາຍ (ຕົວຢ່າງ)',
+            phone: '2099223344',
+            customer_phone: '2099223344',
+            product_name: 'ກະເປົາສະພາຍຂ້າງ Minimal',
+            size: '',
+            price: 159000,
+            total_sales: 159000,
+            total_cost: 85000,
+            total_profit: 74000,
+            deposit: 0,
+            shipping_fee: 0,
+            total_expenses: 0,
+            expenses: [],
+            payment_method: 'ປາຍທາງ (COD)',
+            status: 'ຮັບອໍເດີແລ້ວ',
+            order_date: vientianeDate,
+            wallet: 'ກະເປົາຫຼັກ (Demo)',
+            transport: 'ຮຸ່ງອາລຸນ',
+            village: 'ດົງໂດກ',
+            district: 'ໄຊທານີ',
+            province: 'ນະຄອນຫຼວງວຽງຈັນ',
+            image_url: '',
+            is_pre_order: false,
+            ordered_by: DEMO_OWNER_NAME,
+            notes: `[SHOP:${DEMO_SHOP_SLUG}]`,
+            public_token: generateRandomHex(16),
+            items: [
+              {
+                name: 'ກະເປົາສະພາຍຂ້າງ Minimal',
+                price: 159000,
+                cost: 85000,
+                qty: 1,
+                description: 'ສີດຳ',
+                imageUrl: '',
+                status: 'ຮັບອໍເດີແລ້ວ',
+              },
+            ],
+            created_at: nowIso,
+            updated_at: nowIso,
+            status_updated_at: nowIso,
+          },
+          {
+            id: crypto.randomUUID(),
+            shop_id: DEMO_SHOP_SLUG,
+            customer_name: 'ນາງ ພອນທິບ (ຕົວຢ່າງ)',
+            phone: '2077334455',
+            customer_phone: '2077334455',
+            product_name: 'ຄຣີມກັນແດດ SPF50+',
+            size: '',
+            price: 198000,
+            total_sales: 198000,
+            total_cost: 110000,
+            total_profit: 88000,
+            deposit: 198000,
+            shipping_fee: 0,
+            total_expenses: 0,
+            expenses: [],
+            payment_method: 'ຈ່າຍແລ້ວ',
+            status: 'ກຽມສົ່ງເຄື່ອງ',
+            order_date: vientianeDate,
+            wallet: 'ກະເປົາຫຼັກ (Demo)',
+            transport: 'ອານຸສິດ',
+            village: 'ທ່າຫຼວງ',
+            district: 'ຈັນທະບູລີ',
+            province: 'ນະຄອນຫຼວງວຽງຈັນ',
+            image_url: '',
+            is_pre_order: false,
+            ordered_by: DEMO_OWNER_NAME,
+            notes: `[SHOP:${DEMO_SHOP_SLUG}]`,
+            public_token: generateRandomHex(16),
+            items: [
+              {
+                name: 'ຄຣີມກັນແດດ SPF50+',
+                price: 99000,
+                cost: 55000,
+                qty: 2,
+                description: 'ແພັກຄູ່',
+                imageUrl: '',
+                status: 'ກຽມສົ່ງເຄື່ອງ',
+              },
+            ],
+            created_at: nowIso,
+            updated_at: nowIso,
+            status_updated_at: nowIso,
+          },
+        ];
+        for (const o of seededOrders) {
+          await db
+            .prepare(
+              `INSERT OR REPLACE INTO orders (
+                 id, shop_id, customer_name, customer_phone, price, payment_method, status,
+                 order_date, items, total_cost, total_profit, image_url, notes, created_at,
+                 phone, transport, village, district, province, wallet, deposit, shipping_fee,
+                 expenses, total_expenses, is_pre_order, ordered_by, updated_at, product_name,
+                 size, total_sales, status_updated_at, public_token
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(
+              o.id,
+              DEMO_SHOP_SLUG,
+              o.customer_name,
+              o.customer_phone,
+              o.price,
+              o.payment_method,
+              o.status,
+              o.order_date,
+              JSON.stringify(o.items),
+              o.total_cost,
+              o.total_profit,
+              o.image_url,
+              o.notes,
+              o.created_at,
+              o.phone,
+              o.transport,
+              o.village,
+              o.district,
+              o.province,
+              o.wallet,
+              o.deposit,
+              o.shipping_fee,
+              JSON.stringify(o.expenses),
+              o.total_expenses,
+              0,
+              o.ordered_by,
+              o.updated_at,
+              o.product_name,
+              o.size,
+              o.total_sales,
+              o.status_updated_at,
+              o.public_token
+            )
+            .run();
+        }
+
+        const savedDemoRow = await db
+          .prepare('SELECT * FROM shop_accounts WHERE shop_slug = ? LIMIT 1')
+          .bind(DEMO_SHOP_SLUG)
+          .first();
+
+        await Promise.allSettled([
+          publishShopRealtimeEvent(env, DEMO_SHOP_SLUG, { table: 'orders', eventType: 'UPSERT' }),
+          publishShopRealtimeEvent(env, DEMO_SHOP_SLUG, { table: 'stocks', eventType: 'UPSERT' }),
+          publishShopRealtimeEvent(env, DEMO_SHOP_SLUG, { table: 'wallets', eventType: 'UPSERT' }),
+        ]);
+
+        return respondJson(
+          {
+            ok: true,
+            account: savedDemoRow ? sanitizeOwnerResponse({ ...savedDemoRow, app_role: 'shop_owner' }) : demoAccountObj,
+            seeded: {
+              wallets: seededWallets,
+              stocks: seededStocks,
+              orders: seededOrders,
+            },
+            credentials: {
+              shopSlug: DEMO_SHOP_SLUG,
+              shopName: DEMO_SHOP_NAME,
+              phone: DEMO_SHOP_PHONE,
+              displayPhone: '020 9999 0000',
+              pin: DEMO_SHOP_PIN,
+            },
+          },
+          200,
+          corsHeaders,
+          'cloudflare-d1'
+        );
+      }
 
       if (action === 'list_shops') {
         const res = await db.prepare('SELECT * FROM shop_accounts ORDER BY created_at DESC').all();
@@ -1243,8 +1614,31 @@ export async function handleAuthSessionRequest(request, env, corsHeaders) {
       }
     }
 
-    // ── 7. Mutation / OTP / Monthly Stats: Forward to Supabase + Real-Time D1 Mirror ─
+    // ── 6b. Native Edge Protection for Protected Demo Shop ───────────────────
     const claims = await verifyBearerJwt(request, env);
+    if (claims?.shop_id === DEMO_SHOP_SLUG) {
+      if (action === 'change_pin') {
+        return respondJson({ ok: false, error: 'ບັນຊີທົດລອງ (Demo) ບໍ່ອະນຸຍາດໃຫ້ປ່ຽນລະຫັດຜ່ານ' }, 403, corsHeaders);
+      }
+      if (action === 'change_phone') {
+        return respondJson({ ok: false, error: 'ບັນຊີທົດລອງ (Demo) ບໍ່ອະນຸຍາດໃຫ້ປ່ຽນເບີໂທ' }, 403, corsHeaders);
+      }
+      if (['send_upgrade_email_otp', 'verify_upgrade_email_otp', 'complete_account_security_upgrade'].includes(action)) {
+        return respondJson({ ok: false, error: 'ບັນຊີທົດລອງ (Demo) ບໍ່ຕ້ອງອັບເດດຂໍ້ມູນຄວາມປອດໄພ' }, 403, corsHeaders);
+      }
+    }
+    if (action === 'delete_shop') {
+      const targetPhone = cleanPhone(String(body?.targetPhone || body?.phone || ''));
+      if (targetPhone === DEMO_SHOP_PHONE) {
+        return respondJson(
+          { ok: false, error: 'ບໍ່ສາມາດລຶບບັນຊີທົດລອງ (Demo) ໄດ້ — ໃຊ້ປຸ່ມຣີເຊັດຂໍ້ມູນແທນ' },
+          400,
+          corsHeaders
+        );
+      }
+    }
+
+    // ── 7. Mutation / OTP / Monthly Stats: Forward to Supabase + Real-Time D1 Mirror ─
     const forwarded = await forwardToSupabaseAuth(request, env, body);
     if (forwarded.ok && forwarded.data?.ok) {
       await mirrorMutationToD1(db, action, body, forwarded.data, claims, env);
