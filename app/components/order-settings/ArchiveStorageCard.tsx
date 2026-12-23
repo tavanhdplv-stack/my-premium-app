@@ -29,6 +29,7 @@ import {
   type ArchiveProgressUpdate,
   type ArchiveStatsResponse,
   archiveEligibleOrdersForShop,
+  clearArchiveClientCache,
   fetchArchivedOrders,
   fetchArchiveStats,
   formatArchiveBytes,
@@ -60,9 +61,10 @@ export default function ArchiveStorageCard({ shopSlug }: ArchiveStorageCardProps
   const [liveOrders, setLiveOrders] = useState<ArchivableOrderRecord[]>([]);
   const [loadingLive, setLoadingLive] = useState(true);
 
-  // D1 stats & archive history state
+  // D1 stats & archive history state (lazy-loaded to avoid unnecessary D1 reads)
   const [stats, setStats] = useState<ArchiveStatsResponse | null>(null);
   const [loadingStats, setLoadingStats] = useState(true);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const [archivedOrders, setArchivedOrders] = useState<ArchivableOrderRecord[]>([]);
   const [archivedTotal, setArchivedTotal] = useState(0);
   const [hasMoreArchived, setHasMoreArchived] = useState(false);
@@ -95,21 +97,31 @@ export default function ArchiveStorageCard({ shopSlug }: ArchiveStorageCardProps
     }
   }, [cleanShop]);
 
-  const loadD1Stats = useCallback(async () => {
-    setLoadingStats(true);
-    try {
-      const res = await fetchArchiveStats();
-      setStats(res);
-    } finally {
-      setLoadingStats(false);
-    }
-  }, []);
+  const loadD1Stats = useCallback(
+    async (forceRefresh = false) => {
+      setLoadingStats(true);
+      try {
+        const res = await fetchArchiveStats({ forceRefresh, shopSlug: cleanShop });
+        setStats(res);
+      } finally {
+        setLoadingStats(false);
+      }
+    },
+    [cleanShop]
+  );
 
   const loadArchivedList = useCallback(
-    async (query: string, offset = 0, append = false) => {
+    async (query: string, offset = 0, append = false, forceRefresh = false) => {
       setLoadingHistory(true);
+      setHistoryLoaded(true);
       try {
-        const res = await fetchArchivedOrders({ q: query, limit: 20, offset });
+        const res = await fetchArchivedOrders({
+          q: query,
+          limit: 20,
+          offset,
+          forceRefresh,
+          shopSlug: cleanShop,
+        });
         if (res.ok) {
           setArchivedOrders((prev) => (append ? [...prev, ...res.orders] : res.orders));
           setArchivedTotal(res.total);
@@ -123,20 +135,22 @@ export default function ArchiveStorageCard({ shopSlug }: ArchiveStorageCardProps
         setLoadingHistory(false);
       }
     },
-    []
+    [cleanShop]
   );
 
-  const refreshAll = useCallback(async () => {
-    await Promise.all([
-      loadLiveOrders(),
-      loadD1Stats(),
-      loadArchivedList(appliedQuery, 0, false),
-    ]);
-  }, [appliedQuery, loadArchivedList, loadD1Stats, loadLiveOrders]);
-
+  // On mount: load ONLY O(1) stats (cached 5 min) + live eligible count — never auto-fetch D1 order list!
   useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+    void Promise.all([loadLiveOrders(), loadD1Stats(false)]);
+  }, [loadLiveOrders, loadD1Stats]);
+
+  const refreshAll = useCallback(async () => {
+    clearArchiveClientCache(cleanShop);
+    const tasks: Promise<unknown>[] = [loadLiveOrders(), loadD1Stats(true)];
+    if (historyLoaded) {
+      tasks.push(loadArchivedList(appliedQuery, 0, false, true));
+    }
+    await Promise.all(tasks);
+  }, [appliedQuery, cleanShop, historyLoaded, loadArchivedList, loadD1Stats, loadLiveOrders]);
 
   const eligibleOrders = useMemo(
     () =>
@@ -394,7 +408,22 @@ export default function ArchiveStorageCard({ shopSlug }: ArchiveStorageCardProps
           </button>
         </form>
 
-        {loadingHistory && archivedOrders.length === 0 ? (
+        {!historyLoaded ? (
+          <div className="flex flex-col items-center justify-center py-3 gap-2">
+            {(stats?.totalOrders ?? 0) > 0 ? (
+              <button
+                type="button"
+                onClick={() => void loadArchivedList('', 0, false)}
+                className="px-4 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/60 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>ເປີດເບິ່ງປະຫວັດໃນ D1 ({(stats?.totalOrders ?? 0).toLocaleString()} ລາຍການ)</span>
+              </button>
+            ) : (
+              <p className="text-xs text-slate-400">ຍັງບໍ່ມີອໍເດີໃນຄັງ Cloudflare D1 Archive</p>
+            )}
+          </div>
+        ) : loadingHistory && archivedOrders.length === 0 ? (
           <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-400">
             <Loader2 className="w-4 h-4 animate-spin" />
             <span>ກຳລັງໂຫຼດປະຫວັດຈາກ Cloudflare D1...</span>

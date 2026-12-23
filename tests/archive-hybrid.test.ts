@@ -7,6 +7,7 @@ import {
   runTwoPhaseArchive,
   getArchiveWorkerBaseUrl,
   formatArchiveBytes,
+  clearArchiveClientCache,
   type ArchivableOrderRecord,
 } from '../app/lib/archiveUtils.ts';
 
@@ -29,7 +30,7 @@ async function signTestJwt(payload: Record<string, unknown>, secret: string): Pr
   return `${header}.${body}.${toBase64Url(new Uint8Array(sig))}`;
 }
 
-/** Minimal in-memory D1 mock supporting prepare().bind().first()/.all() and batch() */
+/** Minimal in-memory D1 mock supporting archived_orders + O(1) archive_shop_stats + batch() */
 function createMockD1() {
   type Row = {
     id: string;
@@ -46,10 +47,22 @@ function createMockD1() {
     payload_json: string;
     archived_at: string;
   };
+  type StatsRow = {
+    shop_id: string;
+    total_orders: number;
+    payload_bytes: number;
+    oldest_order_date: string | null;
+    newest_order_date: string | null;
+    last_archived_at: string | null;
+  };
   const store = new Map<string, Row>();
+  const statsStore = new Map<string, StatsRow>();
+  const executedQueries: string[] = [];
 
   function runQuery(sql: string, params: unknown[]) {
     const normalized = sql.replace(/\s+/g, ' ').trim();
+    executedQueries.push(normalized);
+
     if (normalized.startsWith('INSERT OR REPLACE INTO archived_orders')) {
       const [
         id,
@@ -98,21 +111,76 @@ function createMockD1() {
       return { success: true };
     }
 
-    if (normalized.includes('AS total_orders')) {
+    if (normalized.startsWith('SELECT id, LENGTH(payload_json) AS payload_len FROM archived_orders')) {
       const shopId = String(params[0] || '');
-      const matching = Array.from(store.values()).filter((r) => r.shop_id === shopId);
-      const payloadBytes = matching.reduce((s, r) => s + r.payload_json.length, 0);
-      const dates = matching.map((r) => r.order_date).filter(Boolean).sort() as string[];
-      const archivedAts = matching.map((r) => r.archived_at).filter(Boolean).sort();
-      return {
-        first: {
-          total_orders: matching.length,
-          payload_bytes: payloadBytes,
-          oldest_order_date: dates[0] || null,
-          newest_order_date: dates[dates.length - 1] || null,
-          last_archived_at: archivedAts[archivedAts.length - 1] || null,
-        },
-      };
+      const idSet = new Set(params.slice(1).map((v) => String(v)));
+      const results: Array<{ id: string; payload_len: number }> = [];
+      for (const row of store.values()) {
+        if (row.shop_id === shopId && idSet.has(row.id)) {
+          results.push({ id: row.id, payload_len: row.payload_json.length });
+        }
+      }
+      return { results };
+    }
+
+    if (normalized.startsWith('INSERT INTO archive_shop_stats')) {
+      const [shop_id, deltaOrders, deltaBytes, oldestDate, newestDate, lastArchivedAt] = params as [
+        string,
+        number,
+        number,
+        string | null,
+        string | null,
+        string | null,
+      ];
+      const existing = statsStore.get(shop_id);
+      if (!existing) {
+        statsStore.set(shop_id, {
+          shop_id,
+          total_orders: Math.max(0, Number(deltaOrders || 0)),
+          payload_bytes: Math.max(0, Number(deltaBytes || 0)),
+          oldest_order_date: oldestDate || null,
+          newest_order_date: newestDate || null,
+          last_archived_at: lastArchivedAt || null,
+        });
+      } else {
+        const nextOldest =
+          !existing.oldest_order_date
+            ? oldestDate
+            : !oldestDate
+              ? existing.oldest_order_date
+              : oldestDate < existing.oldest_order_date
+                ? oldestDate
+                : existing.oldest_order_date;
+        const nextNewest =
+          !existing.newest_order_date
+            ? newestDate
+            : !newestDate
+              ? existing.newest_order_date
+              : newestDate > existing.newest_order_date
+                ? newestDate
+                : existing.newest_order_date;
+        statsStore.set(shop_id, {
+          shop_id,
+          total_orders: Math.max(0, existing.total_orders + Number(deltaOrders || 0)),
+          payload_bytes: Math.max(0, existing.payload_bytes + Number(deltaBytes || 0)),
+          oldest_order_date: nextOldest,
+          newest_order_date: nextNewest,
+          last_archived_at: lastArchivedAt || existing.last_archived_at,
+        });
+      }
+      return { success: true };
+    }
+
+    if (normalized.startsWith('SELECT total_orders, payload_bytes,') && normalized.includes('FROM archive_shop_stats')) {
+      const shopId = String(params[0] || '');
+      const row = statsStore.get(shopId) || null;
+      return { first: row };
+    }
+
+    if (normalized.startsWith('SELECT total_orders AS total FROM archive_shop_stats')) {
+      const shopId = String(params[0] || '');
+      const row = statsStore.get(shopId);
+      return { first: row ? { total: row.total_orders } : null };
     }
 
     if (normalized.startsWith('SELECT COUNT(*) AS total FROM archived_orders')) {
@@ -158,6 +226,8 @@ function createMockD1() {
 
   return {
     store,
+    statsStore,
+    executedQueries,
     prepare(sql: string) {
       return {
         bind(...params: unknown[]) {
@@ -436,5 +506,100 @@ describe('Hybrid Storage (Supabase + Cloudflare D1 Archive)', () => {
     assert.equal(shopAList.total, 1);
     assert.equal(shopAList.orders[0].id, 'ord-a1');
     assert.equal(shopAList.orders[0].shop_id, 'shop_a');
+
+    // 7. O(1) archive_shop_stats check + idempotent re-archive (must NOT double-count totalOrders!)
+    const beforeReArchiveStatsRes = await worker.fetch(
+      new Request('https://worker.example/archive/stats', {
+        method: 'GET',
+        headers: { Origin: ALLOWED_ORIGIN, Authorization: `Bearer ${shopAJwt}` },
+      }),
+      env
+    );
+    assert.equal(beforeReArchiveStatsRes.status, 200);
+    const stats1 = (await beforeReArchiveStatsRes.json()) as {
+      totalOrders: number;
+      payloadBytes: number;
+      oldestOrderDate: string | null;
+    };
+    assert.equal(stats1.totalOrders, 1);
+    assert.ok(stats1.payloadBytes > 0);
+    assert.equal(stats1.oldestOrderDate, '2026-06-01');
+
+    // Re-archive the exact same order ID with updated customer_name (longer payload)
+    const reWriteRes = await worker.fetch(
+      new Request('https://worker.example/archive/orders', {
+        method: 'POST',
+        headers: {
+          Origin: ALLOWED_ORIGIN,
+          Authorization: `Bearer ${shopAJwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          orders: [
+            {
+              id: 'ord-a1',
+              shop_id: 'shop_a',
+              customer_name: 'Nang Somchai Updated Name',
+              phone: '205551111',
+              status: 'ປິດບິນແລ້ວ',
+              order_date: '2026-06-01',
+              total_sales: 150000,
+              total_profit: 45000,
+            },
+          ],
+        }),
+      }),
+      env
+    );
+    assert.equal(reWriteRes.status, 200);
+
+    const afterReArchiveStatsRes = await worker.fetch(
+      new Request('https://worker.example/archive/stats', {
+        method: 'GET',
+        headers: { Origin: ALLOWED_ORIGIN, Authorization: `Bearer ${shopAJwt}` },
+      }),
+      env
+    );
+    const stats2 = (await afterReArchiveStatsRes.json()) as {
+      totalOrders: number;
+      payloadBytes: number;
+    };
+    assert.equal(stats2.totalOrders, 1, 'Idempotent re-archive must NEVER double-count totalOrders');
+    assert.equal(
+      stats2.payloadBytes,
+      mockDb.store.get('shop_a::ord-a1')?.payload_json.length,
+      'payloadBytes must match exact updated payload length'
+    );
+
+    // 8. Unfiltered GET /archive/orders uses O(1) archive_shop_stats (no COUNT(*) scan!)
+    const queryCountBefore = mockDb.executedQueries.length;
+    const unfilteredListRes = await worker.fetch(
+      new Request('https://worker.example/archive/orders?limit=20&offset=0', {
+        method: 'GET',
+        headers: { Origin: ALLOWED_ORIGIN, Authorization: `Bearer ${shopAJwt}` },
+      }),
+      env
+    );
+    assert.equal(unfilteredListRes.status, 200);
+    const unfilteredList = (await unfilteredListRes.json()) as { total: number; orders: Array<{ id: string }> };
+    assert.equal(unfilteredList.total, 1);
+    assert.equal(unfilteredList.orders.length, 1);
+    const unfilteredQueries = mockDb.executedQueries.slice(queryCountBefore);
+    assert.ok(
+      unfilteredQueries.some((q) => q.includes('FROM archive_shop_stats')),
+      'Unfiltered /archive/orders must read total from O(1) archive_shop_stats'
+    );
+    assert.ok(
+      !unfilteredQueries.some((q) => q.includes('COUNT(*)')),
+      'Unfiltered /archive/orders must NEVER run COUNT(*) table scan'
+    );
+    assert.ok(
+      !mockDb.executedQueries.some((q) => q.includes('SUM(LENGTH(')),
+      'Worker must NEVER run full-table SUM(LENGTH(payload_json)) scan'
+    );
+
+    // 9. Client cache clear helper executes cleanly without throwing
+    clearArchiveClientCache('shop_a');
+    clearArchiveClientCache();
   });
 });

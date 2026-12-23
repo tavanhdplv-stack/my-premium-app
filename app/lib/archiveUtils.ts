@@ -346,6 +346,34 @@ export async function runTwoPhaseArchive<T extends ArchivableOrderRecord>(
   };
 }
 
+// ── Client-side TTL Cache & In-Flight Deduplication (Prevents repeat Worker/D1 reads) ──
+
+export const ARCHIVE_STATS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const ARCHIVE_LIST_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes
+
+interface CachedEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+const statsCache = new Map<string, CachedEntry<ArchiveStatsResponse>>();
+const statsInFlight = new Map<string, Promise<ArchiveStatsResponse>>();
+const listCache = new Map<string, CachedEntry<ArchivedOrdersPageResponse>>();
+const listInFlight = new Map<string, Promise<ArchivedOrdersPageResponse>>();
+
+export function clearArchiveClientCache(shopSlug?: string): void {
+  if (!shopSlug) {
+    statsCache.clear();
+    listCache.clear();
+    return;
+  }
+  const clean = shopSlug.trim().toLowerCase();
+  statsCache.delete(clean);
+  for (const key of listCache.keys()) {
+    if (key.startsWith(`${clean}|`)) listCache.delete(key);
+  }
+}
+
 // ── Live API Clients (Cloudflare Worker + Supabase) ─────────────────────────
 
 function getAuthHeadersOrThrow(): Record<string, string> {
@@ -359,7 +387,10 @@ function getAuthHeadersOrThrow(): Record<string, string> {
   };
 }
 
-export async function fetchArchiveStats(): Promise<ArchiveStatsResponse> {
+export async function fetchArchiveStats(options?: {
+  forceRefresh?: boolean;
+  shopSlug?: string;
+}): Promise<ArchiveStatsResponse> {
   const base = getArchiveWorkerBaseUrl();
   if (!base) {
     return {
@@ -374,11 +405,50 @@ export async function fetchArchiveStats(): Promise<ArchiveStatsResponse> {
       error: 'Worker URL not configured',
     };
   }
-  try {
-    const headers = getAuthHeadersOrThrow();
-    const res = await fetchWithTimeout(`${base}/archive/stats`, { method: 'GET', headers }, 15_000);
-    const data = await res.json();
-    if (!res.ok || !data?.ok) {
+
+  const cacheKey = (options?.shopSlug || getCurrentShopSlug() || 'namfon').trim().toLowerCase();
+  const now = Date.now();
+  if (!options?.forceRefresh) {
+    const cached = statsCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.value;
+    }
+    const inflight = statsInFlight.get(cacheKey);
+    if (inflight) return inflight;
+  }
+
+  const promise = (async (): Promise<ArchiveStatsResponse> => {
+    try {
+      const headers = getAuthHeadersOrThrow();
+      const res = await fetchWithTimeout(`${base}/archive/stats`, { method: 'GET', headers }, 15_000);
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        return {
+          ok: false,
+          totalOrders: 0,
+          payloadBytes: 0,
+          estimatedBytes: 0,
+          oldestOrderDate: null,
+          newestOrderDate: null,
+          lastArchivedAt: null,
+          freeTierLimitBytes: D1_FREE_TIER_LIMIT_BYTES,
+          error: data?.error || `HTTP ${res.status}`,
+        };
+      }
+      const result: ArchiveStatsResponse = {
+        ok: true,
+        shop_id: data.shop_id,
+        totalOrders: Number(data.totalOrders || 0),
+        payloadBytes: Number(data.payloadBytes || 0),
+        estimatedBytes: Number(data.estimatedBytes || 0),
+        oldestOrderDate: data.oldestOrderDate || null,
+        newestOrderDate: data.newestOrderDate || null,
+        lastArchivedAt: data.lastArchivedAt || null,
+        freeTierLimitBytes: Number(data.freeTierLimitBytes || D1_FREE_TIER_LIMIT_BYTES),
+      };
+      statsCache.set(cacheKey, { value: result, expiresAt: Date.now() + ARCHIVE_STATS_CACHE_TTL_MS });
+      return result;
+    } catch (err: unknown) {
       return {
         ok: false,
         totalOrders: 0,
@@ -388,39 +458,23 @@ export async function fetchArchiveStats(): Promise<ArchiveStatsResponse> {
         newestOrderDate: null,
         lastArchivedAt: null,
         freeTierLimitBytes: D1_FREE_TIER_LIMIT_BYTES,
-        error: data?.error || `HTTP ${res.status}`,
+        error: err instanceof Error ? err.message : 'Network error',
       };
+    } finally {
+      statsInFlight.delete(cacheKey);
     }
-    return {
-      ok: true,
-      shop_id: data.shop_id,
-      totalOrders: Number(data.totalOrders || 0),
-      payloadBytes: Number(data.payloadBytes || 0),
-      estimatedBytes: Number(data.estimatedBytes || 0),
-      oldestOrderDate: data.oldestOrderDate || null,
-      newestOrderDate: data.newestOrderDate || null,
-      lastArchivedAt: data.lastArchivedAt || null,
-      freeTierLimitBytes: Number(data.freeTierLimitBytes || D1_FREE_TIER_LIMIT_BYTES),
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      totalOrders: 0,
-      payloadBytes: 0,
-      estimatedBytes: 0,
-      oldestOrderDate: null,
-      newestOrderDate: null,
-      lastArchivedAt: null,
-      freeTierLimitBytes: D1_FREE_TIER_LIMIT_BYTES,
-      error: err instanceof Error ? err.message : 'Network error',
-    };
-  }
+  })();
+
+  statsInFlight.set(cacheKey, promise);
+  return promise;
 }
 
 export async function fetchArchivedOrders(params?: {
   q?: string;
   limit?: number;
   offset?: number;
+  forceRefresh?: boolean;
+  shopSlug?: string;
 }): Promise<ArchivedOrdersPageResponse> {
   const base = getArchiveWorkerBaseUrl();
   const limit = Math.min(100, Math.max(1, Math.round(params?.limit || 30)));
@@ -430,13 +484,50 @@ export async function fetchArchivedOrders(params?: {
   if (!base) {
     return { ok: false, total: 0, limit, offset, hasMore: false, orders: [], error: 'Worker URL not configured' };
   }
-  try {
-    const headers = getAuthHeadersOrThrow();
-    const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-    if (q) qs.set('q', q);
-    const res = await fetchWithTimeout(`${base}/archive/orders?${qs.toString()}`, { method: 'GET', headers }, 20_000);
-    const data = await res.json();
-    if (!res.ok || !data?.ok) {
+
+  const shopKey = (params?.shopSlug || getCurrentShopSlug() || 'namfon').trim().toLowerCase();
+  const cacheKey = `${shopKey}|${q.toLowerCase()}|${limit}|${offset}`;
+  const now = Date.now();
+  if (!params?.forceRefresh) {
+    const cached = listCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.value;
+    }
+    const inflight = listInFlight.get(cacheKey);
+    if (inflight) return inflight;
+  }
+
+  const promise = (async (): Promise<ArchivedOrdersPageResponse> => {
+    try {
+      const headers = getAuthHeadersOrThrow();
+      const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+      if (q) qs.set('q', q);
+      const res = await fetchWithTimeout(`${base}/archive/orders?${qs.toString()}`, { method: 'GET', headers }, 20_000);
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        return {
+          ok: false,
+          total: 0,
+          limit,
+          offset,
+          hasMore: false,
+          orders: [],
+          error: data?.error || `HTTP ${res.status}`,
+        };
+      }
+      const result: ArchivedOrdersPageResponse = {
+        ok: true,
+        shop_id: data.shop_id,
+        total: Number(data.total || 0),
+        limit: Number(data.limit || limit),
+        offset: Number(data.offset || offset),
+        hasMore: Boolean(data.hasMore),
+        orders: Array.isArray(data.orders) ? data.orders : [],
+      };
+      if (listCache.size > 40) listCache.clear();
+      listCache.set(cacheKey, { value: result, expiresAt: Date.now() + ARCHIVE_LIST_CACHE_TTL_MS });
+      return result;
+    } catch (err: unknown) {
       return {
         ok: false,
         total: 0,
@@ -444,29 +535,15 @@ export async function fetchArchivedOrders(params?: {
         offset,
         hasMore: false,
         orders: [],
-        error: data?.error || `HTTP ${res.status}`,
+        error: err instanceof Error ? err.message : 'Network error',
       };
+    } finally {
+      listInFlight.delete(cacheKey);
     }
-    return {
-      ok: true,
-      shop_id: data.shop_id,
-      total: Number(data.total || 0),
-      limit: Number(data.limit || limit),
-      offset: Number(data.offset || offset),
-      hasMore: Boolean(data.hasMore),
-      orders: Array.isArray(data.orders) ? data.orders : [],
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      total: 0,
-      limit,
-      offset,
-      hasMore: false,
-      orders: [],
-      error: err instanceof Error ? err.message : 'Network error',
-    };
-  }
+  })();
+
+  listInFlight.set(cacheKey, promise);
+  return promise;
 }
 
 export async function postArchiveOrdersBatch(
@@ -548,11 +625,15 @@ export async function archiveEligibleOrdersForShop(params: {
     shopSlug: params.shopSlug,
     minAgeDays: params.minAgeDays,
   });
-  return runTwoPhaseArchive(eligible, {
+  const result = await runTwoPhaseArchive(eligible, {
     shopSlug: params.shopSlug,
     batchSize: params.batchSize || DEFAULT_ARCHIVE_BATCH_SIZE,
     uploadBatchToD1: postArchiveOrdersBatch,
     deleteVerifiedFromSupabase: deleteArchivedOrdersFromSupabase,
     onProgress: params.onProgress,
   });
+  if (result.archivedCount > 0) {
+    clearArchiveClientCache(params.shopSlug);
+  }
+  return result;
 }

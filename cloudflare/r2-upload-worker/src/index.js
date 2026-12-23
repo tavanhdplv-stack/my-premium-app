@@ -748,14 +748,15 @@ export default {
 
       try {
         const shopId = auth.claims.shop_id;
+        // O(1) 1-row PK lookup from archive_shop_stats (never full-scans archived_orders!)
         const row = await env.ARCHIVE_DB.prepare(
           `SELECT
-             COUNT(*) AS total_orders,
-             COALESCE(SUM(LENGTH(payload_json)), 0) AS payload_bytes,
-             MIN(order_date) AS oldest_order_date,
-             MAX(order_date) AS newest_order_date,
-             MAX(archived_at) AS last_archived_at
-           FROM archived_orders
+             total_orders,
+             payload_bytes,
+             oldest_order_date,
+             newest_order_date,
+             last_archived_at
+           FROM archive_shop_stats
            WHERE shop_id = ?`
         )
           .bind(shopId)
@@ -859,19 +860,20 @@ export default {
             .all();
           rows = Array.isArray(listRes?.results) ? listRes.results : [];
         } else {
-          const countRow = await env.ARCHIVE_DB.prepare(
-            `SELECT COUNT(*) AS total FROM archived_orders WHERE shop_id = ?`
+          // O(1) total lookup from archive_shop_stats (avoids COUNT(*) scan on large tables)
+          const statsRow = await env.ARCHIVE_DB.prepare(
+            `SELECT total_orders AS total FROM archive_shop_stats WHERE shop_id = ?`
           )
             .bind(shopId)
             .first();
-          total = Number(countRow?.total || 0);
+          total = Number(statsRow?.total || 0);
 
           const listRes = await env.ARCHIVE_DB.prepare(
             `SELECT id, shop_id, customer_name, phone, customer_phone, status, order_date,
                     total_sales, total_cost, total_profit, deposit, payload_json, archived_at
              FROM archived_orders
              WHERE shop_id = ?
-             ORDER BY COALESCE(order_date, archived_at) DESC, archived_at DESC
+             ORDER BY order_date DESC, archived_at DESC
              LIMIT ? OFFSET ?`
           )
             .bind(shopId, limit, offset)
@@ -970,6 +972,7 @@ export default {
 
         const statements = [];
         const archivedIds = [];
+        const preparedRows = [];
         const seenIds = new Set();
 
         for (const rawOrder of inputOrders) {
@@ -997,6 +1000,7 @@ export default {
 
           const orderDate = String(rawOrder.order_date || rawOrder.created_at || '').trim() || null;
 
+          preparedRows.push({ id, payloadLen: payloadJson.length, orderDate });
           statements.push(
             env.ARCHIVE_DB.prepare(insertSql).bind(
               id,
@@ -1016,6 +1020,72 @@ export default {
           );
           archivedIds.push(id);
         }
+
+        // PK-indexed lookup of already-existing IDs in this small batch so archive_shop_stats never double-counts
+        const existingLenById = new Map();
+        if (archivedIds.length > 0) {
+          const placeholders = archivedIds.map(() => '?').join(', ');
+          const existingRes = await env.ARCHIVE_DB.prepare(
+            `SELECT id, LENGTH(payload_json) AS payload_len
+             FROM archived_orders
+             WHERE shop_id = ? AND id IN (${placeholders})`
+          )
+            .bind(shopId, ...archivedIds)
+            .all();
+          const existingRows = Array.isArray(existingRes?.results) ? existingRes.results : [];
+          for (const ex of existingRows) {
+            existingLenById.set(String(ex.id), Number(ex.payload_len || 0));
+          }
+        }
+
+        let deltaOrders = 0;
+        let deltaBytes = 0;
+        let batchOldestDate = null;
+        let batchNewestDate = null;
+        for (const row of preparedRows) {
+          if (existingLenById.has(row.id)) {
+            deltaBytes += row.payloadLen - existingLenById.get(row.id);
+          } else {
+            deltaOrders += 1;
+            deltaBytes += row.payloadLen;
+          }
+          if (row.orderDate) {
+            if (!batchOldestDate || row.orderDate < batchOldestDate) batchOldestDate = row.orderDate;
+            if (!batchNewestDate || row.orderDate > batchNewestDate) batchNewestDate = row.orderDate;
+          }
+        }
+
+        // Atomic O(1) summary update in the same D1 batch
+        statements.push(
+          env.ARCHIVE_DB.prepare(
+            `INSERT INTO archive_shop_stats (
+               shop_id, total_orders, payload_bytes, oldest_order_date, newest_order_date, last_archived_at
+             ) VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(shop_id) DO UPDATE SET
+               total_orders = MAX(0, archive_shop_stats.total_orders + excluded.total_orders),
+               payload_bytes = MAX(0, archive_shop_stats.payload_bytes + excluded.payload_bytes),
+               oldest_order_date = CASE
+                 WHEN archive_shop_stats.oldest_order_date IS NULL THEN excluded.oldest_order_date
+                 WHEN excluded.oldest_order_date IS NULL THEN archive_shop_stats.oldest_order_date
+                 WHEN excluded.oldest_order_date < archive_shop_stats.oldest_order_date THEN excluded.oldest_order_date
+                 ELSE archive_shop_stats.oldest_order_date
+               END,
+               newest_order_date = CASE
+                 WHEN archive_shop_stats.newest_order_date IS NULL THEN excluded.newest_order_date
+                 WHEN excluded.newest_order_date IS NULL THEN archive_shop_stats.newest_order_date
+                 WHEN excluded.newest_order_date > archive_shop_stats.newest_order_date THEN excluded.newest_order_date
+                 ELSE archive_shop_stats.newest_order_date
+               END,
+               last_archived_at = excluded.last_archived_at`
+          ).bind(
+            shopId,
+            Math.max(0, deltaOrders),
+            deltaBytes,
+            batchOldestDate,
+            batchNewestDate,
+            archivedAt
+          )
+        );
 
         const results = await env.ARCHIVE_DB.batch(statements);
         if (!Array.isArray(results) || results.length !== statements.length) {
