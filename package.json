@@ -18,18 +18,18 @@
   },
   "dependencies": {
     "@heroicons/react": "^2.2.0",
-    "@supabase/supabase-js": "^2.110.8",
-    "chart.js": "^4.5.1",
+    "@supabase/supabase-js": "^2.120.1",
+    "chart.js": "^4.6.3",
     "framer-motion": "^12.42.2",
     "html-to-image": "^1.11.13",
     "jsqr": "^1.4.0",
-    "lucide-react": "^1.25.0",
-    "next": "^16.4.6",
+    "lucide-react": "^1.94.0",
+    "next": "^16.5.3",
     "qrcode": "^1.5.4",
-    "react": "19.2.4",
+    "react": "19.3.1",
     "react-chartjs-2": "^5.3.1",
-    "react-dom": "19.2.4",
-    "sweetalert2": "^11.26.25"
+    "react-dom": "19.3.1",
+    "sweetalert2": "^11.26.28"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
@@ -38,7 +38,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "^16.4.6",
+    "eslint-config-next": "^16.5.3",
     "tailwindcss": "^4",
     "typescript": "^5"
   }
