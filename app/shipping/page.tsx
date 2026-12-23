@@ -555,7 +555,7 @@ function ShippingContent() {
       `ຂົນສົ່ງ: ${chosenTransport.trim() || '-'}`,
       ...(claimedDeposit && claimedDeposit.amount > 0
         ? [
-            `💰 ໂອນມັດຈຳແລ້ວ: ${claimedDeposit.amount.toLocaleString()} ₭`,
+            `${hasPartialDep ? '💰 ໂອນຍອດທີ່ເຫຼືອແລ້ວ' : '💰 ໂອນມັດຈຳແລ້ວ'}: ${claimedDeposit.amount.toLocaleString()} ₭`,
             `💵 ຍອດຄ້າງຈ່າຍປາຍທາງ (COD): ${
               effectiveRemCod > 0
                 ? `${effectiveRemCod.toLocaleString()} ₭`
@@ -1058,7 +1058,9 @@ function ShippingContent() {
               <div className="mt-2 pt-2 border-t border-amber-200/60 flex items-center justify-between gap-2 text-[11px]">
                 <span className="inline-flex items-center gap-1 text-amber-800 font-bold">
                   <Clock className="w-3 h-3 text-amber-600 shrink-0" />
-                  <span>ມັດຈຳແລ້ວ {order.depositClaim.amount.toLocaleString()} ₭</span>
+                  <span>
+                    {hasPartialDeposit ? 'ໂອນເພີ່ມແລ້ວ' : 'ມັດຈຳແລ້ວ'} {order.depositClaim.amount.toLocaleString()} ₭
+                  </span>
                 </span>
                 {order.depositClaim.slipUrl && (
                   <button
@@ -2008,7 +2010,7 @@ function ShippingContent() {
             )}
           </div>
 
-          {/* COD Deposit Claim (20,000 ₭) + Slip Upload — Editable anytime before order is shipped/paid */}
+          {/* COD Deposit Claim (20,000 ₭) OR Remaining Balance Transfer (when partially deposited) */}
           {!isPaidOrder && remaining > 0 && (
             <div
               id="deposit-claim-section"
@@ -2017,6 +2019,10 @@ function ShippingContent() {
                   ? 'bg-white border-rose-400 ring-2 ring-rose-500/20 shadow-xs'
                   : parsedClaimAmount > 0 && claimedSlipUrl
                   ? 'bg-emerald-50/55 border-emerald-300/90 shadow-2xs'
+                  : hasPartialDeposit
+                  ? effectiveShowDeposit
+                    ? 'bg-gradient-to-br from-white via-teal-50/45 to-emerald-50/30 border-teal-300/90 ring-1 ring-teal-400/20 shadow-xs'
+                    : 'bg-gradient-to-br from-white via-teal-50/35 to-emerald-50/20 border-teal-200/80 hover:border-teal-300/90 shadow-2xs'
                   : effectiveShowDeposit
                   ? 'bg-gradient-to-br from-white via-amber-50/35 to-orange-50/25 border-amber-300/90 ring-1 ring-amber-400/20 shadow-xs'
                   : 'bg-gradient-to-br from-white via-amber-50/30 to-slate-50/40 border-slate-200/90 hover:border-amber-300/90 shadow-2xs'
@@ -2032,6 +2038,8 @@ function ShippingContent() {
                     className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 transition-colors ${
                       parsedClaimAmount > 0 && claimedSlipUrl
                         ? 'bg-emerald-500 text-white shadow-2xs'
+                        : hasPartialDeposit
+                        ? 'bg-gradient-to-br from-teal-50 to-emerald-100 text-teal-700 border border-teal-200/80'
                         : 'bg-gradient-to-br from-amber-100 to-orange-100 text-amber-700 border border-amber-200/70'
                     }`}
                   >
@@ -2044,12 +2052,25 @@ function ShippingContent() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-start justify-between gap-2">
                       <span className="text-[12.5px] font-extrabold text-slate-900 leading-snug">
-                        ປາຍທາງໂອນມັດຈຳ 20,000 ₭ ຫຼື ໂອນເຕັມ
+                        {hasPartialDeposit ? (
+                          <>
+                            ໂອນຍອດທີ່ເຫຼືອ{' '}
+                            <span className="font-mono text-teal-700">
+                              {remaining.toLocaleString()} ₭
+                            </span>
+                          </>
+                        ) : (
+                          'ປາຍທາງໂອນມັດຈຳ 20,000 ₭ ຫຼື ໂອນເຕັມ'
+                        )}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {parsedClaimAmount > 0 && claimedSlipUrl ? (
                           <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200 whitespace-nowrap">
                             {hasExistingDepositClaim ? 'ແຈ້ງແລ້ວ ✓' : 'ຄົບແລ້ວ ✓'}
+                          </span>
+                        ) : hasPartialDeposit ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100/90 text-emerald-700 border border-emerald-200/80 whitespace-nowrap">
+                            ມັດຈຳແລ້ວ ✓
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-600 text-white shadow-2xs tracking-wide whitespace-nowrap">
@@ -2061,6 +2082,8 @@ function ShippingContent() {
                           className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                             parsedClaimAmount > 0 && claimedSlipUrl
                               ? 'bg-emerald-100/80 text-emerald-700'
+                              : hasPartialDeposit
+                              ? 'bg-teal-100/80 text-teal-700'
                               : 'bg-slate-100 text-slate-500'
                           }`}
                         >
@@ -2075,8 +2098,14 @@ function ShippingContent() {
                     {parsedClaimAmount > 0 && claimedSlipUrl ? (
                       <p className="text-[11px] text-emerald-700 font-bold mt-1 leading-snug">
                         {parsedClaimAmount >= remaining
-                          ? `ໂອນເຕັມ ${parsedClaimAmount.toLocaleString()} ₭ • ແຕະເພື່ອແກ້ໄຂ / ປ່ຽນສະລິບ`
-                          : `ໂອນມັດຈຳ ${parsedClaimAmount.toLocaleString()} ₭ • ແຕະເພື່ອແກ້ໄຂ / ປ່ຽນສະລິບ`}
+                          ? `${hasPartialDeposit ? 'ໂອນປິດຍອດ' : 'ໂອນເຕັມ'} ${parsedClaimAmount.toLocaleString()} ₭ • ແຕະເພື່ອແກ້ໄຂ / ປ່ຽນສະລິບ`
+                          : `${hasPartialDeposit ? 'ໂອນເພີ່ມ' : 'ໂອນມັດຈຳ'} ${parsedClaimAmount.toLocaleString()} ₭ • ແຕະເພື່ອແກ້ໄຂ / ປ່ຽນສະລິບ`}
+                      </p>
+                    ) : hasPartialDeposit ? (
+                      <p className="text-[11px] text-slate-500 font-medium mt-1 leading-snug">
+                        ມັດຈຳແລ້ວ{' '}
+                        <strong className="font-mono text-emerald-700">{deposit.toLocaleString()} ₭</strong>
+                        {' • '}ແຕະເພື່ອໂອນປິດຍອດ ຫຼື ຈ່າຍປາຍທາງ
                       </p>
                     ) : (
                       <p className="text-[11px] text-slate-500 font-medium mt-1 leading-snug">
@@ -2089,13 +2118,31 @@ function ShippingContent() {
 
               {effectiveShowDeposit && (
                 <div className="px-3.5 pb-3.5 pt-2.5 border-t border-slate-200/70 space-y-3">
+                  {/* Sleek Partial-Deposit Balance Breakdown */}
+                  {hasPartialDeposit && (
+                    <div className="grid grid-cols-2 gap-2 rounded-xl bg-white/90 border border-teal-200/70 p-2.5">
+                      <div className="flex flex-col">
+                        <span className="text-[10px] font-bold text-slate-400">ມັດຈຳແລ້ວ</span>
+                        <span className="text-xs sm:text-[13px] font-mono font-black text-emerald-600 tabular-nums">
+                          {deposit.toLocaleString()} ₭
+                        </span>
+                      </div>
+                      <div className="flex flex-col text-right border-l border-slate-200/70 pl-2">
+                        <span className="text-[10px] font-bold text-slate-400">ຍອດທີ່ເຫຼືອ</span>
+                        <span className="text-xs sm:text-[13px] font-mono font-black text-teal-700 tabular-nums">
+                          {remaining.toLocaleString()} ₭
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Shop Payment QR Code & Bank Account Card */}
                   {(shopQrImage || shopAccountNumber) && (
                     <div className="rounded-2xl bg-white border border-sky-200/80 p-3 shadow-2xs space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 text-sky-800 text-[11.5px] font-extrabold">
                           <QrCode className="w-4 h-4 text-sky-600 shrink-0" />
-                          <span>ສະແກນ QR ໂອນມັດຈຳ</span>
+                          <span>{hasPartialDeposit ? 'ສະແກນ QR ໂອນຍອດທີ່ເຫຼືອ' : 'ສະແກນ QR ໂອນມັດຈຳ'}</span>
                         </div>
                         <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200/80">
                           {shopName || 'ບັນຊີຮ້ານ'}
@@ -2196,25 +2243,27 @@ function ShippingContent() {
                     </div>
                   )}
 
-                  {/* Deposit Amount Input + 1-Tap 20,000 ₭ / Full Amount Presets */}
+                  {/* Deposit Amount Input + 1-Tap Presets */}
                   <div className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <label className="text-[11px] font-extrabold text-slate-700">
-                        ຍອດໂອນ (ກີບ)
+                        {hasPartialDeposit ? 'ຍອດໂອນປິດບິນ (ກີບ)' : 'ຍອດໂອນ (ກີບ)'}
                       </label>
                       <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setClaimedDepositInput('20000')}
-                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border transition-all cursor-pointer active:scale-95 ${
-                            parsedClaimAmount === 20000
-                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                              : 'bg-white text-amber-700 border-amber-300 hover:bg-amber-50'
-                          }`}
-                        >
-                          20,000 ₭
-                        </button>
-                        {remaining > 0 && remaining !== 20000 && (
+                        {!hasPartialDeposit && (
+                          <button
+                            type="button"
+                            onClick={() => setClaimedDepositInput('20000')}
+                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border transition-all cursor-pointer active:scale-95 ${
+                              parsedClaimAmount === 20000
+                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                : 'bg-white text-amber-700 border-amber-300 hover:bg-amber-50'
+                            }`}
+                          >
+                            20,000 ₭
+                          </button>
+                        )}
+                        {remaining > 0 && (hasPartialDeposit || remaining !== 20000) && (
                           <button
                             type="button"
                             onClick={() => setClaimedDepositInput(String(remaining))}
@@ -2224,7 +2273,9 @@ function ShippingContent() {
                                 : 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-50'
                             }`}
                           >
-                            ໂອນເຕັມ ({remaining.toLocaleString()} ₭)
+                            {hasPartialDeposit
+                              ? `ໂອນຍອດທີ່ເຫຼືອ (${remaining.toLocaleString()} ₭)`
+                              : `ໂອນເຕັມ (${remaining.toLocaleString()} ₭)`}
                           </button>
                         )}
                       </div>
@@ -2243,7 +2294,11 @@ function ShippingContent() {
                           const raw = e.target.value.replace(/[^\d]/g, '').slice(0, 9);
                           setClaimedDepositInput(raw);
                         }}
-                        placeholder="ໃສ່ຍອດໂອນຕາມສະດວກ..."
+                        placeholder={
+                          hasPartialDeposit
+                            ? `ຍອດທີ່ເຫຼືອ ${remaining.toLocaleString()} ₭`
+                            : 'ໃສ່ຍອດໂອນຕາມສະດວກ...'
+                        }
                         className={`w-full pl-3.5 pr-11 py-2.5 text-sm rounded-xl border outline-none transition-all font-mono font-extrabold ${
                           attemptedSubmit &&
                           (depositValidation.reason === 'missing_amount' ||
