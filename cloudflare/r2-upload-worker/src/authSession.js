@@ -548,32 +548,62 @@ async function mirrorMutationToD1(db, action, body, resData, claims, env) {
       }
       return;
     }
-    if (action === 'admin_toggle_flag' && body?.phone) {
-      const phone = cleanPhone(body.phone);
-      const val = body.value ? 1 : 0;
-      const col =
-        body.flag === 'allow_chat_room'
-          ? 'allow_chat_room'
-          : body.flag === 'allow_stock_catalog'
-            ? 'allow_stock_catalog'
-            : 'allow_storefront';
-      await db
-        .prepare(`UPDATE shop_accounts SET ${col} = ?, updated_at = ? WHERE phone = ?`)
-        .bind(val, nowIso, phone)
-        .run();
-      if (col === 'allow_storefront' || col === 'allow_stock_catalog') {
+    if (action === 'admin_toggle_flag' && (body?.targetPhone || body?.phone)) {
+      const phone = cleanPhone(body.targetPhone || body.phone);
+      const updates = [];
+      const params = [];
+      const profUpdates = [];
+      const profParams = [];
+      if (typeof body.allowStorefront === 'boolean') {
+        updates.push('allow_storefront = ?');
+        params.push(body.allowStorefront ? 1 : 0);
+        profUpdates.push('allow_storefront = ?');
+        profParams.push(body.allowStorefront ? 1 : 0);
+      }
+      if (typeof body.allowChatRoom === 'boolean') {
+        updates.push('allow_chat_room = ?');
+        params.push(body.allowChatRoom ? 1 : 0);
+      }
+      if (typeof body.allowStockCatalog === 'boolean') {
+        updates.push('allow_stock_catalog = ?');
+        params.push(body.allowStockCatalog ? 1 : 0);
+        profUpdates.push('allow_stock_catalog = ?');
+        profParams.push(body.allowStockCatalog ? 1 : 0);
+      }
+      if (updates.length === 0 && body?.flag) {
+        const val = body.value ? 1 : 0;
+        const col =
+          body.flag === 'allow_chat_room'
+            ? 'allow_chat_room'
+            : body.flag === 'allow_stock_catalog'
+              ? 'allow_stock_catalog'
+              : 'allow_storefront';
+        updates.push(`${col} = ?`);
+        params.push(val);
+        if (col === 'allow_storefront' || col === 'allow_stock_catalog') {
+          profUpdates.push(`${col} = ?`);
+          profParams.push(val);
+        }
+      }
+      if (updates.length > 0) {
+        await db
+          .prepare(`UPDATE shop_accounts SET ${updates.join(', ')}, updated_at = ? WHERE phone = ?`)
+          .bind(...params, nowIso, phone)
+          .run();
+      }
+      if (profUpdates.length > 0) {
         const acct = await db.prepare('SELECT shop_slug FROM shop_accounts WHERE phone = ?').bind(phone).first();
         if (acct?.shop_slug) {
           await db
-            .prepare(`UPDATE public_shop_profiles SET ${col} = ?, updated_at = ? WHERE shop_id = ?`)
-            .bind(val, nowIso, acct.shop_slug)
+            .prepare(`UPDATE public_shop_profiles SET ${profUpdates.join(', ')}, updated_at = ? WHERE shop_id = ?`)
+            .bind(...profParams, nowIso, acct.shop_slug)
             .run();
         }
       }
       return;
     }
-    if (action === 'admin_update_quota' && body?.phone) {
-      const phone = cleanPhone(body.phone);
+    if (action === 'admin_update_quota' && (body?.targetPhone || body?.phone)) {
+      const phone = cleanPhone(body.targetPhone || body.phone);
       await db
         .prepare(
           `UPDATE shop_accounts
@@ -593,8 +623,8 @@ async function mirrorMutationToD1(db, action, body, resData, claims, env) {
         .run();
       return;
     }
-    if (action === 'delete_shop' && body?.phone) {
-      await db.prepare('DELETE FROM shop_accounts WHERE phone = ?').bind(cleanPhone(body.phone)).run();
+    if (action === 'delete_shop' && (body?.targetPhone || body?.phone)) {
+      await db.prepare('DELETE FROM shop_accounts WHERE phone = ?').bind(cleanPhone(body.targetPhone || body.phone)).run();
       return;
     }
     if (action === 'setup_or_reset_demo_shop' && resData.account) {
@@ -1614,8 +1644,170 @@ export async function handleAuthSessionRequest(request, env, corsHeaders) {
       }
     }
 
-    // ── 6b. Native Edge Protection for Protected Demo Shop ───────────────────
+    // ── 6b. Native D1 Monthly Order Stats + Demo Shop Toggle/Quota ───────────
+    if (action === 'shop_monthly_order_stats') {
+      const claims = await verifyBearerJwt(request, env);
+      if (!claims || !claims.shop_id) return respondJson({ ok: false, error: 'Unauthorized' }, 401, corsHeaders);
+      const isPrimary = claims.app_role === 'primary_admin' || claims.origin_role === 'primary_admin';
+      const requestedSlug = String(body?.shopSlug || claims.shop_id || 'namfon')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '');
+      const targetSlug = isPrimary && requestedSlug ? requestedSlug : String(claims.shop_id).toLowerCase();
+
+      const nowVt = new Date(Date.now() + 7 * 60 * 60_000);
+      const year = Number(body?.year) || nowVt.getUTCFullYear();
+      const month = Number(body?.month) || nowVt.getUTCMonth() + 1;
+      const todayDay =
+        year === nowVt.getUTCFullYear() && month === nowVt.getUTCMonth() + 1 ? nowVt.getUTCDate() : 1;
+      const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      const mm = String(month).padStart(2, '0');
+      const monthPrefix = `${year}-${mm}-`;
+
+      let res;
+      if (targetSlug === 'namfon') {
+        res = await db
+          .prepare(
+            `SELECT order_date, created_at, status FROM orders
+             WHERE (shop_id IN ('namfon', '2055796816', '02055796816') OR shop_id IS NULL OR shop_id = '')
+             ORDER BY created_at DESC LIMIT 5000`
+          )
+          .all();
+      } else {
+        res = await db
+          .prepare(
+            `SELECT order_date, created_at, status FROM orders
+             WHERE shop_id = ?
+             ORDER BY created_at DESC LIMIT 5000`
+          )
+          .bind(targetSlug)
+          .all();
+      }
+      const rows = Array.isArray(res?.results) ? res.results : [];
+      const dailyCounts = {};
+      let monthOrders = 0;
+      for (const r of rows) {
+        if (String(r?.status || '').trim() === 'ຍົກເລີກອໍເດີ') continue;
+        let dayNum = 0;
+        const od = String(r?.order_date || '').trim();
+        if (od.startsWith(monthPrefix)) {
+          dayNum = Number(od.slice(8, 10)) || 0;
+        }
+        if (dayNum < 1 || dayNum > daysInMonth) {
+          const ct = r?.created_at ? new Date(new Date(r.created_at).getTime() + 7 * 60 * 60_000) : null;
+          if (ct && !Number.isNaN(ct.getTime()) && ct.getUTCFullYear() === year && ct.getUTCMonth() + 1 === month) {
+            dayNum = ct.getUTCDate();
+          }
+        }
+        if (dayNum >= 1 && dayNum <= daysInMonth) {
+          dailyCounts[dayNum] = (dailyCounts[dayNum] || 0) + 1;
+          monthOrders += 1;
+        }
+      }
+      const todayOrders = dailyCounts[todayDay] || 0;
+      return respondJson(
+        {
+          ok: true,
+          shopSlug: targetSlug,
+          year,
+          month,
+          todayDay,
+          daysInMonth,
+          todayOrders,
+          monthOrders,
+          dailyCounts,
+        },
+        200,
+        corsHeaders,
+        'cloudflare-d1'
+      );
+    }
+
     const claims = await verifyBearerJwt(request, env);
+    const isPrimaryAdmin = Boolean(
+      claims && (claims.app_role === 'primary_admin' || claims.origin_role === 'primary_admin')
+    );
+
+    if (
+      isPrimaryAdmin &&
+      action === 'admin_toggle_flag' &&
+      cleanPhone(String(body?.targetPhone || body?.phone || '')) === DEMO_SHOP_PHONE
+    ) {
+      const nowIso = new Date().toISOString();
+      const updates = [];
+      const params = [];
+      const profUpdates = [];
+      const profParams = [];
+      if (typeof body?.allowStorefront === 'boolean') {
+        updates.push('allow_storefront = ?');
+        params.push(body.allowStorefront ? 1 : 0);
+        profUpdates.push('allow_storefront = ?');
+        profParams.push(body.allowStorefront ? 1 : 0);
+      }
+      if (typeof body?.allowChatRoom === 'boolean') {
+        updates.push('allow_chat_room = ?');
+        params.push(body.allowChatRoom ? 1 : 0);
+      }
+      if (typeof body?.allowStockCatalog === 'boolean') {
+        updates.push('allow_stock_catalog = ?');
+        params.push(body.allowStockCatalog ? 1 : 0);
+        profUpdates.push('allow_stock_catalog = ?');
+        profParams.push(body.allowStockCatalog ? 1 : 0);
+      }
+      if (updates.length > 0) {
+        await db
+          .prepare(`UPDATE shop_accounts SET ${updates.join(', ')}, updated_at = ? WHERE phone = ?`)
+          .bind(...params, nowIso, DEMO_SHOP_PHONE)
+          .run();
+      }
+      if (profUpdates.length > 0) {
+        await db
+          .prepare(`UPDATE public_shop_profiles SET ${profUpdates.join(', ')}, updated_at = ? WHERE shop_id = ?`)
+          .bind(...profParams, nowIso, DEMO_SHOP_SLUG)
+          .run();
+      }
+      const updated = await db
+        .prepare('SELECT * FROM shop_accounts WHERE phone = ? LIMIT 1')
+        .bind(DEMO_SHOP_PHONE)
+        .first();
+      if (!updated) {
+        return respondJson({ ok: false, error: 'ບໍ່ພົບບັນຊີ Demo' }, 404, corsHeaders);
+      }
+      return respondJson(
+        { ok: true, account: sanitizeOwnerResponse({ ...updated, app_role: 'shop_owner' }) },
+        200,
+        corsHeaders,
+        'cloudflare-d1'
+      );
+    }
+
+    if (
+      isPrimaryAdmin &&
+      action === 'admin_update_quota' &&
+      cleanPhone(String(body?.targetPhone || body?.phone || '')) === DEMO_SHOP_PHONE
+    ) {
+      const nowIso = new Date().toISOString();
+      await db
+        .prepare(
+          `UPDATE shop_accounts
+           SET db_limit_mb = ?, img_limit_mb = ?, excess_fee_lak = ?,
+               monthly_order_limit = ?, monthly_price_lak = ?, updated_at = ?
+           WHERE phone = ?`
+        )
+        .bind(
+          Math.max(1, Number(body?.dbLimitMb) || 50),
+          Math.max(1, Number(body?.imgLimitMb) || 100),
+          Math.max(0, Number(body?.excessFeeLak) || 0),
+          Math.max(0, Math.round(Number(body?.monthlyOrderLimit) || 0)),
+          Math.max(0, Number(body?.monthlyPriceLak) || 0),
+          nowIso,
+          DEMO_SHOP_PHONE
+        )
+        .run();
+      return respondJson({ ok: true }, 200, corsHeaders, 'cloudflare-d1');
+    }
+
+    // ── 6c. Native Edge Protection for Protected Demo Shop ───────────────────
     if (claims?.shop_id === DEMO_SHOP_SLUG) {
       if (action === 'change_pin') {
         return respondJson({ ok: false, error: 'ບັນຊີທົດລອງ (Demo) ບໍ່ອະນຸຍາດໃຫ້ປ່ຽນລະຫັດຜ່ານ' }, 403, corsHeaders);

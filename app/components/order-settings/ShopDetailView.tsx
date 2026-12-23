@@ -20,8 +20,10 @@ import {
   Mail,
   Calendar,
   Package,
+  LayoutDashboard,
 } from 'lucide-react';
 import { returnToPrimaryAdmin } from '@/app/components/PhoneAuth';
+import { DEMO_SHOP_CONFIG } from '@/app/lib/authUtils';
 import { getWhatsAppUrl, formatPhoneWithZero } from '@/app/lib/phoneUtils';
 import { catalogUrl } from '@/app/lib/stockShare';
 import { getShopStorefrontUrl } from '@/app/lib/orderLinkUtils';
@@ -95,9 +97,10 @@ export function ShopDetailView({
     adminAppUrl,
   } = ctx;
 
-  const [copiedKey, setCopiedKey] = useState<'phone' | 'email' | 'credentials' | 'storefront' | 'stock' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'phone' | 'email' | 'credentials' | 'admin' | 'storefront' | 'stock' | null>(null);
 
   const isPrimary = acc.shopSlug === 'namfon' || acc.phone === '2055796816';
+  const isDemo = acc.shopSlug === DEMO_SHOP_CONFIG.shopSlug;
   const isCurrentActive = acc.shopSlug === shopSlug;
   const hasStorefront = isPrimary || acc.allowStorefront === true;
   const hasChat = isPrimary || acc.allowChatRoom === true;
@@ -121,7 +124,7 @@ export function ShopDetailView({
 
   const autoStorage = estimateStorageFromOrderLimit(Number(editMonthlyOrderLimit) || 0);
 
-  const flashCopied = (key: 'phone' | 'email' | 'credentials' | 'storefront' | 'stock') => {
+  const flashCopied = (key: 'phone' | 'email' | 'credentials' | 'admin' | 'storefront' | 'stock') => {
     setCopiedKey(key);
     setTimeout(() => {
       setCopiedKey((prev) => (prev === key ? null : prev));
@@ -129,9 +132,10 @@ export function ShopDetailView({
   };
 
   const handleCopyCredentials = () => {
-    const emailLine = displayEmail ? `\n📧 Gmail: ${displayEmail}` : '';
+    const pinLine = isDemo ? `\n🔑 PIN: ${DEMO_SHOP_CONFIG.pin}` : '';
+    const emailLine = displayEmail && !isDemo ? `\n📧 Gmail: ${displayEmail}` : '';
     const sfLine = hasStorefront ? `\n🛍️ ໜ້າຮ້ານ: ${shopStorefrontUrl}` : '';
-    const info = `🏪 ${acc.shopName}\n🔗 ${adminAppUrl}\n📱 ${displayPhone}${emailLine}${sfLine}`;
+    const info = `🏪 ${acc.shopName}\n🔗 ລະບົບຫຼັງບ້ານ: ${adminAppUrl}\n📱 ເບີໂທ: ${displayPhone}${pinLine}${emailLine}${sfLine}`;
     copyTextSafe(info, () => {
       flashCopied('credentials');
       showToast('success', `ຄັດລອກຂໍ້ມູນ "${acc.shopName}" ແລ້ວ`);
@@ -349,10 +353,65 @@ export function ShopDetailView({
         </div>
       </div>
 
-      {/* ── 3. Feature Permissions (Clean Switches) ── */}
+      {/* ── 3. Feature Permissions & Links (Clean Switches + Backend Link) ── */}
       <div>
-        <p className={sectionTitleCls}>ສິດການໃຊ້ງານ</p>
+        <p className={sectionTitleCls}>ສິດການໃຊ້ງານ & ລິ້ງລະບົບ</p>
         <div className={`${groupCardCls} divide-y divide-slate-100 dark:divide-white/[0.06]`}>
+          {/* Admin Backend System Link (Always visible for every shop) */}
+          <div>
+            <div className="px-4 pt-3.5 pb-2.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-8.5 h-8.5 rounded-xl flex items-center justify-center shrink-0 bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+                  <LayoutDashboard className="w-4 h-4" />
+                </div>
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    ລະບົບຫຼັງບ້ານ (ຈັດການອໍເດີ)
+                  </span>
+                  <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full shrink-0 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                    ເປີດ
+                  </span>
+                </div>
+              </div>
+              {isDemo && (
+                <span className="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 shrink-0">
+                  PIN: {DEMO_SHOP_CONFIG.pin}
+                </span>
+              )}
+            </div>
+            <div className="px-4 pb-3">
+              <div className="px-2.5 py-2 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200/60 dark:border-indigo-500/25 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-mono font-semibold text-indigo-800 dark:text-indigo-300 truncate">
+                  {adminAppUrl}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyTextSafe(adminAppUrl, () => {
+                        flashCopied('admin');
+                        showToast('success', 'ຄັດລອກລິ້ງລະບົບຫຼັງບ້ານແລ້ວ');
+                      })
+                    }
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedKey === 'admin' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedKey === 'admin' ? 'ແລ້ວ' : 'ຄັດລອກ'}</span>
+                  </button>
+                  <a
+                    href={adminAppUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white"
+                    title="ເປີດລະບົບຫຼັງບ້ານ"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+            </div>
+          </div>
+
           {isPrimary ? (
             <div className="px-4 py-3.5 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
