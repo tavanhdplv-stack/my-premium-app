@@ -168,7 +168,7 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
   };
 
   const handleRevoke = async (token: string) => {
-    if (!confirm('ຕ້ອງການຍົກເລີກລິ້ງເຊີນນີ້ບໍ່?')) return;
+    if (!confirm('ຕ້ອງການຍົກເລີກ ແລະ ລຶບລິ້ງເຊີນນີ້ອອກຈາກປະຫວັດບໍ່?')) return;
     setRevokingToken(token);
     try {
       const res = await revokeShopInvite(token);
@@ -176,11 +176,9 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
         showToast('error', res.error || 'ຍົກເລີກບໍ່ສຳເລັດ');
         return;
       }
-      setInvites((prev) =>
-        prev.map((inv) => (inv.token === token ? { ...inv, status: 'revoked' } : inv))
-      );
+      setInvites((prev) => prev.filter((inv) => inv.token !== token));
       if (latestInvite?.token === token) setLatestInvite(null);
-      showToast('success', 'ຍົກເລີກລິ້ງເຊີນແລ້ວ');
+      showToast('success', 'ຍົກເລີກ ແລະ ລຶບລິ້ງອອກແລ້ວ');
     } finally {
       setRevokingToken(null);
     }
@@ -882,35 +880,39 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
                         )}
                       </div>
 
-                      {isPending && (
+                      {!isUsed && (
                         <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => void copyInviteLinkOnly(inv)}
-                            className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer"
-                            title="ຄັດລອກລິ້ງ"
-                          >
-                            {copiedToken === inv.token ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-500" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                            <span>ລິ້ງ</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openWhatsAppInvite(inv)}
-                            className="w-8 h-8 rounded-lg bg-[#25D366] hover:bg-[#20bd5a] text-white flex items-center justify-center cursor-pointer"
-                            title="ສົ່ງ WhatsApp"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                          </button>
+                          {isPending && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void copyInviteLinkOnly(inv)}
+                                className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer"
+                                title="ຄັດລອກລິ້ງ"
+                              >
+                                {copiedToken === inv.token ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                                <span>ລິ້ງ</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openWhatsAppInvite(inv)}
+                                className="w-8 h-8 rounded-lg bg-[#25D366] hover:bg-[#20bd5a] text-white flex items-center justify-center cursor-pointer"
+                                title="ສົ່ງ WhatsApp"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
                             onClick={() => void handleRevoke(inv.token)}
                             disabled={revokingToken === inv.token}
                             className="w-8 h-8 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center cursor-pointer disabled:opacity-50"
-                            title="ຍົກເລີກ"
+                            title="ຍົກເລີກ & ລຶບ"
                           >
                             {revokingToken === inv.token ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />

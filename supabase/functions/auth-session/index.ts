@@ -358,6 +358,11 @@ function decodeShortCodeToHexPrefix(shortCode: string): string | null {
   return val.toString(16).padStart(14, "0");
 }
 
+function isValidInviteTokenFormat(token: string): boolean {
+  const clean = String(token || "").trim();
+  return /^[0-9a-zA-Z]{8,24}$/.test(clean) || /^inv_[0-9a-fA-F]{16,64}$/.test(clean);
+}
+
 function generateOtpCode(): string {
   const buf = crypto.getRandomValues(new Uint32Array(1));
   return String(buf[0] % 1_000_000).padStart(6, "0");
@@ -994,6 +999,7 @@ serve(async (req: Request) => {
         const { data, error } = await supabase
           .from("shop_invites")
           .select("*")
+          .neq("status", "revoked")
           .order("created_at", { ascending: false })
           .limit(50);
         if (error) {
@@ -1033,16 +1039,16 @@ serve(async (req: Request) => {
       if (action === "revoke_shop_invite") {
         const token = String(body?.token || "").trim();
         if (!token) return json({ ok: false, error: "Missing invite token" }, 400, req);
-        const { data: updated, error } = await supabase
+        const { data: deleted, error } = await supabase
           .from("shop_invites")
-          .update({ status: "revoked" })
+          .delete()
           .eq("token", token)
-          .eq("status", "pending")
+          .neq("status", "used")
           .select("*")
           .maybeSingle();
         if (error) return json({ ok: false, error: "ຍົກເລີກລິ້ງບໍ່ສຳເລັດ" }, 500, req);
-        if (!updated) return json({ ok: false, error: "ລິ້ງນີ້ຖືກໃຊ້ງານ ຫຼື ຍົກເລີກໄປແລ້ວ" }, 409, req);
-        return json({ ok: true, invite: formatInviteRow(updated) }, 200, req);
+        if (!deleted) return json({ ok: false, error: "ລິ້ງນີ້ຖືກໃຊ້ງານແລ້ວ ຫຼື ຖືກລຶບໄປແລ້ວ" }, 409, req);
+        return json({ ok: true, deletedToken: token }, 200, req);
       }
       if (action === "impersonate_shop") {
         const slug = String(body?.shopSlug || "").trim().toLowerCase();
@@ -1606,7 +1612,7 @@ serve(async (req: Request) => {
     // ── 7. Single-Use Shop Invite Registration & Forgot Password via Gmail OTP ──
     if (action === "check_shop_invite") {
       const inviteToken = String(body?.inviteToken || "").trim();
-      if (!inviteToken || !inviteToken.startsWith("inv_")) {
+      if (!isValidInviteTokenFormat(inviteToken)) {
         return json({ ok: false, error: "ລິ້ງສະໝັກບໍ່ຖືກຕ້ອງ" }, 404, req);
       }
       const { data: invite } = await supabase
@@ -1669,7 +1675,7 @@ serve(async (req: Request) => {
     if (action === "send_register_otp") {
       const inviteToken = String(body?.inviteToken || "").trim();
       const email = normalizeEmail(String(body?.email || ""));
-      if (!inviteToken.startsWith("inv_")) {
+      if (!isValidInviteTokenFormat(inviteToken)) {
         return json({ ok: false, error: "ລິ້ງເຊີນບໍ່ຖືກຕ້ອງ" }, 400, req);
       }
       if (!isValidEmail(email)) {
@@ -1759,7 +1765,7 @@ serve(async (req: Request) => {
       const email = normalizeEmail(String(body?.email || ""));
       const otp = String(body?.otp || "").replace(/\D/g, "");
 
-      if (!inviteToken.startsWith("inv_")) {
+      if (!isValidInviteTokenFormat(inviteToken)) {
         return json({ ok: false, error: "ລິ້ງເຊີນບໍ່ຖືກຕ້ອງ" }, 400, req);
       }
       if (!isValidEmail(email)) {
@@ -1827,7 +1833,7 @@ serve(async (req: Request) => {
       const password = normalizeSecret(String(body?.password || ""));
       const rawSlug = String(body?.shopSlug || "").trim();
 
-      if (!inviteToken.startsWith("inv_")) {
+      if (!isValidInviteTokenFormat(inviteToken)) {
         return json({ ok: false, error: "ລິ້ງເຊີນບໍ່ຖືກຕ້ອງ" }, 400, req);
       }
       if (!shopName || shopName.length < 2) {
