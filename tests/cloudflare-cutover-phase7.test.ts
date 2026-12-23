@@ -502,4 +502,64 @@ describe('Phase 7: 100% Cloudflare Cutover (Customer Order RPCs, Public Checkout
     assert.equal(wsSubprotoRes.headers.get('X-Content-Type-Options'), 'nosniff');
     assert.equal(wsSubprotoRes.headers.get('Referrer-Policy'), 'no-referrer');
   });
+
+  it('Write Barrier prevents Realtime-triggered GET from reading stale pre-mirror status from Cloudflare D1', async () => {
+    clearCoreD1ReadCache();
+    let d1Status = 'ຮັບອໍເດີແລ້ວ';
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = String(init?.method || 'GET').toUpperCase();
+
+      // 1. Supabase PATCH commits quickly (10ms) with 204 No Content
+      if (url.includes('proj.supabase.co/rest/v1/orders') && method === 'PATCH') {
+        await new Promise((r) => setTimeout(r, 10));
+        return new Response(null, { status: 204 });
+      }
+      // 2. D1 mirror takes 50ms longer to land
+      if (url.includes('/rest/orders/mirror') && method === 'POST') {
+        await new Promise((r) => setTimeout(r, 50));
+        const body = JSON.parse(String(init?.body || '{}')) as { patch?: { status?: string } };
+        if (body.patch?.status) d1Status = body.patch.status;
+        return new Response(JSON.stringify({ ok: true, changes: 1 }), { status: 200 });
+      }
+      // 3. D1 GET returns current D1 status
+      if (url.includes('/rest/orders') && method === 'GET') {
+        return new Response(JSON.stringify([{ id: 'ord-1', status: d1Status }]), { status: 200 });
+      }
+      return new Response('[]', { status: 200 });
+    };
+
+    const opts = {
+      ordersDualWriteOverride: true,
+      ordersPrimaryOverride: true,
+      cfCoreBaseOverride: 'https://cf.example/core',
+      baseFetch: mockFetch,
+    };
+
+    // Start PATCH (commits Supabase at 10ms, D1 mirror finishes at ~60ms)
+    const patchPromise = handleCoreFetchWithCloudflareD1(
+      'https://proj.supabase.co/rest/v1/orders?id=eq.ord-1',
+      { method: 'PATCH', body: JSON.stringify({ status: 'ສົ່ງບິນແລ້ວ' }) },
+      'jwt-shop-a',
+      new Headers(),
+      opts
+    );
+
+    // Simulate Supabase Realtime firing fetchOrders() at t=20ms (BEFORE D1 mirror finishes!)
+    await new Promise((r) => setTimeout(r, 20));
+    const getRes = await handleCoreFetchWithCloudflareD1(
+      'https://proj.supabase.co/rest/v1/orders?select=*',
+      { method: 'GET' },
+      'jwt-shop-a',
+      new Headers(),
+      opts
+    );
+    await patchPromise;
+
+    const rows = (await getRes.json()) as Array<{ id: string; status: string }>;
+    assert.equal(rows[0].status, 'ສົ່ງບິນແລ້ວ', 'GET MUST wait for D1 mirror write barrier and NEVER return stale status');
+
+    clearCoreD1ReadCache();
+  });
 });

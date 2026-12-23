@@ -38,7 +38,63 @@ interface CachedHttpResponse {
 
 const coreReadCache = new Map<string, CachedHttpResponse>();
 const coreReadInFlight = new Map<string, Promise<CachedHttpResponse | null>>();
+const tableWriteGeneration = new Map<string, number>();
+const pendingTableWrites = new Map<string, Set<Promise<void>>>();
 let realtimeInvalidationBound = false;
+
+function getTableWriteGen(table: string): number {
+  return tableWriteGeneration.get(table) || 0;
+}
+
+function bumpTableWriteGen(table?: string): void {
+  if (!table) {
+    for (const key of Array.from(tableWriteGeneration.keys())) {
+      tableWriteGeneration.set(key, (tableWriteGeneration.get(key) || 0) + 1);
+    }
+    return;
+  }
+  tableWriteGeneration.set(table, (tableWriteGeneration.get(table) || 0) + 1);
+}
+
+function beginTableWrite(table: string): () => void {
+  invalidateCoreD1Cache(table);
+  let resolveBarrier!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    resolveBarrier = resolve;
+  });
+  let set = pendingTableWrites.get(table);
+  if (!set) {
+    set = new Set();
+    pendingTableWrites.set(table, set);
+  }
+  set.add(barrier);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    invalidateCoreD1Cache(table);
+    const activeSet = pendingTableWrites.get(table);
+    if (activeSet) {
+      activeSet.delete(barrier);
+      if (activeSet.size === 0) pendingTableWrites.delete(table);
+    }
+    resolveBarrier();
+  };
+}
+
+async function waitForPendingTableWrites(table: string): Promise<void> {
+  const deadline = Date.now() + 4_500;
+  while (Date.now() < deadline) {
+    const active = pendingTableWrites.get(table);
+    if (!active || active.size === 0) return;
+    const snapshot = Array.from(active);
+    const remainingMs = Math.max(50, deadline - Date.now());
+    await Promise.race([
+      Promise.all(snapshot),
+      new Promise<void>((resolve) => setTimeout(resolve, remainingMs)),
+    ]);
+  }
+}
 
 function ensureRealtimeCacheInvalidation() {
   if (realtimeInvalidationBound || typeof window === 'undefined') return;
@@ -52,6 +108,7 @@ function ensureRealtimeCacheInvalidation() {
 }
 
 export function invalidateCoreD1Cache(table?: string): void {
+  bumpTableWriteGen(table);
   if (!table) {
     coreReadCache.clear();
     return;
@@ -66,6 +123,8 @@ export function invalidateCoreD1Cache(table?: string): void {
 export function clearCoreD1ReadCache(): void {
   coreReadCache.clear();
   coreReadInFlight.clear();
+  tableWriteGeneration.clear();
+  pendingTableWrites.clear();
   cfCoreUnavailableUntil = 0;
 }
 
@@ -369,6 +428,10 @@ export async function handleCoreFetchWithCloudflareD1(
     }
 
     ensureRealtimeCacheInvalidation();
+    // Wait for any in-flight Supabase -> D1 mirror writes on this table so Realtime-triggered GETs
+    // never read stale pre-mirror rows from Cloudflare D1 and bounce the UI back!
+    await waitForPendingTableWrites(table);
+
     const cacheableGet = method === 'GET';
     const getCacheKey = cacheableGet
       ? `get|${table}|${restUrl.search}|${reqHeaders.get('Accept') || ''}|${reqHeaders.get('Prefer') || ''}|${reqHeaders.get('Range') || ''}|${jwtScopeTag(jwt)}`
@@ -386,6 +449,7 @@ export async function handleCoreFetchWithCloudflareD1(
       }
     }
 
+    const readGen = getTableWriteGen(table);
     const fetchRead = async (): Promise<CachedHttpResponse | null> => {
       try {
         const cfHeaders = new Headers();
@@ -425,7 +489,8 @@ export async function handleCoreFetchWithCloudflareD1(
           table,
           expiresAt: Date.now() + CORE_READ_CACHE_TTL_MS,
         };
-        if (cacheableGet && cfRes.status === 200) {
+        // Only cache if no newer write/invalidation happened while this GET was in flight
+        if (cacheableGet && cfRes.status === 200 && getTableWriteGen(table) === readGen) {
           storeInCoreCache(getCacheKey, snap);
         }
         return snap;
@@ -450,112 +515,118 @@ export async function handleCoreFetchWithCloudflareD1(
       : passThrough();
   }
 
-  // 2. WRITE PATH (POST / PATCH / DELETE) -> Invalidate local read cache + Supabase + Real-Time D1 Mirror
-  invalidateCoreD1Cache(table);
-  // Special case: Public customer storefront checkout (`POST /rest/v1/storefront_orders` without admin JWT)
-  if (!jwt) {
-    if (table === 'storefront_orders' && method === 'POST' && (ordersDualWrite || ordersPrimary)) {
-      const origPrefer = reqHeaders.get('Prefer') || '';
-      const callerWantedRep = origPrefer.toLowerCase().includes('return=representation');
-      const supaHeaders = new Headers(reqHeaders);
-      if (!callerWantedRep) {
-        supaHeaders.set('Prefer', origPrefer ? `${origPrefer}, return=representation` : 'return=representation');
+  // 2. WRITE PATH (POST / PATCH / DELETE) -> Write Barrier + Supabase + Real-Time D1 Mirror + Post-Mirror Cache Invalidation
+  const endWrite = beginTableWrite(table);
+  try {
+    // Special case: Public customer storefront checkout (`POST /rest/v1/storefront_orders` without admin JWT)
+    if (!jwt) {
+      if (table === 'storefront_orders' && method === 'POST' && (ordersDualWrite || ordersPrimary)) {
+        const origPrefer = reqHeaders.get('Prefer') || '';
+        const callerWantedRep = origPrefer.toLowerCase().includes('return=representation');
+        const supaHeaders = new Headers(reqHeaders);
+        if (!callerWantedRep) {
+          supaHeaders.set('Prefer', origPrefer ? `${origPrefer}, return=representation` : 'return=representation');
+        }
+        const supaRes = await baseFetch(input, { ...init, headers: supaHeaders });
+        if (supaRes.ok) {
+          try {
+            const bodyJson = await supaRes.clone().json().catch(() => null);
+            const row = Array.isArray(bodyJson) ? bodyJson[0] : bodyJson;
+            if (row && typeof row === 'object' && row.id) {
+              await baseFetch(`${cfCoreBase}/public/mirror-storefront-order`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ row }),
+              }).catch(() => {});
+            }
+          } catch {}
+          if (!callerWantedRep) {
+            return new Response(null, { status: supaRes.status, statusText: supaRes.statusText, headers: supaRes.headers });
+          }
+        }
+        return supaRes;
       }
+      return await passThrough();
+    }
+    const mirrorUrl = `${cfCoreBase}/rest/${table}/mirror`;
+
+    if (method === 'POST') {
+      const origPrefer = reqHeaders.get('Prefer') || '';
+      const callerWantedRepresentation = origPrefer.toLowerCase().includes('return=representation');
+      const supaHeaders = new Headers(reqHeaders);
+      if (!callerWantedRepresentation) {
+        supaHeaders.set(
+          'Prefer',
+          origPrefer ? `${origPrefer}, return=representation` : 'return=representation'
+        );
+      }
+
       const supaRes = await baseFetch(input, { ...init, headers: supaHeaders });
       if (supaRes.ok) {
         try {
-          const bodyJson = await supaRes.clone().json().catch(() => null);
-          const row = Array.isArray(bodyJson) ? bodyJson[0] : bodyJson;
-          if (row && typeof row === 'object' && row.id) {
-            await baseFetch(`${cfCoreBase}/public/mirror-storefront-order`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ row }),
-            }).catch(() => {});
+          const cloned = supaRes.clone();
+          const bodyJson = await cloned.json().catch(() => null);
+          const rows = Array.isArray(bodyJson) ? bodyJson : bodyJson && typeof bodyJson === 'object' ? [bodyJson] : [];
+          if (rows.length > 0) {
+            await mirrorTableToD1(mirrorUrl, jwt, { op: 'upsert', rows }, baseFetch);
           }
         } catch {}
-        if (!callerWantedRep) {
+        if (!callerWantedRepresentation) {
           return new Response(null, { status: supaRes.status, statusText: supaRes.statusText, headers: supaRes.headers });
         }
       }
       return supaRes;
     }
-    return passThrough();
-  }
-  const mirrorUrl = `${cfCoreBase}/rest/${table}/mirror`;
 
-  if (method === 'POST') {
-    const origPrefer = reqHeaders.get('Prefer') || '';
-    const callerWantedRepresentation = origPrefer.toLowerCase().includes('return=representation');
-    const supaHeaders = new Headers(reqHeaders);
-    if (!callerWantedRepresentation) {
-      supaHeaders.set(
-        'Prefer',
-        origPrefer ? `${origPrefer}, return=representation` : 'return=representation'
-      );
-    }
-
-    const supaRes = await baseFetch(input, { ...init, headers: supaHeaders });
-    if (supaRes.ok) {
-      try {
-        const cloned = supaRes.clone();
-        const bodyJson = await cloned.json().catch(() => null);
-        const rows = Array.isArray(bodyJson) ? bodyJson : bodyJson && typeof bodyJson === 'object' ? [bodyJson] : [];
-        if (rows.length > 0) {
-          await mirrorTableToD1(mirrorUrl, jwt, { op: 'upsert', rows }, baseFetch);
-        }
-      } catch {}
-      if (!callerWantedRepresentation) {
-        return new Response(null, { status: supaRes.status, statusText: supaRes.statusText, headers: supaRes.headers });
+    if (method === 'PATCH') {
+      let parsedPatch: Record<string, unknown> | null = null;
+      if (typeof init?.body === 'string') {
+        try {
+          const parsed = JSON.parse(init.body);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            parsedPatch = parsed as Record<string, unknown>;
+          }
+        } catch {}
       }
-    }
-    return supaRes;
-  }
 
-  if (method === 'PATCH') {
-    let parsedPatch: Record<string, unknown> | null = null;
-    if (typeof init?.body === 'string') {
-      try {
-        const parsed = JSON.parse(init.body);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          parsedPatch = parsed as Record<string, unknown>;
+      const supaRes = await passThrough();
+      if (supaRes.ok) {
+        let mirrored = false;
+        if (supaRes.status !== 204) {
+          try {
+            const cloned = supaRes.clone();
+            const bodyJson = await cloned.json().catch(() => null);
+            const rows = Array.isArray(bodyJson) ? bodyJson : bodyJson && typeof bodyJson === 'object' ? [bodyJson] : [];
+            if (rows.length > 0) {
+              await mirrorTableToD1(mirrorUrl, jwt, { op: 'upsert', rows }, baseFetch);
+              mirrored = true;
+            }
+          } catch {}
         }
-      } catch {}
-    }
-
-    const supaRes = await passThrough();
-    if (supaRes.ok) {
-      let mirrored = false;
-      try {
-        const cloned = supaRes.clone();
-        const bodyJson = await cloned.json().catch(() => null);
-        const rows = Array.isArray(bodyJson) ? bodyJson : bodyJson && typeof bodyJson === 'object' ? [bodyJson] : [];
-        if (rows.length > 0) {
-          await mirrorTableToD1(mirrorUrl, jwt, { op: 'upsert', rows }, baseFetch);
-          mirrored = true;
+        if (!mirrored && parsedPatch) {
+          await mirrorTableToD1(
+            mirrorUrl,
+            jwt,
+            { op: 'update', query: restUrl.search, patch: parsedPatch },
+            baseFetch
+          );
         }
-      } catch {}
-      if (!mirrored && parsedPatch) {
-        await mirrorTableToD1(
-          mirrorUrl,
-          jwt,
-          { op: 'update', query: restUrl.search, patch: parsedPatch },
-          baseFetch
-        );
       }
+      return supaRes;
     }
-    return supaRes;
-  }
 
-  if (method === 'DELETE') {
-    const supaRes = await passThrough();
-    if (supaRes.ok) {
-      await mirrorTableToD1(mirrorUrl, jwt, { op: 'delete', query: restUrl.search }, baseFetch);
+    if (method === 'DELETE') {
+      const supaRes = await passThrough();
+      if (supaRes.ok) {
+        await mirrorTableToD1(mirrorUrl, jwt, { op: 'delete', query: restUrl.search }, baseFetch);
+      }
+      return supaRes;
     }
-    return supaRes;
-  }
 
-  return passThrough();
+    return await passThrough();
+  } finally {
+    endWrite();
+  }
 }
 
 /** Backwards-compatible wrapper used by Phase 3 tests */
