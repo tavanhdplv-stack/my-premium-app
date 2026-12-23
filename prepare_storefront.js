@@ -207,8 +207,8 @@ function buildStrictCsp(scriptHashes, target) {
   const scriptSrc = ["'self'", ...scriptHashes].join(' ');
   const connectSrc =
     target === 'storefront'
-      ? "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.workers.dev https://*.r2.dev"
-      : "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.workers.dev https://*.r2.dev https://graph.facebook.com https://*.facebook.com https://open.tiktokapis.com";
+      ? "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.workers.dev wss://*.workers.dev https://*.r2.dev"
+      : "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.workers.dev wss://*.workers.dev https://*.r2.dev https://graph.facebook.com https://*.facebook.com https://open.tiktokapis.com";
   return [
     "default-src 'self'",
     `script-src ${scriptSrc}`,

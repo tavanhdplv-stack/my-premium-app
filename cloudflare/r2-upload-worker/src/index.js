@@ -16,6 +16,9 @@ import {
   handlePublicStockCatalogRpc,
   handlePublicShopProfileRpc,
 } from './coreRest.js';
+import { ShopRealtimeRoom, publishShopRealtimeEvent } from './shopRealtimeRoom.js';
+
+export { ShopRealtimeRoom };
 
 const ALLOWED_TYPES = {
   'image/jpeg': 'jpg',
@@ -429,6 +432,7 @@ export default {
             r2: Boolean(env.IMAGES_BUCKET),
             archiveDb: Boolean(env.ARCHIVE_DB),
             coreDb: Boolean(env.CORE_DB),
+            shopRealtime: Boolean(env.SHOP_REALTIME),
           },
           security: ['cors-origin', 'jwt-session-auth', 'shop-key-isolation', 'magic-byte-validation'],
         },
@@ -1135,6 +1139,105 @@ export default {
         console.error(JSON.stringify({ event: 'archive_write_error', shop: auth.claims.shop_id, msg: String(err?.message || err) }));
         return jsonResponse({ ok: false, error: 'Archive write failed' }, 500, corsHeaders);
       }
+    }
+
+    // ── Phase 5: Cloudflare Durable Objects WebSocket Realtime (per-shop room) ──
+    if (request.method === 'GET' && url.pathname === '/realtime/ws') {
+      const origin = request.headers.get('Origin') || '';
+      if (origin) {
+        const originErr = checkAllowedOrigin(request, env, corsHeaders);
+        if (originErr) return originErr;
+      }
+      if (!env.SHOP_REALTIME) {
+        return jsonResponse({ ok: false, error: 'Realtime Durable Object not configured' }, 503, corsHeaders);
+      }
+
+      // Support JWT via Authorization header OR `?token=` query param (standard browser WebSocket API)
+      const queryToken = (url.searchParams.get('token') || '').trim();
+      const authReq = queryToken
+        ? new Request(request.url, {
+            headers: {
+              ...Object.fromEntries(request.headers.entries()),
+              Authorization: `Bearer ${queryToken}`,
+            },
+          })
+        : request;
+      const auth = await verifySessionJwt(authReq, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
+        return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
+      }
+      if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+        return jsonResponse({ ok: false, error: 'Expected WebSocket upgrade' }, 426, corsHeaders);
+      }
+
+      const roomId = env.SHOP_REALTIME.idFromName(auth.claims.shop_id);
+      const stub = env.SHOP_REALTIME.get(roomId);
+      const forwardHeaders = new Headers(request.headers);
+      forwardHeaders.set('X-Room-Shop-Id', auth.claims.shop_id);
+      forwardHeaders.set('X-Room-Role', auth.claims.app_role || 'shop_owner');
+      return stub.fetch(new Request('https://shop-room.internal/ws', { headers: forwardHeaders }));
+    }
+
+    if (request.method === 'POST' && url.pathname === '/realtime/publish') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+      const auth = await verifySessionJwt(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
+        return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
+      }
+      if (!env.SHOP_REALTIME) {
+        return jsonResponse({ ok: false, error: 'Realtime Durable Object not configured' }, 503, corsHeaders);
+      }
+      const rl = checkRateLimit(request, `rt_pub:${auth.claims.shop_id}`, 120, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsHeaders);
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400, corsHeaders);
+      }
+      const allowedTables = new Set([
+        'orders', 'notes', 'stocks', 'storefront_orders', 'storefront_products',
+        'storefront_settings', 'wallets', 'transactions', 'conversations', 'messages',
+      ]);
+      const table = String(body?.table || '').trim();
+      if (!allowedTables.has(table)) {
+        return jsonResponse({ ok: false, error: 'Invalid realtime table' }, 400, corsHeaders);
+      }
+      const eventType = ['INSERT', 'UPDATE', 'DELETE', 'UPSERT'].includes(String(body?.eventType || '').toUpperCase())
+        ? String(body.eventType).toUpperCase()
+        : 'UPDATE';
+      const result = await publishShopRealtimeEvent(env, auth.claims.shop_id, {
+        table,
+        eventType,
+        recordId: body?.recordId ? String(body.recordId).slice(0, 120) : undefined,
+      });
+      return jsonResponse({ ok: true, shop_id: auth.claims.shop_id, ...result }, 200, corsHeaders);
+    }
+
+    if (request.method === 'GET' && url.pathname === '/realtime/status') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+      const auth = await verifySessionJwt(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (!env.SHOP_REALTIME) {
+        return jsonResponse({ ok: false, error: 'Realtime Durable Object not configured' }, 503, corsHeaders);
+      }
+      const roomId = env.SHOP_REALTIME.idFromName(auth.claims.shop_id);
+      const stub = env.SHOP_REALTIME.get(roomId);
+      const roomRes = await stub.fetch('https://shop-room.internal/status');
+      const roomData = await roomRes.json().catch(() => ({ ok: false }));
+      return jsonResponse({ ok: true, shop_id: auth.claims.shop_id, ...roomData }, 200, corsHeaders);
     }
 
     // ── Phases 3-4: PostgREST-compatible Core D1 Gateway (/core/rest/:table + /core/rpc/:fn) ──

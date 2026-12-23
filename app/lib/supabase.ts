@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { getActiveSessionJwt } from '@/app/lib/sessionToken';
 import { handleCoreFetchWithCloudflareD1 } from '@/app/lib/notesD1Fetch';
+import { syncCloudflareRealtimeAuth } from '@/app/lib/cloudflareRealtime';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -31,7 +32,7 @@ export const supabase = createClient(supabaseUrl, supabaseKey, {
   },
 });
 
-/** Synchronizes Supabase Realtime socket auth with the active signed session JWT (no-op when absent). */
+/** Synchronizes Supabase Realtime + Cloudflare Durable Objects WebSocket auth with the active signed JWT. */
 export function syncSupabaseRealtimeAuth(tokenOverride?: string | null): void {
   try {
     const token = tokenOverride !== undefined ? tokenOverride : getActiveSessionJwt();
@@ -40,5 +41,6 @@ export function syncSupabaseRealtimeAuth(tokenOverride?: string | null): void {
     } else if (supabaseKey) {
       supabase.realtime.setAuth(supabaseKey);
     }
+    syncCloudflareRealtimeAuth(token);
   } catch {}
 }

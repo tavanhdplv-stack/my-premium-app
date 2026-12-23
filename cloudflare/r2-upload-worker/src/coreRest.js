@@ -7,6 +7,8 @@
 //   - `public_shop_profiles` (public read-only + JWT-protected mirror writes, JSON/bool fidelity)
 //   - Public RPCs: `/core/rpc/get_public_stock_catalog`, `/core/rpc/get_public_shop_profile`
 
+import { publishShopRealtimeEvent } from './shopRealtimeRoom.js';
+
 const GLOBAL_READONLY_NOTE_TITLES = new Set(['___BANNERS___', '___GLOBAL_HIDE_PROMO_BANNERS___']);
 const PRIMARY_ADMIN_DIGITS = new Set(['2055796816', '02055796816', '8562055796816']);
 
@@ -477,6 +479,11 @@ export async function handleCoreTableMirror(tableName, request, env, corsHeaders
       }
       if (stmts.length > 0) {
         await env.CORE_DB.batch(stmts);
+        await publishShopRealtimeEvent(env, callerShop, {
+          table: tableName,
+          eventType: 'UPSERT',
+          count: stmts.length,
+        });
       }
       return postgrestResponse({ ok: true, count: stmts.length }, 200, corsHeaders);
     }
@@ -509,6 +516,11 @@ export async function handleCoreTableMirror(tableName, request, env, corsHeaders
       const res = await env.CORE_DB.prepare(`UPDATE ${tableName} SET ${setClauses.join(', ')} WHERE ${built.whereSql}`)
         .bind(...setParams, ...built.params)
         .run();
+      await publishShopRealtimeEvent(env, callerShop, {
+        table: tableName,
+        eventType: 'UPDATE',
+        changes: Number(res?.meta?.changes || 0),
+      });
       return postgrestResponse({ ok: true, changes: Number(res?.meta?.changes || 0) }, 200, corsHeaders);
     }
 
@@ -525,6 +537,11 @@ export async function handleCoreTableMirror(tableName, request, env, corsHeaders
       const res = await env.CORE_DB.prepare(`DELETE FROM ${tableName} WHERE ${built.whereSql}`)
         .bind(...built.params)
         .run();
+      await publishShopRealtimeEvent(env, callerShop, {
+        table: tableName,
+        eventType: 'DELETE',
+        changes: Number(res?.meta?.changes || 0),
+      });
       return postgrestResponse({ ok: true, changes: Number(res?.meta?.changes || 0) }, 200, corsHeaders);
     }
 

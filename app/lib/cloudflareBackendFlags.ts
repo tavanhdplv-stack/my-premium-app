@@ -85,12 +85,20 @@ export function getCloudflareCoreBaseUrl(
   return base ? `${base}/core` : '';
 }
 
+export function getCloudflareRealtimeWsUrl(
+  env?: Record<string, string | undefined>
+): string {
+  const base = getCloudflareWorkerBaseUrl(env);
+  if (!base) return '';
+  return `${base.replace(/^http/i, 'ws')}/realtime/ws`;
+}
+
 export const CLOUDFLARE_MIGRATION_PHASES = [
   { id: 1, key: 'schema_mirror', label: 'D1 Core Schema + Mirror Sync', status: 'completed' },
   { id: 2, key: 'auth', label: 'Auth Session & Invite Links', status: 'completed' },
   { id: 3, key: 'notes', label: 'Notes, Settings & Staff Config', status: 'completed' },
   { id: 4, key: 'storefront', label: 'Stock & Storefront Catalog', status: 'completed' },
-  { id: 5, key: 'realtime', label: 'Durable Objects WebSocket Realtime', status: 'pending' },
+  { id: 5, key: 'realtime', label: 'Durable Objects WebSocket Realtime', status: 'completed' },
   { id: 6, key: 'orders_dual_write', label: 'Live Orders Dual-Write & Canary Cutover', status: 'pending' },
   { id: 7, key: 'cutover_complete', label: '100% Cloudflare Cutover & Cleanup', status: 'pending' },
 ] as const;
