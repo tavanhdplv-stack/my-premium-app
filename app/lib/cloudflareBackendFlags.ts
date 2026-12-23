@@ -71,10 +71,17 @@ export function getCloudflareAuthSessionUrl(
   return base ? `${base}/auth-session` : '';
 }
 
+export function getCloudflareCoreNotesUrl(
+  env?: Record<string, string | undefined>
+): string {
+  const base = getCloudflareWorkerBaseUrl(env);
+  return base ? `${base}/core/rest/notes` : '';
+}
+
 export const CLOUDFLARE_MIGRATION_PHASES = [
   { id: 1, key: 'schema_mirror', label: 'D1 Core Schema + Mirror Sync', status: 'completed' },
   { id: 2, key: 'auth', label: 'Auth Session & Invite Links', status: 'completed' },
-  { id: 3, key: 'notes', label: 'Notes, Settings & Staff Config', status: 'pending' },
+  { id: 3, key: 'notes', label: 'Notes, Settings & Staff Config', status: 'completed' },
   { id: 4, key: 'storefront', label: 'Stock & Storefront Catalog', status: 'pending' },
   { id: 5, key: 'realtime', label: 'Durable Objects WebSocket Realtime', status: 'pending' },
   { id: 6, key: 'orders_dual_write', label: 'Live Orders Dual-Write & Canary Cutover', status: 'pending' },

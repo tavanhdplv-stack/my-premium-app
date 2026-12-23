@@ -9,6 +9,7 @@
  */
 
 import { handleAuthSessionRequest } from './authSession.js';
+import { handleCoreNotesGet, handleCoreNotesMirror } from './coreRest.js';
 
 const ALLOWED_TYPES = {
   'image/jpeg': 'jpg',
@@ -289,8 +290,9 @@ function getCorsHeaders(request, env) {
   const isAllowed = isOriginAllowed(origin, allowedList);
   return {
     'Access-Control-Allow-Origin': isAllowed ? origin : (allowedList[0] || ''),
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, apikey, X-Shop-Id, X-Upload-Key, X-Public-Upload-Token',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, apikey, Accept, Prefer, Range, X-Client-Info, X-Shop-Id, X-Upload-Key, X-Public-Upload-Token',
+    'Access-Control-Expose-Headers': 'Content-Range, X-Core-Backend, X-Auth-Backend',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',
   };
@@ -1127,6 +1129,33 @@ export default {
         console.error(JSON.stringify({ event: 'archive_write_error', shop: auth.claims.shop_id, msg: String(err?.message || err) }));
         return jsonResponse({ ok: false, error: 'Archive write failed' }, 500, corsHeaders);
       }
+    }
+
+    // ── Phase 3: PostgREST-compatible Core D1 Gateway for `notes` (strict JWT + shop_id) ──
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/core/rest/notes') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+      const auth = await verifySessionJwt(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
+        return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
+      }
+      return handleCoreNotesGet(request, env, corsHeaders, auth.claims);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/core/rest/notes/mirror') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+      const auth = await verifySessionJwt(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
+        return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
+      }
+      return handleCoreNotesMirror(request, env, corsHeaders, auth.claims);
     }
 
     // ── Phase 2: Edge Auth & Shop Invite Session Router (D1 CORE_DB + Dual-Write Mirror) ──
