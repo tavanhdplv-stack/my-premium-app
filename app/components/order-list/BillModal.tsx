@@ -355,8 +355,8 @@ export function BillModal({
     return norm;
   };
 
-  const getShippingLink = () => getCustomerShippingLink(order?.id, order?.public_token);
-  const getOrderItemsLink = () => getCustomerOrderItemsLink(order?.id, order?.public_token);
+  const getShippingLink = () => getCustomerShippingLink(order?.id, order?.public_token, order?.shop_id);
+  const getOrderItemsLink = () => getCustomerOrderItemsLink(order?.id, order?.public_token, order?.shop_id);
 
   const handleCopyOrderItemsLink = () => {
     const link = getOrderItemsLink();

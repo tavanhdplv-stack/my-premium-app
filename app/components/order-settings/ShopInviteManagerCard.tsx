@@ -25,6 +25,10 @@ import {
   buildInviteRegistrationUrl,
   buildInviteShareMessage,
 } from '@/app/lib/inviteAuthUtils';
+import {
+  ORDER_PLAN_PRESETS,
+  estimateStorageFromOrderLimit,
+} from '@/app/lib/monthlyPlanUtils';
 import { inputCls, lbl, SettingSection, Toggle } from './orderSettingsUi';
 
 interface ShopInviteManagerCardProps {
@@ -45,9 +49,9 @@ export function ShopInviteManagerCard({ adminAppUrl, showToast }: ShopInviteMana
   const [note, setNote] = useState('');
   const [expiresInHours, setExpiresInHours] = useState('72');
   const [allowStorefront, setAllowStorefront] = useState(false);
-  const [dbLimitMb, setDbLimitMb] = useState('50');
-  const [imgLimitMb, setImgLimitMb] = useState('100');
-  const [excessFeeLak, setExcessFeeLak] = useState('50000');
+  const [allowStockCatalog, setAllowStockCatalog] = useState(false);
+  const [monthlyOrderLimit, setMonthlyOrderLimit] = useState('200');
+  const [monthlyPriceLak, setMonthlyPriceLak] = useState('120000');
   const [latestInvite, setLatestInvite] = useState<ShopInviteSummary | null>(null);
 
   const loadInvites = useCallback(async () => {
@@ -93,12 +97,18 @@ export function ShopInviteManagerCard({ adminAppUrl, showToast }: ShopInviteMana
     e.preventDefault();
     setCreating(true);
     try {
+      const orderLimit = Math.max(0, Math.round(Number(monthlyOrderLimit) || 0));
+      const priceLak = Math.max(0, Number(monthlyPriceLak) || 0);
+      const autoStorage = estimateStorageFromOrderLimit(orderLimit);
       const res = await createShopInvite({
         note: note.trim(),
         allowStorefront,
-        dbLimitMb: Math.max(1, Number(dbLimitMb) || 50),
-        imgLimitMb: Math.max(1, Number(imgLimitMb) || 100),
-        excessFeeLak: Math.max(0, Number(excessFeeLak) || 0),
+        allowStockCatalog,
+        dbLimitMb: autoStorage.dbLimitMb,
+        imgLimitMb: autoStorage.imgLimitMb,
+        excessFeeLak: priceLak,
+        monthlyOrderLimit: orderLimit,
+        monthlyPriceLak: priceLak,
         expiresInHours: Math.max(1, Number(expiresInHours) || 72),
       });
       if (!res.success || !res.invite) {
@@ -208,44 +218,73 @@ export function ShopInviteManagerCard({ adminAppUrl, showToast }: ShopInviteMana
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
-          <div>
-            <label className={lbl}>ໂຄວຕ້າ DB (MB)</label>
-            <input
-              type="number"
-              min={1}
-              value={dbLimitMb}
-              onChange={(e) => setDbLimitMb(e.target.value)}
-              className={inputCls}
-            />
+        <div className="space-y-2.5 p-3.5 rounded-2xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/70">
+          <div className="grid grid-cols-4 gap-1.5">
+            {ORDER_PLAN_PRESETS.map((p) => {
+              const active = monthlyOrderLimit === p.orders && monthlyPriceLak === p.price;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setMonthlyOrderLimit(p.orders);
+                    setMonthlyPriceLak(p.price);
+                  }}
+                  className={`py-2 px-1.5 rounded-xl border text-center transition-all cursor-pointer ${
+                    active
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                      : 'bg-white dark:bg-slate-900/80 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                  }`}
+                >
+                  <div className="text-[11px] font-black">{p.orders} ອໍເດີ</div>
+                  <div className={`text-[9.5px] font-bold mt-0.5 ${active ? 'text-indigo-100' : 'text-slate-400'}`}>
+                    {Number(p.price).toLocaleString()} ₭
+                  </div>
+                </button>
+              );
+            })}
           </div>
-          <div>
-            <label className={lbl}>ໂຄວຕ້າຮູບ (MB)</label>
-            <input
-              type="number"
-              min={1}
-              value={imgLimitMb}
-              onChange={(e) => setImgLimitMb(e.target.value)}
-              className={inputCls}
-            />
-          </div>
-          <div>
-            <label className={lbl}>ຄ່າເກີນ (ກີບ)</label>
-            <input
-              type="number"
-              min={0}
-              value={excessFeeLak}
-              onChange={(e) => setExcessFeeLak(e.target.value)}
-              className={inputCls}
-            />
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={lbl}>📦 ຈຳນວນອໍເດີ / ເດືອນ (0 = ບໍ່ຈຳກັດ)</label>
+              <input
+                type="number"
+                min={0}
+                step={10}
+                value={monthlyOrderLimit}
+                onChange={(e) => setMonthlyOrderLimit(e.target.value)}
+                placeholder="ເຊັ່ນ: 200"
+                className={`${inputCls} font-mono font-bold`}
+              />
+            </div>
+            <div>
+              <label className={lbl}>💰 ລາຄາແພັກເກັດ / ເດືອນ (ກີບ)</label>
+              <input
+                type="number"
+                min={0}
+                step={1000}
+                value={monthlyPriceLak}
+                onChange={(e) => setMonthlyPriceLak(e.target.value)}
+                placeholder="ເຊັ່ນ: 120000"
+                className={`${inputCls} font-mono font-bold text-teal-700 dark:text-teal-400`}
+              />
+            </div>
           </div>
         </div>
 
         <Toggle
           checked={allowStorefront}
           onChange={() => setAllowStorefront((v) => !v)}
-          label='🛍️ ເປີດສິດ "ໜ້າຮ້ານອອນລາຍ" ໃຫ້ຮ້ານທີ່ສະໝັກຈາກລິ້ງນີ້'
-          desc="ຫາກປິດໄວ້ ລູກຄ້າຈະໃຊ້ໄດ້ສະເພາະແອັບບັນທຶກພຣີອໍເດີຫຼັງບ້ານ"
+          label='🛍️ ເປີດສິດ "ໜ້າຮ້ານອອນລາຍ"'
+          desc="ອະນຸຍາດໃຫ້ເປີດເວັບໜ້າຮ້ານສຳລັບລູກຄ້າກົດສັ່ງເອງ"
+        />
+
+        <Toggle
+          checked={allowStockCatalog}
+          onChange={() => setAllowStockCatalog((v) => !v)}
+          label='📦 ເປີດສິດ "ລິ້ງສິນຄ້າໃນສາງ"'
+          desc="ອະນຸຍາດໃຫ້ແຊຣ໌ລິ້ງລາຍການສິນຄ້າສະຕັອກໃຫ້ລູກຄ້າ"
         />
 
         <button

@@ -54,8 +54,8 @@ describe('Single-use shop invite, Gmail OTP & password/PIN helpers', () => {
   });
 
   it('builds single-use registration URL and share message properly', () => {
-    const url = buildInviteRegistrationUrl('https://myshop-preorder.web.app/', 'inv_abc123');
-    assert.equal(url, 'https://myshop-preorder.web.app/register?invite=inv_abc123');
+    const url = buildInviteRegistrationUrl('https://lao-preoder.pages.dev/', 'a9X4k2M7q1');
+    assert.equal(url, 'https://lao-preoder.pages.dev/r/a9X4k2M7q1');
 
     const msg = buildInviteShareMessage({
       inviteUrl: url,

@@ -1,9 +1,10 @@
 'use client';
 
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { supabase } from '@/app/lib/supabase';
 import { normalizeLaoPhone, getWhatsAppNumber } from '@/app/lib/phoneUtils';
+import { decodeShortCodeToHexPrefix, extractShortCodeFromPathname } from '@/app/lib/shortLinkUtils';
 import { uploadImageDirect } from '@/app/lib/uploadImage';
 import { copyToClipboard } from '@/app/lib/clipboard';
 import { ImageGalleryModal, GalleryImage } from '@/app/components/ImageGalleryModal';
@@ -72,8 +73,18 @@ function createEmptyItem(): SanitizedCustomerOrderItem {
 
 function OrderItemsContent() {
   const searchParams = useSearchParams();
-  const orderId = searchParams.get('id') || searchParams.get('orderId') || '';
-  const publicToken = (searchParams.get('token') || '').trim();
+  const queryOrderId = searchParams.get('id') || searchParams.get('orderId') || '';
+  const queryPublicToken = (searchParams.get('token') || '').trim();
+  const queryShortCode = (searchParams.get('c') || '').trim();
+  const pathShortCode = useMemo(
+    () => (typeof window !== 'undefined' ? extractShortCodeFromPathname(window.location.pathname, 'i') : ''),
+    []
+  );
+  const shortCode = queryShortCode || pathShortCode;
+  const [resolvedOrderId, setResolvedOrderId] = useState(queryOrderId);
+  const [resolvedPublicToken, setResolvedPublicToken] = useState(queryPublicToken);
+  const orderId = resolvedOrderId || queryOrderId;
+  const publicToken = resolvedPublicToken || queryPublicToken;
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -82,8 +93,8 @@ function OrderItemsContent() {
   const [items, setItems] = useState<SanitizedCustomerOrderItem[]>([]);
 
   // Shop branding (resolved strictly from public shop profile via order's shop_id)
-  const [shopSlug, setShopSlug] = useState('namfon');
-  const [shopName, setShopName] = useState('ຮ້ານ ນໍ້າຝົນ');
+  const [shopSlug, setShopSlug] = useState('');
+  const [shopName, setShopName] = useState('');
   const [shopPhone, setShopPhone] = useState('');
   const [shopLogo, setShopLogo] = useState('');
 
@@ -128,11 +139,29 @@ function OrderItemsContent() {
   }, []);
 
   useEffect(() => {
-    if (!orderId) {
+    const shortHexPrefix = !queryOrderId && shortCode ? decodeShortCodeToHexPrefix(shortCode) : null;
+    if (!queryOrderId && !shortHexPrefix) {
       setLoading(false);
       setErrorMsg('ບໍ່ພົບລະຫັດອໍເດີ ກະລຸນາກວດສອບລິ້ງທີ່ໄດ້ຮັບຈາກທາງຮ້ານ');
       return;
     }
+
+    let cancelled = false;
+    let liveChannel: ReturnType<typeof supabase.channel> | null = null;
+
+    const attachRealtime = (targetId: string) => {
+      if (!targetId || liveChannel || cancelled) return;
+      liveChannel = supabase
+        .channel(`order_items_live_${targetId}`)
+        .on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'orders', filter: `id=eq.${targetId}` },
+          () => {
+            fetchOrder(true);
+          }
+        )
+        .subscribe();
+    };
 
     const fetchOrder = async (silent: boolean = false) => {
       if (!silent) {
@@ -140,17 +169,31 @@ function OrderItemsContent() {
         setErrorMsg('');
       }
       try {
-        const { data: rpcData, error } = await supabase.rpc('get_public_order', {
-          p_order_id: orderId,
-          ...(publicToken ? { p_token: publicToken } : {}),
-        });
+        const { data: rpcData, error } = queryOrderId
+          ? await supabase.rpc('get_public_order', {
+              p_order_id: queryOrderId,
+              ...(queryPublicToken ? { p_token: queryPublicToken } : {}),
+            })
+          : await supabase.rpc('get_public_order_by_code', {
+              p_hex_prefix: shortHexPrefix,
+            });
         const data = rpcData as any;
+
+        if (cancelled) return;
 
         if (error || !data) {
           if (!silent) {
             setErrorMsg('ບໍ່ພົບຂໍ້ມູນອໍເດີນີ້ໃນລະບົບ ຫຼື ອໍເດີອາດຖືກລຶບແລ້ວ');
           }
           return;
+        }
+
+        if (data.id) {
+          setResolvedOrderId(String(data.id));
+          attachRealtime(String(data.id));
+        }
+        if (typeof data.public_token === 'string' && data.public_token.trim()) {
+          setResolvedPublicToken(data.public_token.trim());
         }
 
         setOrder({
@@ -174,9 +217,12 @@ function OrderItemsContent() {
         if (!silent) {
           setItems(serverSanitized);
           const branding = await fetchShopBrandingForOrder(data);
-          setShopSlug(branding.shopSlug);
-          setShopName(branding.shopName);
-          if (branding.shopPhone) setShopPhone(branding.shopPhone);
+          setShopSlug(branding.shopSlug || '');
+          setShopName(branding.shopName || '');
+          setShopPhone(branding.shopPhone || '');
+          if (branding.shopName && typeof document !== 'undefined') {
+            document.title = `${branding.shopName} • ເພີ່ມລາຍການສິນຄ້າ`;
+          }
           if (branding.shopLogo) setShopLogo(branding.shopLogo);
         } else {
           // Live sync: update priced/locked/arrived items & newly added shop items without discarding customer's unsaved drafts
@@ -220,17 +266,9 @@ function OrderItemsContent() {
     };
 
     fetchOrder(false);
-
-    const channel = supabase
-      .channel(`order_items_live_${orderId}`)
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'orders', filter: `id=eq.${orderId}` },
-        () => {
-          fetchOrder(true);
-        }
-      )
-      .subscribe();
+    if (queryOrderId) {
+      attachRealtime(queryOrderId);
+    }
 
     const handleVisible = () => {
       if (document.visibilityState === 'visible') {
@@ -241,11 +279,12 @@ function OrderItemsContent() {
     window.addEventListener('focus', handleVisible);
 
     return () => {
-      supabase.removeChannel(channel);
+      cancelled = true;
+      if (liveChannel) supabase.removeChannel(liveChannel);
       document.removeEventListener('visibilitychange', handleVisible);
       window.removeEventListener('focus', handleVisible);
     };
-  }, [orderId]);
+  }, [queryOrderId, queryPublicToken, shortCode]);
 
   const orderEditable = isOrderEditableByCustomer(order);
   const uploadingCount = Object.values(uploadingIds).filter(Boolean).length + bulkUploadingCount;
@@ -623,10 +662,11 @@ function OrderItemsContent() {
       setOrder((prev) => (prev ? { ...prev, notes: updatedNotes } : prev));
 
       const waText = buildWhatsAppText(order, sanitizedSaved);
-      const waNum = getWhatsAppNumber(shopPhone || '020 5579 6816');
-      const waUrl = `https://api.whatsapp.com/send?phone=${waNum}&text=${encodeURIComponent(
-        waText
-      )}`;
+      const effectiveShopPhone = shopPhone || (shopSlug === 'namfon' ? '020 5579 6816' : '');
+      const waNum = getWhatsAppNumber(effectiveShopPhone);
+      const waUrl = waNum
+        ? `https://api.whatsapp.com/send?phone=${waNum}&text=${encodeURIComponent(waText)}`
+        : `https://api.whatsapp.com/send?text=${encodeURIComponent(waText)}`;
       setLastWaText(waText);
       setLastWaUrl(waUrl);
       setSubmitted(true);
@@ -673,11 +713,13 @@ function OrderItemsContent() {
   // Success confirmation screen
   if (submitted) {
     const waTextToCopy = lastWaText || buildWhatsAppText(order, items);
+    const effectiveShopPhone = shopPhone || (shopSlug === 'namfon' ? '020 5579 6816' : '');
+    const fallbackWaNum = getWhatsAppNumber(effectiveShopPhone);
     const waUrlToUse =
       lastWaUrl ||
-      `https://api.whatsapp.com/send?phone=${getWhatsAppNumber(
-        shopPhone || '020 5579 6816'
-      )}&text=${encodeURIComponent(waTextToCopy)}`;
+      (fallbackWaNum
+        ? `https://api.whatsapp.com/send?phone=${fallbackWaNum}&text=${encodeURIComponent(waTextToCopy)}`
+        : `https://api.whatsapp.com/send?text=${encodeURIComponent(waTextToCopy)}`);
 
     return (
       <div className="min-h-screen bg-gradient-to-b from-indigo-50/60 via-slate-50 to-slate-100 py-6 px-3 sm:px-6 flex flex-col items-center justify-center">

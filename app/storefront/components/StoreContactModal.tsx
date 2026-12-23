@@ -82,6 +82,7 @@ export default function StoreContactModal({
           {/* Direct Actions: Call & WhatsApp as Large, Thumb-Friendly Action Cards */}
           <div className="space-y-3">
             {/* 1. Phone Call Action Card */}
+            {dialPhone && (
             <a
               href={`tel:${dialPhone}`}
               className="flex items-center justify-between p-4 sm:p-4.5 rounded-2xl bg-teal-50/80 dark:bg-teal-950/40 border-2 border-teal-200 dark:border-teal-800/70 hover:border-teal-500 dark:hover:border-teal-400 transition-all cursor-pointer group active:scale-[0.98] shadow-xs"
@@ -105,8 +106,10 @@ export default function StoreContactModal({
                 <PhoneCall className="w-3.5 h-3.5 stroke-[2.5]" />
               </div>
             </a>
+            )}
 
             {/* 2. WhatsApp Action Card */}
+            {waNumber && (
             <a
               href={`https://wa.me/${waNumber}`}
               target="_blank"
@@ -132,6 +135,7 @@ export default function StoreContactModal({
                 <WhatsAppIcon className="w-3.5 h-3.5 fill-white" />
               </div>
             </a>
+            )}
 
             {/* 3. Facebook Page Action Card (if configured) */}
             {toSafeHttpUrl(settings.facebookUrl) && (

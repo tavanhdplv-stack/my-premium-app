@@ -497,19 +497,21 @@ export function StorefrontSettingsTab({ ctx }: { ctx: StorefrontManagerCtx }) {
                         ວັອດແອັບ (WhatsApp) ຂອງຮ້ານ
                       </span>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400 block truncate">
-                        ເຊື່ອມຕໍ່ກັບເບີ: <strong>{formatLaoPhone(tempSettings.shopPhone)}</strong> ອັດຕະໂນມັດ
+                        ເຊື່ອມຕໍ່ກັບເບີ: <strong>{formatLaoPhone(tempSettings.shopPhone) || 'ຍັງບໍ່ໄດ້ຕັ້ງເບີໂທ'}</strong> ອັດຕະໂນມັດ
                       </span>
                     </div>
                   </div>
-                  <a
-                    href={`https://wa.me/${getWhatsAppNumber(tempSettings.shopPhone)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3.5 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-white font-bold text-[11px] flex items-center gap-1 shadow-2xs shrink-0 active:scale-95 transition-all"
-                  >
-                    <span>ທົດສອບແຊັດ</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
+                  {getWhatsAppNumber(tempSettings.shopPhone) && (
+                    <a
+                      href={`https://wa.me/${getWhatsAppNumber(tempSettings.shopPhone)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3.5 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-white font-bold text-[11px] flex items-center gap-1 shadow-2xs shrink-0 active:scale-95 transition-all"
+                    >
+                      <span>ທົດສອບແຊັດ</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
                 </div>
 
                 {/* 4. Instagram (Optional) */}

@@ -74,6 +74,11 @@ export function applySessionToStorage(acc: UserAccount) {
     : acc.shopSlug === 'namfon' || acc.phone === '2055796816'
     ? true
     : acc.allowChatRoom === true;
+  const isAllowedStockCatalog = isStaffAcc
+    ? false
+    : acc.shopSlug === 'namfon' || acc.phone === '2055796816'
+    ? true
+    : acc.allowStockCatalog === true;
 
   const isOriginAdmin =
     !isStaffAcc &&
@@ -89,6 +94,7 @@ export function applySessionToStorage(acc: UserAccount) {
     shopSlug: acc.shopSlug,
     allowStorefront: isAllowedSf,
     allowChatRoom: isAllowedChat,
+    allowStockCatalog: isAllowedStockCatalog,
     ...(isOriginAdmin ? { superAdminOriginPhone: '2055796816' } : {}),
     ...(isStaffAcc
       ? {
@@ -124,6 +130,7 @@ export function applySessionToStorage(acc: UserAccount) {
   localStorage.setItem('shopSlug', acc.shopSlug);
   localStorage.setItem('allowStorefront', String(isAllowedSf));
   localStorage.setItem('allowChatRoom', String(isAllowedChat));
+  localStorage.setItem('allowStockCatalog', String(isAllowedStockCatalog));
 }
 
 export function restoreSavedSessionFromStorage(): UserAccount | null {
@@ -158,6 +165,7 @@ export function restoreSavedSessionFromStorage(): UserAccount | null {
       createdAt: session.createdAt || new Date().toISOString(),
       allowStorefront: isStaffSession ? false : slug === 'namfon' ? true : session.allowStorefront === true,
       allowChatRoom: isStaffSession ? false : slug === 'namfon' ? true : session.allowChatRoom === true,
+      allowStockCatalog: isStaffSession ? false : slug === 'namfon' ? true : session.allowStockCatalog === true,
       superAdminOriginPhone: isPrimaryOrigin ? '2055796816' : undefined,
       ...(isStaffSession
         ? {
@@ -528,7 +536,7 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
                 )}
               </div>
               <div className="min-w-0">
-                <h1 className="text-[24px] sm:text-[26px] font-black tracking-tight text-slate-900 leading-tight">
+                <h1 className="text-[24px] sm:text-[26px] font-black tracking-tight text-slate-900 leading-normal py-0.5">
                   {mode === 'login' ? 'ເຂົ້າສູ່ລະບົບ' : 'ລືມລະຫັດຜ່ານ'}
                 </h1>
                 <p className="text-xs font-medium text-slate-500 mt-0.5">

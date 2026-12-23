@@ -7,6 +7,7 @@ import { useOrderSettingsState, type OrderSettingsProps } from './order-settings
 
 const OrderStaff = dynamic(() => import('@/app/components/OrderStaff'), { ssr: false });
 import { SettingsHubView } from './order-settings/SettingsHubView';
+import { SettingsAccountProfileTab } from './order-settings/SettingsAccountProfileTab';
 import { SettingsNewShopTab } from './order-settings/SettingsNewShopTab';
 import { SettingsShopsListTab } from './order-settings/SettingsShopsListTab';
 import { SettingsShopProfileTab } from './order-settings/SettingsShopProfileTab';
@@ -27,6 +28,8 @@ export default function OrderSettings(props: OrderSettingsProps = {}) {
     navigateSettingsTab,
     onBackHome,
     onEditOrder,
+    selectedShop,
+    closeShopDetail,
     subPageTitles,
   } = ctx;
 
@@ -67,14 +70,22 @@ export default function OrderSettings(props: OrderSettingsProps = {}) {
           <button
             type="button"
             onClick={() => {
-              if (activeTab === 'hub') {
+              if (activeTab === 'shops' && selectedShop) {
+                closeShopDetail();
+              } else if (activeTab === 'hub') {
                 if (onBackHome) onBackHome();
               } else {
                 navigateSettingsTab('hub');
               }
             }}
             className="w-9 h-9 -ml-1 rounded-full hover:bg-teal-900/10 dark:hover:bg-white/15 flex items-center justify-center transition-colors cursor-pointer active:scale-95"
-            title={activeTab === 'hub' ? 'ກັບໜ້າຫຼັກ' : 'ກັບຄືນ'}
+            title={
+              activeTab === 'shops' && selectedShop
+                ? 'ກັບໄປລາຍຊື່ຮ້ານຄ້າ'
+                : activeTab === 'hub'
+                  ? 'ກັບໜ້າຫຼັກ'
+                  : 'ກັບຄືນ'
+            }
           >
             <svg viewBox="0 0 24 24" fill="none" strokeWidth={2.5} stroke="currentColor" className="w-5 h-5 text-teal-900 dark:text-teal-100">
               <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
@@ -82,15 +93,17 @@ export default function OrderSettings(props: OrderSettingsProps = {}) {
           </button>
 
           <h1 className="text-[16px] sm:text-[17px] font-bold tracking-tight text-teal-950 dark:text-teal-50 truncate px-2">
-            {subPageTitles[activeTab] || 'ຂໍ້ມູນຜູ້ນຳໃຊ້'}
+            {activeTab === 'shops' && selectedShop
+              ? selectedShop.shopName
+              : subPageTitles[activeTab] || 'ຂໍ້ມູນຜູ້ນຳໃຊ້'}
           </h1>
 
-          {activeTab === 'hub' ? (
+          {activeTab === 'hub' && !isStaffSession ? (
             <button
               type="button"
-              onClick={() => navigateSettingsTab('shop')}
+              onClick={() => navigateSettingsTab('profile')}
               className="w-9 h-9 -mr-1 rounded-full hover:bg-teal-900/10 dark:hover:bg-white/15 flex items-center justify-center transition-colors cursor-pointer active:scale-95"
-              title="ແກ້ໄຂຂໍ້ມູນຮ້ານ"
+              title="ແກ້ໄຂຂໍ້ມູນບັນຊີ & ໂປຣໄຟລ໌"
             >
               <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4 text-teal-900 dark:text-teal-100">
                 <path d="M21.731 2.269a2.625 2.625 0 00-3.712 0l-1.157 1.157 3.712 3.712 1.157-1.157a2.625 2.625 0 000-3.712zM19.513 8.199l-3.712-3.712-12.15 12.15a5.25 5.25 0 00-1.32 2.214l-.8 2.685a.75.75 0 00.933.933l2.685-.8a5.25 5.25 0 002.214-1.32L19.513 8.2z" />
@@ -111,8 +124,8 @@ export default function OrderSettings(props: OrderSettingsProps = {}) {
       {/* ── Sub-Pages Container (Shown when navigating into any specific setting row) ── */}
       {activeTab !== 'hub' && activeTab !== 'staff' && (
         <div className="max-w-3xl mx-auto px-3.5 sm:px-6 pt-5 pb-10 space-y-5">
-      {/* ── Sub-Navigation Pill Switcher for Admin Shops ── */}
-      {isPrimaryAdmin && (activeTab === 'shops' || activeTab === 'new_shop') && (
+      {/* ── Sub-Navigation Pill Switcher for Admin Shops (hidden when inside a shop's single-page settings) ── */}
+      {isPrimaryAdmin && (activeTab === 'shops' || activeTab === 'new_shop') && !(activeTab === 'shops' && selectedShop) && (
         <div className="p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 flex items-center gap-1.5 shadow-xs">
           <button
             type="button"
@@ -153,6 +166,7 @@ export default function OrderSettings(props: OrderSettingsProps = {}) {
           </button>
         </div>
       )}
+      <SettingsAccountProfileTab ctx={ctx} />
       <SettingsNewShopTab ctx={ctx} />
       <SettingsShopsListTab ctx={ctx} />
       <SettingsShopProfileTab ctx={ctx} />

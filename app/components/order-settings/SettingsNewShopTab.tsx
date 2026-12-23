@@ -7,31 +7,26 @@ import {
   EyeOff,
   Loader2,
   CheckCircle,
-  Image as ImageIcon,
   Copy,
   Check,
   Key,
   Lock,
-  Sparkles,
   Globe,
   PlusCircle,
   Users,
-  Database,
   HardDrive,
 } from 'lucide-react';
-import { inputCls, lbl, SettingSection, Toggle } from './orderSettingsUi';
+import { inputCls, lbl, SettingSection } from './orderSettingsUi';
 import type { OrderSettingsCtx } from './useOrderSettingsState';
 import { ShopInviteManagerCard } from './ShopInviteManagerCard';
-import { getStorefrontShopUrl } from '@/app/lib/siteUrls';
+import { ORDER_PLAN_PRESETS, estimateStorageFromOrderLimit } from '@/app/lib/monthlyPlanUtils';
+import { getShopStorefrontUrl } from '@/app/lib/orderLinkUtils';
 
 export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
   const {
     activeTab,
-    shopName,
-    shopSlug,
     copiedAppLink,
     setCopiedAppLink,
-    allowStorefront,
     allShops,
     newShopName,
     setNewShopName,
@@ -43,26 +38,24 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
     setNewShopPin,
     newShopAllowStorefront,
     setNewShopAllowStorefront,
-    newShopDbLimitMb,
-    setNewShopDbLimitMb,
-    newShopImgLimitMb,
-    setNewShopImgLimitMb,
-    newShopExcessFeeLak,
-    setNewShopExcessFeeLak,
+    newShopOrderLimit,
+    setNewShopOrderLimit,
+    newShopMonthlyPrice,
+    setNewShopMonthlyPrice,
     showNewShopPin,
     setShowNewShopPin,
     creatingShop,
     createdShopResult,
     copiedNewCredentials,
     setCopiedNewCredentials,
-    serverRemaining,
-    calcStorageImpact,
     isPrimaryAdmin,
     showToast,
     handleCreateNewShop,
     navigateSettingsTab,
     adminAppUrl,
   } = ctx;
+
+  const autoStoragePreview = estimateStorageFromOrderLimit(Number(newShopOrderLimit) || 0);
 
   return (
     <>
@@ -278,212 +271,89 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
                 </div>
               </div>
 
-              {/* Storage & Image Quota + Excess Fee Configuration */}
-              <div className="p-4 sm:p-5 rounded-2xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-500/30 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              {/* Monthly Order Limit & Package Price Configuration */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-500/30 space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
                       <HardDrive className="w-4.5 h-4.5" />
                     </div>
                     <div>
                       <p className="text-sm font-extrabold text-slate-900 dark:text-white">
-                        ກຳນົດໂຄຕ້າພື້ນທີ່ & ຄ່າບໍລິການກໍລະນີໃຊ້ເກີນ (Storage Quota)
+                        ກຳນົດຈຳນວນອໍເດີ & ລາຄາລາຍເດືອນ
                       </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        ກຳນົດຂະໜາດພື້ນທີ່ຖານຂໍ້ມູນ, ຮູບພາບ ແລະ ລາຄາທີ່ຕ້ອງຈ່າຍເພີ່ມເມື່ອຮ້ານນີ້ໃຊ້ເກີນ 100%
+                      <p className="text-[11.5px] text-slate-500 dark:text-slate-400">
+                        ພິມຈຳນວນອໍເດີ ແລະ ລາຄາໄດ້ເລີຍ (ໃສ່ 0 = ບໍ່ຈຳກັດ)
                       </p>
                     </div>
                   </div>
                 </div>
 
-                {/* Quick Package Presets with Impact Drop */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  {[
-                    { title: '📦 ແພັກເກັດເລີ່ມຕົ້ນ', db: '20', img: '50', fee: '30000', dropDb: '-4%', dropImg: '-5%', desc: 'DB 20MB (-4%) • ຮູບ 50MB (-5%) • ເກີນຈ່າຍ 30,000 ₭' },
-                    { title: '🚀 ແພັກເກັດມາດຕະຖານ', db: '50', img: '100', fee: '50000', dropDb: '-10%', dropImg: '-10%', desc: 'DB 50MB (-10%) • ຮູບ 100MB (-10%) • ເກີນຈ່າຍ 50,000 ₭' },
-                    { title: '💎 ແພັກເກັດຮ້ານໃຫຍ່', db: '200', img: '500', fee: '100000', dropDb: '-40%', dropImg: '-50%', desc: 'DB 200MB (-40%) • ຮູບ 500MB (-50%) • ເກີນຈ່າຍ 100,000 ₭' },
-                  ].map((preset) => {
+                {/* Quick Presets */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {ORDER_PLAN_PRESETS.map((preset) => {
                     const isSel =
-                      newShopDbLimitMb === preset.db &&
-                      newShopImgLimitMb === preset.img &&
-                      newShopExcessFeeLak === preset.fee;
+                      newShopOrderLimit === preset.orders && newShopMonthlyPrice === preset.price;
                     return (
                       <button
-                        key={preset.title}
+                        key={preset.id}
                         type="button"
                         onClick={() => {
-                          setNewShopDbLimitMb(preset.db);
-                          setNewShopImgLimitMb(preset.img);
-                          setNewShopExcessFeeLak(preset.fee);
+                          setNewShopOrderLimit(preset.orders);
+                          setNewShopMonthlyPrice(preset.price);
                         }}
-                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer ${
                           isSel
-                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm ring-2 ring-indigo-400/40'
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs ring-2 ring-indigo-400/35'
                             : 'bg-white dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
                         }`}
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-extrabold">{preset.title}</span>
-                          <span className={`text-[10px] font-black px-1.5 py-0.2 rounded-md ${
-                            isSel ? 'bg-white/20 text-white' : 'bg-rose-50 dark:bg-rose-500/20 text-rose-600 dark:text-rose-400'
-                          }`}>
-                            {preset.dropDb} DB • {preset.dropImg} ຮູບ
-                          </span>
+                        <div className="text-xs font-extrabold">
+                          {preset.emoji} {preset.orders} ອໍເດີ
                         </div>
-                        <div className={`text-[10.5px] mt-1 font-medium ${isSel ? 'text-indigo-100' : 'text-slate-500 dark:text-slate-400'}`}>
-                          {preset.desc}
+                        <div className={`text-[10.5px] mt-0.5 font-bold ${isSel ? 'text-indigo-100' : 'text-teal-600 dark:text-teal-400'}`}>
+                          {Number(preset.price).toLocaleString()} ₭/ເດືອນ
                         </div>
                       </button>
                     );
                   })}
                 </div>
 
-                {/* Direct Custom Inputs with Live Drop Calculation */}
-                {(() => {
-                  const impact = calcStorageImpact(newShopDbLimitMb, newShopImgLimitMb);
-                  return (
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <div className="flex items-center justify-between">
-                            <label className={lbl}>💾 ພື້ນທີ່ຖານຂໍ້ມູນສູງສຸດ (MB)</label>
-                            <span className="text-[10px] font-black text-rose-600 dark:text-rose-400 tabular-nums">
-                              -{impact.dbDropPct}%
-                            </span>
-                          </div>
-                          <input
-                            type="number"
-                            min="1"
-                            value={newShopDbLimitMb}
-                            onChange={(e) => setNewShopDbLimitMb(e.target.value)}
-                            placeholder="50"
-                            className={`${inputCls} font-mono font-bold`}
-                          />
-                          <div className="mt-1 flex items-center justify-between text-[10px] font-bold">
-                            <span className="text-rose-600 dark:text-rose-400">🔻 ຫຼຸດລົງ: -{impact.dbDropPct}%</span>
-                            <span className="text-slate-400">(ຈາກ {serverRemaining.dbPct}% → ເຫຼືອ {impact.projectedDbPct}%)</span>
-                          </div>
-                        </div>
+                {/* Direct Order Limit & Monthly Price Inputs */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className={lbl}>📦 ຈຳນວນອໍເດີ / ເດືອນ</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="10"
+                      value={newShopOrderLimit}
+                      onChange={(e) => setNewShopOrderLimit(e.target.value)}
+                      placeholder="ເຊັ່ນ: 200"
+                      className={`${inputCls} font-mono font-bold`}
+                    />
+                  </div>
 
-                        <div>
-                          <div className="flex items-center justify-between">
-                            <label className={lbl}>🖼️ ພື້ນທີ່ຮູບພາບສູງສຸດ (MB)</label>
-                            <span className="text-[10px] font-black text-rose-600 dark:text-rose-400 tabular-nums">
-                              -{impact.imgDropPct}%
-                            </span>
-                          </div>
-                          <input
-                            type="number"
-                            min="1"
-                            value={newShopImgLimitMb}
-                            onChange={(e) => setNewShopImgLimitMb(e.target.value)}
-                            placeholder="100"
-                            className={`${inputCls} font-mono font-bold`}
-                          />
-                          <div className="mt-1 flex items-center justify-between text-[10px] font-bold">
-                            <span className="text-rose-600 dark:text-rose-400">🔻 ຫຼຸດລົງ: -{impact.imgDropPct}%</span>
-                            <span className="text-slate-400">(ຈາກ {serverRemaining.imgPct}% → ເຫຼືອ {impact.projectedImgPct}%)</span>
-                          </div>
-                        </div>
+                  <div>
+                    <label className={lbl}>💰 ລາຄາແພັກເກັດ / ເດືອນ (₭)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1000"
+                      value={newShopMonthlyPrice}
+                      onChange={(e) => setNewShopMonthlyPrice(e.target.value)}
+                      placeholder="ເຊັ່ນ: 120000"
+                      className={`${inputCls} font-mono font-bold text-teal-700 dark:text-teal-400`}
+                    />
+                  </div>
+                </div>
 
-                        <div>
-                          <label className={lbl}>💰 ຖ້າໃຊ້ເກີນ 100% ຈ່າຍເພີ່ມ (₭)</label>
-                          <input
-                            type="number"
-                            min="0"
-                            step="1000"
-                            value={newShopExcessFeeLak}
-                            onChange={(e) => setNewShopExcessFeeLak(e.target.value)}
-                            placeholder="50000"
-                            className={`${inputCls} font-mono font-bold text-rose-600 dark:text-rose-400`}
-                          />
-                          <p className="mt-1 text-[10px] text-slate-400 font-bold">
-                            ຄ່າບໍລິການລາຍເດືອນເມື່ອຮ້ານໃຊ້ເກີນໂຄຕ້າ
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* ── Real-Time Storage Impact Simulation Card ── */}
-                      <div className="p-3 sm:p-3.5 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-indigo-200/80 dark:border-indigo-500/30 shadow-xs space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-1.5">
-                            <Sparkles className="w-4 h-4 text-indigo-500 animate-pulse" />
-                            <span className="text-xs font-black text-slate-800 dark:text-slate-100">
-                              ຜົນກະທົບຕໍ່ເປີເຊັນພື້ນທີ່ທີ່ເຫຼືອຈິງ (Real-time Storage Impact)
-                            </span>
-                          </div>
-                          <span className="text-[10px] font-bold text-slate-400">
-                            ເຊີບເວີ: DB 500MB • ຮູບ 1,000MB
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          {/* DB Impact Card */}
-                          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 space-y-1.5">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                                <Database className="w-3.5 h-3.5 text-indigo-500" />
-                                <span>ຖານຂໍ້ມູນ: {impact.dbInput} MB</span>
-                              </span>
-                              <span className="px-2 py-0.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[11px] font-black">
-                                -{impact.dbDropPct}%
-                              </span>
-                            </div>
-
-                            <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex">
-                              <div
-                                className="h-full bg-emerald-500 transition-all duration-300"
-                                style={{ width: `${Math.max(0, impact.projectedDbPct)}%` }}
-                              />
-                              <div
-                                className="h-full bg-rose-500 transition-all duration-300"
-                                style={{ width: `${Math.min(100, impact.dbDropPct)}%` }}
-                              />
-                            </div>
-
-                            <div className="flex items-center justify-between text-[10.5px]">
-                              <span className="text-slate-400">ເຫຼືອປັດຈຸບັນ: <strong className="text-slate-700 dark:text-slate-200">{serverRemaining.dbPct}%</strong></span>
-                              <span className={`${impact.projectedDbPct <= 10 ? 'text-rose-600' : 'text-emerald-600 dark:text-emerald-400'} font-bold`}>
-                                ຈະເຫຼືອ: <strong className="font-black">{impact.projectedDbPct}%</strong> ({impact.projectedDbMb} MB)
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Image Impact Card */}
-                          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 space-y-1.5">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                                <ImageIcon className="w-3.5 h-3.5 text-emerald-500" />
-                                <span>ຮູບພາບ: {impact.imgInput} MB</span>
-                              </span>
-                              <span className="px-2 py-0.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[11px] font-black">
-                                -{impact.imgDropPct}%
-                              </span>
-                            </div>
-
-                            <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex">
-                              <div
-                                className="h-full bg-emerald-500 transition-all duration-300"
-                                style={{ width: `${Math.max(0, impact.projectedImgPct)}%` }}
-                              />
-                              <div
-                                className="h-full bg-rose-500 transition-all duration-300"
-                                style={{ width: `${Math.min(100, impact.imgDropPct)}%` }}
-                              />
-                            </div>
-
-                            <div className="flex items-center justify-between text-[10.5px]">
-                              <span className="text-slate-400">ເຫຼືອປັດຈຸບັນ: <strong className="text-slate-700 dark:text-slate-200">{serverRemaining.imgPct}%</strong></span>
-                              <span className={`${impact.projectedImgPct <= 10 ? 'text-rose-600' : 'text-emerald-600 dark:text-emerald-400'} font-bold`}>
-                                ຈະເຫຼືອ: <strong className="font-black">{impact.projectedImgPct}%</strong> ({impact.projectedImgMb} MB)
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })()}
+                <div className="px-3 py-2 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-indigo-200/60 dark:border-indigo-500/20 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>ພື້ນທີ່ຈັດເກັບອັດຕະໂນມັດ:</span>
+                  <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                    DB {autoStoragePreview.dbLimitMb} MB · ຮູບ {autoStoragePreview.imgLimitMb} MB
+                  </span>
+                </div>
               </div>
 
               <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 flex items-center gap-3 text-xs text-emerald-800 dark:text-emerald-200">
@@ -538,10 +408,10 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
                   <p>🔗 <strong>ລິ້ງເຂົ້າແອັບຈັດການອໍເດີ:</strong> {adminAppUrl}</p>
                   <p>📱 <strong>ເບີໂທເຂົ້າລະບົບ:</strong> 0{createdShopResult.phone}</p>
                   <p>🔑 <strong>ລະຫັດ PIN ເຂົ້າລະບົບ:</strong> {createdShopResult.pin}</p>
-                  <p>💾 <strong>ໂຄຕ້າພື້ນທີ່:</strong> ຖານຂໍ້ມູນ {createdShopResult.dbLimitMb} MB | ຮູບພາບ {createdShopResult.imgLimitMb} MB (ເກີນກຳນົດຈ່າຍ {createdShopResult.excessFeeLak.toLocaleString()} ₭)</p>
+                  <p>📦 <strong>ແພັກເກັດ:</strong> {createdShopResult.monthlyOrderLimit > 0 ? `${createdShopResult.monthlyOrderLimit.toLocaleString()} ອໍເດີ/ເດືອນ` : 'ບໍ່ຈຳກັດອໍເດີ'}{createdShopResult.monthlyPriceLak > 0 ? ` · ${createdShopResult.monthlyPriceLak.toLocaleString()} ₭/ເດືອນ` : ''}</p>
                   {createdShopResult.allowStorefront ? (
                     <p className="text-teal-600 dark:text-teal-400">
-                      🛍️ <strong>ລິ້ງໜ້າຮ້ານອອນລາຍ:</strong> {getStorefrontShopUrl(createdShopResult.shopSlug)}
+                      🛍️ <strong>ລິ້ງໜ້າຮ້ານອອນລາຍ:</strong> {getShopStorefrontUrl(createdShopResult.shopSlug)}
                     </p>
                   ) : (
                     <p className="text-slate-500 dark:text-slate-400">
@@ -554,9 +424,9 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
                   type="button"
                   onClick={() => {
                     const sfLine = createdShopResult.allowStorefront
-                      ? `\n🛍️ ລິ້ງໜ້າຮ້ານອອນລາຍ: ${getStorefrontShopUrl(createdShopResult.shopSlug)}`
+                      ? `\n🛍️ ລິ້ງໜ້າຮ້ານອອນລາຍ: ${getShopStorefrontUrl(createdShopResult.shopSlug)}`
                       : '';
-                    const quotaLine = `\n💾 ໂຄຕ້າພື້ນທີ່: ຖານຂໍ້ມູນ ${createdShopResult.dbLimitMb}MB / ຮູບພາບ ${createdShopResult.imgLimitMb}MB (ຖ້າເກີນຈ່າຍເພີ່ມ ${createdShopResult.excessFeeLak.toLocaleString()} ₭)`;
+                    const quotaLine = `\n📦 ແພັກເກັດ: ${createdShopResult.monthlyOrderLimit > 0 ? `${createdShopResult.monthlyOrderLimit.toLocaleString()} ອໍເດີ/ເດືອນ` : 'ບໍ່ຈຳກັດອໍເດີ'}${createdShopResult.monthlyPriceLak > 0 ? ` (${createdShopResult.monthlyPriceLak.toLocaleString()} ₭/ເດືອນ)` : ''}`;
                     const msg = `🎉 ບັນຊີລະບົບຈັດການຮ້ານຄ້າ PreOrder ຂອງທ່ານພ້ອມໃຊ້ງານແລ້ວ!\n\n🏪 ຊື່ຮ້ານຄ້າ: ${createdShopResult.shopName}\n🔗 ລິ້ງເຂົ້າແອັບ: ${adminAppUrl}\n📱 ເບີໂທເຂົ້າລະບົບ: 0${createdShopResult.phone}\n🔑 ລະຫັດ PIN: ${createdShopResult.pin}${quotaLine}${sfLine}`;
                     navigator.clipboard.writeText(msg);
                     setCopiedNewCredentials(true);

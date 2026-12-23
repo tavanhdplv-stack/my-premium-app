@@ -1,19 +1,22 @@
 /**
- * PreOrder Free Gmail OTP Sender (Google Apps Script Web App)
+ * PreOrder Gmail OTP Sender v2 (Google Apps Script Web App — Anti-Spam Optimized)
  *
- * วิธีตั้งค่า (ใช้ฟรี 100% ส่งได้ ~100 ฉบับ/วันจากบัญชี Gmail ของคุณ):
- * 1. เปิด https://script.google.com → กด "New project" (โปรเจกต์ใหม่)
- * 2. วางโค้ดไฟล์นี้ทั้งหมดลงใน Code.gs แล้วกด Save
- * 3. ไปที่ Project Settings (ไอคอนฟันเฟือง) → Script Properties → Add script property:
- *    - Property: OTP_WEBHOOK_SECRET
- *    - Value:    ตั้งรหัสลับยาวๆ แบบสุ่ม (เช่น preorder_otp_9f3k8a2c7e1b4d60)
- * 4. กด Deploy → New deployment → Type: Web app
- *    - Execute as: Me (บัญชี Gmail ของคุณ)
- *    - Who has access: Anyone
- * 5. กด Authorize access แล้วคัดลอก Web App URL (https://script.google.com/macros/s/.../exec)
- * 6. นำ URL และ Secret ไปตั้งใน Supabase Edge Function Secrets:
- *    - GMAIL_OTP_WEBHOOK_URL = <Web App URL>
- *    - GMAIL_OTP_WEBHOOK_SECRET = <ค่าเดียวกับ OTP_WEBHOOK_SECRET>
+ * การปรับปรุงใน v2 เพื่อลดโอกาสที่ Gmail จัดเข้าโฟลเดอร์ Spam:
+ * 1. ใช้ GmailApp.sendEmail() เป็นหลัก (ส่งผ่านกล่อง Gmail จริงและบันทึกลง Sent Mail)
+ *    แทน MailApp.sendEmail() ที่ส่งผ่านเกตเวย์สคริปต์อัตโนมัติ (มี fallback อัตโนมัติ)
+ * 2. หัวข้ออีเมลเป็นภาษาลาวธรรมชาติ ไม่มีวงเล็บ [PreOrder], ไม่มีคำว่า OTP ตัวพิมพ์ใหญ่,
+ *    และไม่ใส่รหัส 6 หลักไว้ในหัวข้อ (ลดสัญญาณ Phishing/Impersonation จาก freemail)
+ * 3. เนื้อหาภาษาลาวล้วน 100% (แก้คำภาษาไทยปนเดิมออก), HTML ขาวสะอาดแบบ Transactional,
+ *    ข้อความ Plain Text ตรงกับ HTML 100%, ไม่มีอีโมจิ/สีแดง/ป้ายสีดำ และแนบเลขอ้างอิงไม่ซ้ำกัน
+ * 4. ระบุ replyTo เป็นอีเมลผู้ส่งจริงเพื่อให้ Gmail เห็นว่าเป็นบัญชีที่ตอบกลับได้
+ *
+ * วิธีอัปเดตบน Google Apps Script (~2 นาที):
+ * 1. เปิด https://script.google.com → เปิดโปรเจกต์เดิม (PreOrder Gmail OTP)
+ * 2. วางโค้ดไฟล์นี้ทั้งหมดแทนของเดิมใน Code.gs แล้วกด Save
+ * 3. เลือกฟังก์ชัน "testSendSelf" ด้านบนแล้วกด Run 1 ครั้ง เพื่อกด Authorize สิทธิ์ GmailApp
+ *    (ระบบจะส่งอีเมลทดสอบเข้า Inbox ของตัวคุณเองด้วย)
+ * 4. กด Deploy → Manage deployments → กดไอคอนดินสอ (Edit) → Version: "New version" → กด Deploy
+ *    (URL เดิมไม่เปลี่ยน ไม่ต้องแก้ Secrets ใน Supabase!)
  */
 
 function doPost(e) {
@@ -21,7 +24,8 @@ function doPost(e) {
     var raw = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     var payload = JSON.parse(raw);
 
-    var expectedSecret = PropertiesService.getScriptProperties().getProperty('OTP_WEBHOOK_SECRET') || '';
+    var props = PropertiesService.getScriptProperties();
+    var expectedSecret = props.getProperty('OTP_WEBHOOK_SECRET') || '';
     if (!expectedSecret || String(payload.secret || '') !== expectedSecret) {
       return jsonResponse({ ok: false, error: 'Unauthorized' });
     }
@@ -29,65 +33,154 @@ function doPost(e) {
     var to = String(payload.to || '').trim().toLowerCase();
     var code = String(payload.code || '').replace(/\D/g, '');
     var purpose = String(payload.purpose || 'register_invite');
-    var appName = String(payload.appName || 'PreOrder');
+    var appName = String(payload.appName || 'PreOrder').trim() || 'PreOrder';
     var expireMinutes = Number(payload.expireMinutes) || 10;
 
     if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to) || code.length !== 6) {
       return jsonResponse({ ok: false, error: 'Invalid email or OTP code' });
     }
 
-    var isReset = purpose === 'forgot_password';
-    var subject = isReset
-      ? '[' + appName + '] ລະຫັດ OTP ຣີເຊັດລະຫັດຜ່ານ: ' + code
-      : '[' + appName + '] ລະຫັດ OTP ຢືນຢັນສະໝັກຮ້ານຄ້າ: ' + code;
+    var senderName = String(
+      props.getProperty('OTP_SENDER_NAME') || payload.senderName || (appName + ' Support')
+    ).trim();
 
-    var heading = isReset
-      ? 'ຢືນຢັນການຕັ້ງລະຫັດຜ່ານໃໝ່'
-      : 'ຢືນຢັນອີເມວສຳລັບສະໝັກຮ້ານຄ້າໃໝ່';
+    var activeEmail = '';
+    try {
+      activeEmail = Session.getActiveUser().getEmail() || '';
+    } catch (_e) {}
 
-    var subtitle = isReset
-      ? 'ໃຊ້ລະຫັດ OTP 6 ຕົວເລກດ້ານລຸ່ມນີ້ເພື່ອຕັ້ງລະຫັດຜ່ານໃໝ່ໃນແອັບ ' + appName
-      : 'ໃຊ້ລະຫັດ OTP 6 ຕົວເລກດ້ານລຸ່ມນີ້ເພື່ອຢືນຢັນການສະໝັກເປີດຮ້ານຄ້າໃນແອັບ ' + appName;
+    var replyTo = String(
+      props.getProperty('OTP_REPLY_TO') || payload.replyTo || activeEmail || ''
+    ).trim();
 
-    var plainBody =
-      heading + '\n\n' +
-      'ລະຫັດ OTP ຂອງທ່ານແມ່ນ: ' + code + '\n' +
-      'ລະຫັດນີ້ຈະໝົດອາຍຸພາຍໃນ ' + expireMinutes + ' ນາທີ.\n\n' +
-      'ຫາກທ່ານບໍ່ໄດ້ເປັນຜູ້ຂໍລະຫັດນີ້ ກະລຸນາລະເວັ້ນອີເມວສະບັບນີ້.';
+    var refId = String(payload.refId || buildRefId()).trim();
 
-    var htmlBody =
-      '<div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#fff7f8;border-radius:20px;border:1px solid #f4d2d7;">' +
-        '<div style="text-align:center;margin-bottom:20px;">' +
-          '<div style="display:inline-block;padding:6px 14px;border-radius:999px;background:#171717;color:#ffffff;font-size:12px;font-weight:700;letter-spacing:0.5px;">' +
-            escapeHtml(appName) + ' · Verification' +
-          '</div>' +
-          '<h2 style="margin:14px 0 6px;color:#171717;font-size:20px;">' + escapeHtml(heading) + '</h2>' +
-          '<p style="margin:0;color:#525252;font-size:13px;line-height:1.5;">' + escapeHtml(subtitle) + '</p>' +
-        '</div>' +
-        '<div style="background:#ffffff;border:1px solid #e5e5e5;border-radius:16px;padding:20px;text-align:center;margin:18px 0;">' +
-          '<div style="font-size:11px;font-weight:700;color:#737373;text-transform:uppercase;letter-spacing:1.5px;margin-bottom:8px;">OTP CODE</div>' +
-          '<div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:34px;font-weight:900;letter-spacing:8px;color:#171717;">' +
-            escapeHtml(code) +
-          '</div>' +
-          '<div style="margin-top:10px;font-size:12px;color:#be123c;font-weight:600;">ໝົດອາຍຸພາຍໃນ ' + expireMinutes + ' ນາທີ (ใช้ได้ครั้งเดียว)</div>' +
-        '</div>' +
-        '<p style="margin:0;text-align:center;font-size:11px;color:#737373;line-height:1.6;">' +
-          '🔒 ຫ້າມແຈ້ງລະຫັດ OTP ນີ້ໃຫ້ຜູ້ອື່ນຮູ້ ຫາກທ່ານບໍ່ໄດ້ເຮັດລາຍການ ກະລຸນາລະເວັ້ນອີເມວນີ້.' +
-        '</p>' +
-      '</div>';
+    // Prefer clean anti-spam subject/text/html generated by auth-session Edge Function,
+    // or build the exact same clean pure-Lao template if called with legacy payload.
+    var fallbackContent = buildCleanOtpContent(code, purpose, appName, expireMinutes, refId);
+    var subject = String(payload.subject || fallbackContent.subject).trim();
+    var plainBody = String(payload.text || fallbackContent.text);
+    var htmlBody = String(payload.html || fallbackContent.html);
 
-    MailApp.sendEmail({
-      to: to,
-      subject: subject,
-      body: plainBody,
+    var options = {
       htmlBody: htmlBody,
-      name: appName,
-    });
+      name: senderName,
+    };
+    if (replyTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo)) {
+      options.replyTo = replyTo;
+    }
 
-    return jsonResponse({ ok: true });
+    var channel = 'gmail_app';
+    try {
+      GmailApp.sendEmail(to, subject, plainBody, options);
+    } catch (gmailErr) {
+      // Fallback to MailApp if GmailApp scope has not been re-authorized yet
+      channel = 'mail_app';
+      MailApp.sendEmail({
+        to: to,
+        subject: subject,
+        body: plainBody,
+        htmlBody: htmlBody,
+        name: senderName,
+        replyTo: options.replyTo,
+      });
+    }
+
+    return jsonResponse({ ok: true, channel: channel, refId: refId });
   } catch (err) {
     return jsonResponse({ ok: false, error: String(err && err.message ? err.message : err) });
   }
+}
+
+/**
+ * กด Run ฟังก์ชันนี้ 1 ครั้งใน Apps Script Editor เพื่อ:
+ * 1) อนุมัติสิทธิ์ GmailApp.sendEmail
+ * 2) ทดสอบส่งอีเมล OTP ตัวอย่างเข้ากล่อง Gmail ของตัวคุณเองทันที
+ */
+function testSendSelf() {
+  var selfEmail = Session.getActiveUser().getEmail();
+  if (!selfEmail) {
+    throw new Error('Cannot resolve active Gmail account');
+  }
+  var refId = buildRefId();
+  var content = buildCleanOtpContent('482915', 'register_invite', 'PreOrder', 10, refId);
+  GmailApp.sendEmail(selfEmail, content.subject, content.text, {
+    htmlBody: content.html,
+    name: PropertiesService.getScriptProperties().getProperty('OTP_SENDER_NAME') || 'PreOrder Support',
+    replyTo: selfEmail,
+  });
+  Logger.log('Sent test OTP email to ' + selfEmail + ' (refId=' + refId + ')');
+}
+
+function buildCleanOtpContent(code, purpose, appName, expireMinutes, refId) {
+  var isReset = purpose === 'forgot_password';
+  var subject = isReset
+    ? 'ລະຫັດຢືນຢັນການຕັ້ງລະຫັດຜ່ານໃໝ່ ' + appName
+    : 'ລະຫັດຢືນຢັນການສະໝັກຮ້ານຄ້າ ' + appName;
+
+  var heading = isReset
+    ? 'ຢືນຢັນການຕັ້ງລະຫັດຜ່ານໃໝ່ ' + appName
+    : 'ຢືນຢັນອີເມວສຳລັບສະໝັກຮ້ານຄ້າ ' + appName;
+
+  var intro = isReset
+    ? 'ກະລຸນານຳລະຫັດ 6 ຕົວເລກດ້ານລຸ່ມນີ້ໄປປ້ອນເພື່ອຕັ້ງລະຫັດຜ່ານໃໝ່ໃນລະບົບ ' + appName + ':'
+    : 'ກະລຸນານຳລະຫັດ 6 ຕົວເລກດ້ານລຸ່ມນີ້ໄປປ້ອນເພື່ອຢືນຢັນການສະໝັກເປີດຮ້ານຄ້າໃນລະບົບ ' + appName + ':';
+
+  var expiryLine = 'ລະຫັດນີ້ໃຊ້ໄດ້ຄັ້ງດຽວ ແລະ ໝົດອາຍຸພາຍໃນ ' + expireMinutes + ' ນາທີ.';
+  var refLine = 'ເລກອ້າງອີງ: ' + refId;
+  var safetyLine =
+    'ຫາກທ່ານບໍ່ໄດ້ເປັນຜູ້ຂໍລະຫັດນີ້ ທ່ານສາມາດລະເວັ້ນອີເມວສະບັບນີ້ໄດ້ເລີຍ ແລະ ບໍ່ຄວນແຈ້ງລະຫັດນີ້ໃຫ້ຜູ້ອື່ນຮູ້.';
+
+  var text = [
+    'ສະບາຍດີ,',
+    '',
+    intro,
+    '',
+    code,
+    '',
+    expiryLine,
+    refLine,
+    '',
+    safetyLine,
+    '',
+    'ຂອບໃຈ,',
+    'ທີມງານ ' + appName,
+  ].join('\n');
+
+  var html =
+    '<!DOCTYPE html>' +
+    '<html lang="lo">' +
+    '<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>' +
+    escapeHtml(subject) +
+    '</title></head>' +
+    '<body style="margin:0;padding:24px 16px;background-color:#ffffff;color:#1f2937;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,\'Noto Sans Lao\',Arial,sans-serif;font-size:15px;line-height:1.65;">' +
+    '<div style="max-width:480px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;background-color:#ffffff;">' +
+    '<p style="margin:0 0 12px;font-size:16px;font-weight:700;color:#111827;">' + escapeHtml(heading) + '</p>' +
+    '<p style="margin:0 0 12px;color:#374151;">ສະບາຍດີ,</p>' +
+    '<p style="margin:0 0 18px;color:#374151;">' + escapeHtml(intro) + '</p>' +
+    '<div style="margin:18px 0;padding:16px 20px;border:1px solid #d1d5db;border-radius:10px;background-color:#f9fafb;text-align:center;">' +
+    '<span style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:28px;font-weight:700;letter-spacing:6px;color:#111827;">' +
+    escapeHtml(code) +
+    '</span>' +
+    '</div>' +
+    '<p style="margin:0 0 6px;font-size:13.5px;color:#374151;">' + escapeHtml(expiryLine) + '</p>' +
+    '<p style="margin:0 0 16px;font-size:12.5px;color:#6b7280;">' + escapeHtml(refLine) + '</p>' +
+    '<p style="margin:0 0 16px;font-size:13px;color:#4b5563;">' + escapeHtml(safetyLine) + '</p>' +
+    '<p style="margin:0;font-size:13.5px;color:#374151;">ຂອບໃຈ,<br>ທີມງານ ' + escapeHtml(appName) + '</p>' +
+    '</div>' +
+    '</body>' +
+    '</html>';
+
+  return { subject: subject, text: text, html: html };
+}
+
+function buildRefId() {
+  var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  var out = 'PO-';
+  for (var i = 0; i < 6; i++) {
+    out += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return out;
 }
 
 function escapeHtml(str) {
@@ -95,7 +188,8 @@ function escapeHtml(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function jsonResponse(obj) {

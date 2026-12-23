@@ -371,21 +371,42 @@ export default function OrderBills({
         const validSet = new Set(shopOrders.map((o) => o.id));
         setSelectedIds((prev) => prev.filter((id) => validSet.has(id)));
 
+        const isPrimaryAdminDigits = (p?: string | null) => {
+          const d = String(p || '').replace(/\D/g, '');
+          return d === '2055796816' || d === '02055796816' || d === '8562055796816';
+        };
         let resolvedName =
           typeof window !== 'undefined'
             ? localStorage.getItem('shopName') || (isNamfon ? 'ຮ້ານ ນໍ້າຝົນ' : `@${shopSlug}`)
             : 'ຮ້ານ ນໍ້າຝົນ';
+        let sessionPhone = '';
+        if (typeof window !== 'undefined') {
+          try {
+            const sess = JSON.parse(localStorage.getItem('admin_phone_session') || 'null');
+            const rawSessPhone = sess?.isStaff ? (sess?.ownerPhone || '') : (sess?.phone || '');
+            if (rawSessPhone && (isNamfon || !isPrimaryAdminDigits(rawSessPhone))) {
+              sessionPhone = formatPhoneWithZero(String(rawSessPhone));
+            }
+          } catch {}
+        }
         let resolvedPhone =
-          typeof window !== 'undefined'
-            ? localStorage.getItem('shopPhone') || (isNamfon ? '020 5579 6816' : '')
-            : '';
+          sessionPhone ||
+          (typeof window !== 'undefined'
+            ? (() => {
+                const lp = localStorage.getItem('shopPhone') || '';
+                if (lp && (isNamfon || !isPrimaryAdminDigits(lp))) return formatPhoneWithZero(lp);
+                return isNamfon ? '020 5579 6816' : '';
+              })()
+            : '');
         let resolvedTp = getLocalTransportPhones(shopSlug);
 
         if (settingsRes.data?.content) {
           try {
             const obj = JSON.parse(settingsRes.data.content);
             if (obj?.shopName) resolvedName = obj.shopName;
-            if (obj?.shopPhone) resolvedPhone = obj.shopPhone;
+            if (!sessionPhone && obj?.shopPhone && (isNamfon || !isPrimaryAdminDigits(obj.shopPhone))) {
+              resolvedPhone = formatPhoneWithZero(obj.shopPhone);
+            }
             if (obj?.transportPhones && typeof obj.transportPhones === 'object') {
               resolvedTp = {
                 anousith:
@@ -457,7 +478,25 @@ export default function OrderBills({
         setTransportPhones(getLocalTransportPhones(shopSlug));
       }
     };
+    const onShopProfileUpdated = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ shopSlug?: string; phone?: string; shopPhone?: string; shopName?: string }>
+      ).detail;
+      if (!detail) return;
+      if (detail.shopSlug && detail.shopSlug.toLowerCase() !== shopSlug) return;
+      const nextPhoneRaw = detail.shopPhone || detail.phone || '';
+      if (nextPhoneRaw) {
+        const d = nextPhoneRaw.replace(/\D/g, '');
+        if (isNamfon || (d !== '2055796816' && d !== '02055796816' && d !== '8562055796816')) {
+          setShopPhone(formatPhoneWithZero(nextPhoneRaw));
+        }
+      }
+      if (typeof detail.shopName === 'string' && detail.shopName.trim()) {
+        setShopName(detail.shopName.trim());
+      }
+    };
     window.addEventListener('transportPhonesUpdated', onTpUpdated);
+    window.addEventListener('shop_profile_updated', onShopProfileUpdated);
 
     let rtTimer: ReturnType<typeof setTimeout> | null = null;
     const scheduleSilentReload = (delayMs = 200) => {
@@ -487,6 +526,7 @@ export default function OrderBills({
     return () => {
       if (rtTimer) clearTimeout(rtTimer);
       window.removeEventListener('transportPhonesUpdated', onTpUpdated);
+      window.removeEventListener('shop_profile_updated', onShopProfileUpdated);
       window.removeEventListener('local_order_updated', onLocalOrderUpdated);
       if (channel) supabase.removeChannel(channel);
     };
@@ -655,7 +695,7 @@ export default function OrderBills({
   };
 
   const handleCopyShippingLink = (order: BillOrder) => {
-    const link = getCustomerShippingLink(order.id, order.public_token);
+    const link = getCustomerShippingLink(order.id, order.public_token, shopSlug);
     if (!link) return;
     const textToCopy = `🔗 ລິ້ງຕື່ມຂໍ້ມູນທີ່ຢູ່ຈັດສົ່ງ:\n${link}`;
     void copyToClipboard(textToCopy);

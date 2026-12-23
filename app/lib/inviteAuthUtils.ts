@@ -7,9 +7,12 @@ export interface ShopInviteSummary {
   note: string;
   allowStorefront: boolean;
   allowChatRoom: boolean;
+  allowStockCatalog?: boolean;
   dbLimitMb: number;
   imgLimitMb: number;
   excessFeeLak: number;
+  monthlyOrderLimit?: number;
+  monthlyPriceLak?: number;
   status: 'pending' | 'used' | 'revoked' | 'expired';
   expiresAt: string;
   usedByEmail: string;
@@ -109,7 +112,7 @@ export function buildInviteRegistrationUrl(baseUrl: string, token: string): stri
   const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
   const cleanToken = String(token || '').trim();
   if (!cleanBase || !cleanToken) return '';
-  return `${cleanBase}/register?invite=${encodeURIComponent(cleanToken)}`;
+  return `${cleanBase}/r/${encodeURIComponent(cleanToken)}`;
 }
 
 export function buildInviteShareMessage(params: {

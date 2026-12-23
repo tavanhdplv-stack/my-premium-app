@@ -457,9 +457,13 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (typeof window !== 'undefined' && currentUser) {
-      const isNamfon = currentUser.shopSlug === 'namfon' || currentUser.phone === '2055796816';
-      const formatted = isNamfon ? '020 5579 6816' : formatPhoneWithZero(currentUser.phone);
-      localStorage.setItem('shopPhone', formatted);
+      const isNamfon = currentUser.shopSlug === 'namfon' || (!currentUser.isStaff && currentUser.phone === '2055796816');
+      const ownerPhoneRaw = currentUser.isStaff ? (currentUser.ownerPhone || '') : currentUser.phone;
+      if (isNamfon) {
+        localStorage.setItem('shopPhone', '020 5579 6816');
+      } else if (ownerPhoneRaw) {
+        localStorage.setItem('shopPhone', formatPhoneWithZero(ownerPhoneRaw));
+      }
       if (currentUser.shopName) localStorage.setItem('shopName', currentUser.shopName);
       if (currentUser.shopSlug) localStorage.setItem('shopSlug', currentUser.shopSlug);
       if (!isSuperAdminOrigin) {
@@ -467,6 +471,35 @@ export default function DashboardPage() {
       }
     }
   }, [currentUser, isSuperAdminOrigin]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleShopProfileUpdated = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          shopSlug?: string;
+          phone?: string;
+          shopPhone?: string;
+          shopName?: string;
+        }>
+      ).detail;
+      if (!detail) return;
+      setCurrentUser((prev) => {
+        if (!prev) return prev;
+        if (detail.shopSlug && prev.shopSlug && detail.shopSlug.toLowerCase() !== prev.shopSlug.toLowerCase()) {
+          return prev;
+        }
+        const nextPhone = !prev.isStaff && detail.phone ? detail.phone : prev.phone;
+        const nextName = detail.shopName ? detail.shopName : prev.shopName;
+        if (nextPhone === prev.phone && nextName === prev.shopName) return prev;
+        return { ...prev, phone: nextPhone, shopName: nextName };
+      });
+    };
+    window.addEventListener('shop_profile_updated', handleShopProfileUpdated);
+    return () => {
+      window.removeEventListener('shop_profile_updated', handleShopProfileUpdated);
+    };
+  }, []);
 
   const activeSlug =
     currentUser?.shopSlug ||
@@ -1688,6 +1721,7 @@ export default function DashboardPage() {
             style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 120px)' }}
           >
             <OrderHome
+              currentUser={currentUser}
               onNavigate={(tab, search, filter) => handleTabChange(tab as TabType, search, filter)}
               orderCount={orderCount}
               pendingNotify={globalPendingNotifyCount}
@@ -1874,6 +1908,9 @@ export default function DashboardPage() {
                       isActive={activeTab === 'settings'}
                       onBackHome={() => handleTabChange('home')}
                       onEditOrder={handleEditOrder}
+                      onAccountUpdated={(patch) =>
+                        setCurrentUser((prev) => (prev ? { ...prev, ...patch } : prev))
+                      }
                     />
                   </div>
                 )}

@@ -13,15 +13,15 @@ describe('Customer order links, item locking, and checkout resilience', () => {
   it('generates token-scoped shipping and order-items links', () => {
     assert.equal(
       getCustomerShippingLink('ORD-1', 'tok_abc'),
-      'namfon-shop.firebaseapp.com/shipping?id=ORD-1&token=tok_abc'
+      'lao-preoder-shop.pages.dev/shipping?id=ORD-1&token=tok_abc'
     );
     assert.equal(
       getCustomerOrderItemsLink('ORD-1', 'tok_abc'),
-      'namfon-shop.firebaseapp.com/order-items?id=ORD-1&token=tok_abc'
+      'lao-preoder-shop.pages.dev/order-items?id=ORD-1&token=tok_abc'
     );
     assert.equal(
       getCustomerShippingLink('ORD-1'),
-      'namfon-shop.firebaseapp.com/shipping?id=ORD-1'
+      'lao-preoder-shop.pages.dev/shipping?id=ORD-1'
     );
   });
 
@@ -197,7 +197,7 @@ describe('Customer order links, item locking, and checkout resilience', () => {
         '⛔️ຄ້າງຈ່າຍ:10,000',
         '-----------------------------',
         '🔗 ລິ້ງຕື່ມຂໍ້ມູນທີ່ຢູ່ຈັດສົ່ງ:',
-        'namfon-shop.firebaseapp.com/shipping?id=1e908849-7845-424f-805d-c2b7c3e8be89',
+        'lao-preoder-shop.pages.dev/shipping?id=1e908849-7845-424f-805d-c2b7c3e8be89',
       ].join('\n')
     );
 
@@ -219,7 +219,7 @@ describe('Customer order links, item locking, and checkout resilience', () => {
     assert.match(complexMsg, /⛔️ຄ້າງຈ່າຍ:45,000/);
     assert.match(
       complexMsg,
-      /namfon-shop\.firebaseapp\.com\/shipping\?id=884a12bc-0000-0000-0000-000000000001&token=tok_xyz/
+      /lao-preoder-shop\.pages\.dev\/shipping\?id=884a12bc-0000-0000-0000-000000000001&token=tok_xyz/
     );
   });
 

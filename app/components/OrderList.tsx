@@ -740,18 +740,19 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
     return 'ຮ້ານ ນໍ້າຝົນ';
   });
   const [shopPhone,   setShopPhone]   = useState(() => {
-    if (currentUser?.phone) {
-      const isNamfon = currentUser.shopSlug === 'namfon' || currentUser.phone === '2055796816';
-      return isNamfon ? '020 5579 6816' : formatPhoneWithZero(currentUser.phone);
+    if (currentUser) {
+      const isNamfon = currentUser.shopSlug === 'namfon' || (!currentUser.isStaff && currentUser.phone === '2055796816');
+      const ownerPhone = currentUser.isStaff ? (currentUser.ownerPhone || '') : (currentUser.phone || '');
+      return isNamfon ? '020 5579 6816' : formatPhoneWithZero(ownerPhone);
     }
     if (typeof window !== 'undefined') {
       const localSlug = (localStorage.getItem('shopSlug') || 'namfon').toLowerCase();
       const isNamfon = localSlug === 'namfon' || localSlug === '2055796816';
       const p = localStorage.getItem('shopPhone');
       if (isNamfon) return (p && !p.includes('59234594')) ? p : '020 5579 6816';
-      return p || '';
+      return (p && !p.includes('5579 6816') && !p.includes('55796816')) ? formatPhoneWithZero(p) : '';
     }
-    return '020 5579 6816';
+    return '';
   });
   const [transportPhones, setTransportPhones] = useState<TransportPhones>(() =>
     getLocalTransportPhones(currentUser?.shopSlug)
@@ -873,14 +874,16 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
       setShopName(name);
 
       let phone = '';
-      if (currentUser?.phone) {
-        phone = isNamfon ? '020 5579 6816' : formatPhoneWithZero(currentUser.phone);
-      } else {
+      if (currentUser) {
+        const ownerPhone = currentUser.isStaff ? (currentUser.ownerPhone || '') : (currentUser.phone || '');
+        phone = isNamfon ? '020 5579 6816' : formatPhoneWithZero(ownerPhone);
+      }
+      if (!phone) {
         const localPhone = localStorage.getItem('shopPhone');
         if (isNamfon) {
           phone = (localPhone && !localPhone.includes('59234594')) ? localPhone : '020 5579 6816';
         } else {
-          phone = (localPhone && !localPhone.includes('5579 6816') && !localPhone.includes('55796816')) ? localPhone : '';
+          phone = (localPhone && !localPhone.includes('5579 6816') && !localPhone.includes('55796816')) ? formatPhoneWithZero(localPhone) : '';
         }
       }
       setShopPhone(phone);
@@ -934,8 +937,26 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
           setArrivedNotifyTemplates(getStoredArrivedNotifyTemplates(localSlug));
         }
       };
+      const handleShopProfileUpdated = (ev: Event) => {
+        const detail = (
+          ev as CustomEvent<{ shopSlug?: string; phone?: string; shopPhone?: string; shopName?: string }>
+        ).detail;
+        if (!detail) return;
+        if (detail.shopSlug && detail.shopSlug.toLowerCase() !== localSlug) return;
+        const nextPhoneRaw = detail.shopPhone || detail.phone || '';
+        if (nextPhoneRaw) {
+          const digits = nextPhoneRaw.replace(/\D/g, '');
+          if (isNamfon || (digits !== '2055796816' && digits !== '02055796816' && digits !== '8562055796816')) {
+            setShopPhone(formatPhoneWithZero(nextPhoneRaw));
+          }
+        }
+        if (typeof detail.shopName === 'string' && detail.shopName.trim()) {
+          setShopName(detail.shopName.trim());
+        }
+      };
       window.addEventListener('transportPhonesUpdated', handleTransportPhonesUpdated);
       window.addEventListener('arrived_notify_templates_updated', handleArrivedTemplatesUpdated);
+      window.addEventListener('shop_profile_updated', handleShopProfileUpdated);
 
       try {
         const storedHighlights = localStorage.getItem('highlightedOrders');
@@ -948,6 +969,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
       return () => {
         window.removeEventListener('transportPhonesUpdated', handleTransportPhonesUpdated);
         window.removeEventListener('arrived_notify_templates_updated', handleArrivedTemplatesUpdated);
+        window.removeEventListener('shop_profile_updated', handleShopProfileUpdated);
       };
     }
   }, [currentUser]);
@@ -2302,7 +2324,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
           ? 0
           : Math.max(0, totalSalesVal - depVal);
 
-      const shippingLink = getCustomerShippingLink(order.id, order.public_token);
+      const shippingLink = getCustomerShippingLink(order.id, order.public_token, order.shop_id);
       const msg = formatArrivedNotifyMessage(chosenTemplate, order, {
         shopName,
         shopPhone,
@@ -3289,7 +3311,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
 
   const handleCopyOrderItemsLink = useCallback(async (orderId: string) => {
     const order = ordersRef.current.find((o) => o.id === orderId);
-    const link = getCustomerOrderItemsLink(orderId, order?.public_token);
+    const link = getCustomerOrderItemsLink(orderId, order?.public_token, order?.shop_id);
     if (!link) return;
     if (order && CLOSED_ORDER_STATUSES.has((order.status || '').trim())) {
       setToast({ msg: `ບິນນີ້ຢູ່ສະຖານະ "${order.status}" ບໍ່ສາມາດເປີດສິດເພີ່ມສິນຄ້າໄດ້`, type: 'error' });
@@ -4647,16 +4669,25 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
                           onClick={(e) => handleCopyCustomerName(e, order.id, displayCustomerName)}
                           className="min-w-0 flex-1 py-1.5 cursor-pointer select-none"
                         >
-                          <div className="flex items-center gap-1 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
                             <p
                               className={`text-[14px] font-bold text-slate-900 dark:text-white leading-[1.45] ${
-                                expandedCustomerIds[order.id] ? 'break-words whitespace-normal' : 'truncate max-w-full'
+                                expandedCustomerIds[order.id] ? 'break-words whitespace-normal' : 'truncate min-w-0'
                               }`}
                             >
                               {displayCustomerName || '—'}
                             </p>
                             {copiedNameId === order.id && (
                               <span className="text-[10px] text-teal-600 font-black shrink-0">✓</span>
+                            )}
+                            {showArrivedTime && (
+                              <span
+                                className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-rose-600 dark:text-rose-300 shrink-0 whitespace-nowrap tabular-nums"
+                                title={`ສິນຄ້າມາຮອດແລ້ວ ${arrivedTimeStr}`}
+                              >
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                                <span>{arrivedTimeStr}</span>
+                              </span>
                             )}
                           </div>
                         </div>
@@ -4703,7 +4734,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
                     {/* Order index, contact, date and optional staff / delivery information wrap independently. */}
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400">
                       <span className="inline-flex items-center justify-center rounded-md bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10.5px] font-extrabold text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700/80 whitespace-nowrap">
-                        #{idx + 1}
+                        {idx + 1}
                       </span>
                       {normPhone && (
                         <button
@@ -4719,15 +4750,6 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
                         {normPhone && <span className="mr-1.5 opacity-60">·</span>}
                         {formatDate(order.created_at)}
                       </span>
-                      {showArrivedTime && (
-                        <span
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-300 shrink-0 whitespace-nowrap"
-                          title={`ສິນຄ້າມາຮອດແລ້ວ ${arrivedTimeStr}`}
-                        >
-                          <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                          <span>{arrivedTimeStr}</span>
-                        </span>
-                      )}
                       {normCustPhone && normCustPhone !== normPhone && (
                         <button
                           type="button"

@@ -38,12 +38,12 @@ test('siteUrls and customer links respect NEXT_PUBLIC_STOREFRONT_URL and NEXT_PU
     delete process.env.NEXT_PUBLIC_STOREFRONT_URL;
     delete process.env.NEXT_PUBLIC_ADMIN_URL;
 
-    assert.equal(getStorefrontBaseUrl(), 'https://namfon-shop.firebaseapp.com');
-    assert.equal(getStorefrontDisplayHost(), 'namfon-shop.firebaseapp.com');
-    assert.equal(getAdminBaseUrl(), 'https://myshop-preorder.firebaseapp.com');
+    assert.equal(getStorefrontBaseUrl(), 'https://lao-preoder-shop.pages.dev');
+    assert.equal(getStorefrontDisplayHost(), 'lao-preoder-shop.pages.dev');
+    assert.equal(getAdminBaseUrl(), 'https://lao-preoder.pages.dev');
     assert.equal(
       getCustomerShippingLink('ord-123'),
-      'namfon-shop.firebaseapp.com/shipping?id=ord-123'
+      'lao-preoder-shop.pages.dev/shipping?id=ord-123'
     );
 
     process.env.NEXT_PUBLIC_STOREFRONT_URL = 'https://myshop-store.pages.dev/';

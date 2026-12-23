@@ -17,6 +17,7 @@ import {
   DEFAULT_ARRIVED_NOTIFY_TEMPLATES,
   formatArrivedNotifyMessage,
 } from '@/app/lib/notifyUtils';
+import { getCustomerShippingLink } from '@/app/lib/orderLinkUtils';
 import { inputCls, lbl, SettingSection } from './orderSettingsUi';
 import type { OrderSettingsCtx } from './useOrderSettingsState';
 
@@ -24,6 +25,7 @@ export function SettingsNotificationsTab({ ctx }: { ctx: OrderSettingsCtx }) {
   const {
     activeTab,
     shopName,
+    shopSlug,
     notifyDelay,
     setNotifyDelay,
     maxNotifyRounds,
@@ -196,9 +198,9 @@ export function SettingsNotificationsTab({ ctx }: { ctx: OrderSettingsCtx }) {
                   items: [{ name: 'ຜ້າຫົ່ມ', qty: 1, price: 99000, status: 'ເຄື່ອງມາຮອດແລ້ວ' }],
                 },
                 {
-                  shopName: shopName || 'ຮ້ານ ນໍ້າຝົນ',
+                  shopName: shopName || 'ຮ້ານຄ້າ',
                   remaining: 79000,
-                  shippingLink: 'namfon-shop.firebaseapp.com/shipping?id=DEMO8899',
+                  shippingLink: getCustomerShippingLink('DEMO8899', 'a1b2c3d4e5f60718293a4b5c6d7e8f90', shopSlug),
                 }
               )
             : '💭 (ຍັງບໍ່ມີເນື້ອຫາຂໍ້ຄວາມ — ກະລຸນາພິມຂໍ້ຄວາມແຈ້ງເຕືອນ)';

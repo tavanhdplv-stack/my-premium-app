@@ -2,6 +2,7 @@ import { supabase } from '@/app/lib/supabase';
 import { fetchWithTimeout } from '@/app/lib/fetchWithTimeout';
 import { getCurrentShopSlug } from '@/app/lib/shopFilter';
 import { getActiveSessionJwt } from '@/app/lib/sessionToken';
+import { extractShortCodeFromPathname } from '@/app/lib/shortLinkUtils';
 
 /**
  * Fast, 100% reliable client-side canvas compression for mobile & desktop.
@@ -111,6 +112,7 @@ function getPublicUploadContext(shopSlugFallback: string): {
   purpose: 'shipping_slip' | 'order_items' | 'storefront_checkout';
   orderId?: string;
   token?: string;
+  shortCode?: string;
   shopId: string;
 } {
   if (typeof window === 'undefined') {
@@ -120,14 +122,17 @@ function getPublicUploadContext(shopSlugFallback: string): {
   const params = new URLSearchParams(window.location?.search || '');
   const orderId = (params.get('id') || params.get('orderId') || '').trim() || undefined;
   const token = (params.get('token') || '').trim() || undefined;
+  const queryShortCode = (params.get('c') || '').trim() || undefined;
   const urlShop = (params.get('shop') || '').trim().toLowerCase();
   const shopId = (urlShop || shopSlugFallback || 'namfon').replace(/[^a-z0-9_-]/g, '') || 'namfon';
 
-  if (pathname.startsWith('/shipping')) {
-    return { purpose: 'shipping_slip', orderId, token, shopId };
+  const shortShippingCode = extractShortCodeFromPathname(pathname, 's') || undefined;
+  if (pathname.startsWith('/shipping') || shortShippingCode) {
+    return { purpose: 'shipping_slip', orderId, token, shortCode: queryShortCode || shortShippingCode, shopId };
   }
-  if (pathname.startsWith('/order-items')) {
-    return { purpose: 'order_items', orderId, token, shopId };
+  const shortItemsCode = extractShortCodeFromPathname(pathname, 'i') || undefined;
+  if (pathname.startsWith('/order-items') || shortItemsCode) {
+    return { purpose: 'order_items', orderId, token, shortCode: queryShortCode || shortItemsCode, shopId };
   }
   return { purpose: 'storefront_checkout', shopId };
 }
@@ -138,7 +143,7 @@ async function fetchPublicUploadTicket(
 ): Promise<string | null> {
   if (!SUPABASE_URL_PUBLIC) return null;
   const ctx = getPublicUploadContext(shopSlugFallback);
-  const cacheKey = `${ctx.purpose}|${ctx.orderId || ''}|${ctx.shopId}`;
+  const cacheKey = `${ctx.purpose}|${ctx.orderId || ctx.shortCode || ''}|${ctx.shopId}`;
   const now = Date.now();
   if (!forceRefresh) {
     const cached = publicTicketCache.get(cacheKey);
@@ -161,6 +166,7 @@ async function fetchPublicUploadTicket(
           purpose: ctx.purpose,
           ...(ctx.orderId ? { orderId: ctx.orderId } : {}),
           ...(ctx.token ? { token: ctx.token } : {}),
+          ...(ctx.shortCode ? { shortCode: ctx.shortCode } : {}),
           shopId: ctx.shopId,
         }),
       },
@@ -185,7 +191,9 @@ function isPublicCustomerRoute(): boolean {
   return (
     pathname.startsWith('/storefront') ||
     pathname.startsWith('/shipping') ||
-    pathname.startsWith('/order-items')
+    pathname.startsWith('/order-items') ||
+    pathname.startsWith('/s/') ||
+    pathname.startsWith('/i/')
   );
 }
 const R2_PUBLIC_HOST = 'pub-1888cf4e11cb486781c3f90e3a3f38a3.r2.dev';

@@ -21,7 +21,8 @@ import {
   subscribeToStorefrontRealtime,
 } from '@/app/storefront/storeData';
 import { getCurrentShopSlug } from '@/app/lib/shopFilter';
-import { getAdminBaseUrl, getStorefrontShopUrl } from '@/app/lib/siteUrls';
+import { getShopStorefrontUrl } from '@/app/lib/orderLinkUtils';
+import { getAdminBaseUrl } from '@/app/lib/siteUrls';
 import { uploadImageDirect, compressImageToDataUrl, deleteImagesByUrls } from '@/app/lib/uploadImage';
 import Swal from 'sweetalert2';
 
@@ -210,7 +211,7 @@ export function useStorefrontManagerState({
   }, [shopSlug]);
 
   const safeStoreSlug = (shopSlug || 'namfon').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'namfon';
-  const storeUrl = getStorefrontShopUrl(safeStoreSlug);
+  const storeUrl = getShopStorefrontUrl(safeStoreSlug);
 
   const escapeHtml = (str: string) =>
     str

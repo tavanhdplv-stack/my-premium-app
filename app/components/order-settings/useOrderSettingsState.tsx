@@ -18,10 +18,11 @@ import { TransportPhones, getLocalTransportPhones, saveLocalTransportPhones } fr
 import { uploadImageDirect, deleteImageByUrl } from '@/app/lib/uploadImage';
 import { useTheme } from '@/app/components/ThemeProvider';
 import { fetchStaffRoster } from '@/app/lib/staffUtils';
-import { wasPopHandledByBackStack } from '@/app/lib/backStack';
+import { wasPopHandledByBackStack, useBackButton } from '@/app/lib/backStack';
 import {
   SESSION_KEY,
   UserAccount,
+  cleanPhoneNumber,
   changeUserPin,
   changeUserPhone,
   isShopSlugTaken,
@@ -30,6 +31,7 @@ import {
   adminResetShopPin,
   adminToggleShopStorefront,
   adminToggleShopChat,
+  adminToggleShopStockCatalog,
   adminUpdateShopQuota,
   deleteShopAccount,
   isStorefrontAllowedForShop,
@@ -43,7 +45,9 @@ import {
   saveStoredArrivedNotifyTemplates,
 } from '@/app/lib/notifyUtils';
 import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
-import { getAdminBaseUrl, getStorefrontShopUrl } from '@/app/lib/siteUrls';
+import { getShopStorefrontUrl } from '@/app/lib/orderLinkUtils';
+import { getAdminBaseUrl } from '@/app/lib/siteUrls';
+import { estimateStorageFromOrderLimit } from '@/app/lib/monthlyPlanUtils';
 import { CategoryTab } from './orderSettingsUi';
 
 export interface OrderSettingsProps {
@@ -51,6 +55,7 @@ export interface OrderSettingsProps {
   isActive?: boolean;
   onBackHome?: () => void;
   onEditOrder?: (orderId: string) => void;
+  onAccountUpdated?: (patch: Partial<UserAccount>) => void;
 }
 
 export function useOrderSettingsState({
@@ -58,6 +63,7 @@ export function useOrderSettingsState({
   isActive = true,
   onBackHome,
   onEditOrder,
+  onAccountUpdated,
 }: OrderSettingsProps = {}) {
   const { appZoom, setAppZoom, setTheme } = useTheme();
   const isStaffSession = Boolean(currentUser?.isStaff);
@@ -97,14 +103,6 @@ export function useOrderSettingsState({
     return true;
   });
   const [togglingOtherServices, setTogglingOtherServices] = useState(false);
-  const [showHomeFinance, setShowHomeFinance] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const slug = (getCurrentShopSlug() || 'namfon').toLowerCase();
-      return localStorage.getItem(`showHomeFinance_${slug}`) !== 'false';
-    }
-    return true;
-  });
-  const [togglingHomeFinance, setTogglingHomeFinance] = useState(false);
   const [notifyDelay, setNotifyDelay] = useState('0');
   const [maxNotifyRounds, setMaxNotifyRounds] = useState<number>(3);
   const [notifyTemplates, setNotifyTemplates] = useState<string[]>([...DEFAULT_NOTIFY_TEMPLATES]);
@@ -162,6 +160,8 @@ export function useOrderSettingsState({
   const [newShopDbLimitMb, setNewShopDbLimitMb] = useState('50');
   const [newShopImgLimitMb, setNewShopImgLimitMb] = useState('100');
   const [newShopExcessFeeLak, setNewShopExcessFeeLak] = useState('50000');
+  const [newShopOrderLimit, setNewShopOrderLimit] = useState('200');
+  const [newShopMonthlyPrice, setNewShopMonthlyPrice] = useState('120000');
   const [showNewShopPin, setShowNewShopPin] = useState(true);
   const [creatingShop, setCreatingShop] = useState(false);
   const [createdShopResult, setCreatedShopResult] = useState<{
@@ -173,6 +173,8 @@ export function useOrderSettingsState({
     dbLimitMb: number;
     imgLimitMb: number;
     excessFeeLak: number;
+    monthlyOrderLimit: number;
+    monthlyPriceLak: number;
   } | null>(null);
   const [copiedNewCredentials, setCopiedNewCredentials] = useState(false);
   const [resetPinTarget, setResetPinTarget] = useState<UserAccount | null>(null);
@@ -180,12 +182,46 @@ export function useOrderSettingsState({
   const [resettingPin, setResettingPin] = useState(false);
   const [togglingStorefrontPhone, setTogglingStorefrontPhone] = useState<string | null>(null);
   const [togglingChatPhone, setTogglingChatPhone] = useState<string | null>(null);
+  const [togglingStockCatalogPhone, setTogglingStockCatalogPhone] = useState<string | null>(null);
   const [newShopAllowChat, setNewShopAllowChat] = useState(false);
   const [quotaEditTarget, setQuotaEditTarget] = useState<UserAccount | null>(null);
   const [editDbLimitMb, setEditDbLimitMb] = useState('50');
   const [editImgLimitMb, setEditImgLimitMb] = useState('100');
   const [editExcessFeeLak, setEditExcessFeeLak] = useState('50000');
+  const [editMonthlyOrderLimit, setEditMonthlyOrderLimit] = useState('0');
+  const [editMonthlyPriceLak, setEditMonthlyPriceLak] = useState('0');
   const [savingQuota, setSavingQuota] = useState(false);
+  const [selectedShopPhone, setSelectedShopPhone] = useState<string | null>(null);
+
+  const selectedShop = selectedShopPhone
+    ? allShops.find((s) => s.phone === selectedShopPhone) || null
+    : null;
+
+  const openShopDetail = (acc: UserAccount) => {
+    setSelectedShopPhone(acc.phone);
+    setQuotaEditTarget(acc);
+    setEditDbLimitMb(String(acc.dbLimitMb || 50));
+    setEditImgLimitMb(String(acc.imgLimitMb || 100));
+    setEditExcessFeeLak(String(acc.excessFeeLak ?? 50000));
+    setEditMonthlyOrderLimit(String(acc.monthlyOrderLimit ?? 0));
+    setEditMonthlyPriceLak(String(acc.monthlyPriceLak ?? 0));
+    setResetPinTarget(acc);
+    setResetPinValue('');
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const closeShopDetail = () => {
+    setSelectedShopPhone(null);
+    setQuotaEditTarget(null);
+    setResetPinTarget(null);
+    setResetPinValue('');
+  };
+
+  useBackButton(activeTab === 'shops' && Boolean(selectedShopPhone), () => {
+    closeShopDetail();
+  });
 
   // ── Server Storage Remaining & Impact Calculator ──
   const [serverRemaining, setServerRemaining] = useState({
@@ -284,6 +320,9 @@ export function useOrderSettingsState({
   };
 
   useEffect(() => {
+    if (activeTab !== 'shops' && selectedShopPhone) {
+      closeShopDetail();
+    }
     if (isStaffSession && activeTab !== 'hub' && activeTab !== 'general') {
       setActiveTab('hub');
       return;
@@ -307,15 +346,20 @@ export function useOrderSettingsState({
     setCreatingShop(true);
     setCreatedShopResult(null);
     try {
+      const orderLimit = Math.max(0, Math.round(Number(newShopOrderLimit) || 0));
+      const monthlyPrice = Math.max(0, Number(newShopMonthlyPrice) || 0);
+      const autoStorage = estimateStorageFromOrderLimit(orderLimit);
       const res = await createNewShopAccount({
         phone: newShopPhone,
         pin: newShopPin,
         shopName: newShopName,
         shopSlug: newShopSlug,
         allowStorefront: newShopAllowStorefront,
-        dbLimitMb: Number(newShopDbLimitMb) || 50,
-        imgLimitMb: Number(newShopImgLimitMb) || 100,
-        excessFeeLak: Number(newShopExcessFeeLak) || 0,
+        dbLimitMb: autoStorage.dbLimitMb,
+        imgLimitMb: autoStorage.imgLimitMb,
+        excessFeeLak: monthlyPrice,
+        monthlyOrderLimit: orderLimit,
+        monthlyPriceLak: monthlyPrice,
       });
 
       if (!res.success || !res.account) {
@@ -329,9 +373,11 @@ export function useOrderSettingsState({
         phone: res.account.phone,
         pin: newShopPin.replace(/\D/g, ''),
         allowStorefront: Boolean(res.account.allowStorefront),
-        dbLimitMb: res.account.dbLimitMb || 50,
-        imgLimitMb: res.account.imgLimitMb || 100,
-        excessFeeLak: res.account.excessFeeLak ?? 50000,
+        dbLimitMb: res.account.dbLimitMb || autoStorage.dbLimitMb,
+        imgLimitMb: res.account.imgLimitMb || autoStorage.imgLimitMb,
+        excessFeeLak: res.account.excessFeeLak ?? monthlyPrice,
+        monthlyOrderLimit: res.account.monthlyOrderLimit ?? orderLimit,
+        monthlyPriceLak: res.account.monthlyPriceLak ?? monthlyPrice,
       });
       setNewShopName('');
       setNewShopSlug('');
@@ -341,6 +387,8 @@ export function useOrderSettingsState({
       setNewShopDbLimitMb('50');
       setNewShopImgLimitMb('100');
       setNewShopExcessFeeLak('50000');
+      setNewShopOrderLimit('200');
+      setNewShopMonthlyPrice('120000');
       showToast('success', res.message);
       await fetchAllShops();
     } catch (err: any) {
@@ -352,18 +400,24 @@ export function useOrderSettingsState({
 
   const handleSaveShopQuotaSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!quotaEditTarget) return;
+    const target = selectedShop || quotaEditTarget;
+    if (!target) return;
     setSavingQuota(true);
     try {
+      const orderLimit = Math.max(0, Math.round(Number(editMonthlyOrderLimit) || 0));
+      const monthlyPrice = Math.max(0, Number(editMonthlyPriceLak) || 0);
+      const autoStorage = estimateStorageFromOrderLimit(orderLimit);
       const res = await adminUpdateShopQuota({
-        targetPhoneRaw: quotaEditTarget.phone,
-        dbLimitMb: Number(editDbLimitMb) || 50,
-        imgLimitMb: Number(editImgLimitMb) || 100,
-        excessFeeLak: Number(editExcessFeeLak) || 0,
+        targetPhoneRaw: target.phone,
+        dbLimitMb: autoStorage.dbLimitMb,
+        imgLimitMb: autoStorage.imgLimitMb,
+        excessFeeLak: monthlyPrice,
+        monthlyOrderLimit: orderLimit,
+        monthlyPriceLak: monthlyPrice,
       });
       if (res.success) {
         showToast('success', res.message);
-        setQuotaEditTarget(null);
+        if (!selectedShop) setQuotaEditTarget(null);
         await fetchAllShops();
       } else {
         showToast('error', res.message);
@@ -373,18 +427,21 @@ export function useOrderSettingsState({
     }
   };
 
-  const handleResetShopPinSubmit = async (e: React.FormEvent) => {
+  const handleResetShopPinSubmit = async (e: React.FormEvent): Promise<boolean> => {
     e.preventDefault();
-    if (!resetPinTarget) return;
+    const target = selectedShop || resetPinTarget;
+    if (!target) return false;
     setResettingPin(true);
     try {
-      const res = await adminResetShopPin(resetPinTarget.phone, resetPinValue);
+      const res = await adminResetShopPin(target.phone, resetPinValue);
       if (res.success) {
         showToast('success', res.message);
-        setResetPinTarget(null);
+        if (!selectedShop) setResetPinTarget(null);
         setResetPinValue('');
+        return true;
       } else {
         showToast('error', res.message);
+        return false;
       }
     } finally {
       setResettingPin(false);
@@ -402,6 +459,9 @@ export function useOrderSettingsState({
     const res = await deleteShopAccount(acc.phone);
     if (res.success) {
       showToast('success', res.message);
+      if (selectedShopPhone === acc.phone) {
+        closeShopDetail();
+      }
       fetchAllShops();
     } else {
       showToast('error', res.message);
@@ -430,6 +490,29 @@ export function useOrderSettingsState({
       }
     } finally {
       setTogglingChatPhone(null);
+    }
+  };
+
+  const handleToggleShopStockCatalog = async (acc: UserAccount) => {
+    if (acc.shopSlug === 'namfon' || acc.phone === '2055796816') {
+      showToast('error', 'ຮ້ານຄ້າຫຼັກເປີດໃຊ້ລິ້ງສິນຄ້າໃນສາງຢູ່ສະເໝີ');
+      return;
+    }
+    const nextAllow = !acc.allowStockCatalog;
+    setTogglingStockCatalogPhone(acc.phone);
+    try {
+      const res = await adminToggleShopStockCatalog(acc.phone, nextAllow);
+      if (res.success) {
+        showToast('success', res.message);
+        if (acc.shopSlug === shopSlug && typeof window !== 'undefined') {
+          localStorage.setItem('allowStockCatalog', String(nextAllow));
+        }
+        await fetchAllShops();
+      } else {
+        showToast('error', res.message);
+      }
+    } finally {
+      setTogglingStockCatalogPhone(null);
     }
   };
 
@@ -475,6 +558,10 @@ export function useOrderSettingsState({
       targetAcc.shopSlug === 'namfon' || targetAcc.phone === '2055796816'
         ? true
         : targetAcc.allowChatRoom === true;
+    const isAllowedStockCatalog =
+      targetAcc.shopSlug === 'namfon' || targetAcc.phone === '2055796816'
+        ? true
+        : targetAcc.allowStockCatalog === true;
     const isOriginAdmin =
       shopSlug === 'namfon' ||
       cleanActivePhone === '2055796816' ||
@@ -486,6 +573,7 @@ export function useOrderSettingsState({
       shopSlug: targetAcc.shopSlug,
       allowStorefront: isAllowedSf,
       allowChatRoom: isAllowedChat,
+      allowStockCatalog: isAllowedStockCatalog,
       ...(isOriginAdmin ? { superAdminOriginPhone: '2055796816' } : {}),
       ts: Date.now(),
     };
@@ -505,6 +593,7 @@ export function useOrderSettingsState({
     localStorage.setItem('shopSlug', targetAcc.shopSlug);
     localStorage.setItem('allowStorefront', String(isAllowedSf));
     localStorage.setItem('allowChatRoom', String(isAllowedChat));
+    localStorage.setItem('allowStockCatalog', String(isAllowedStockCatalog));
     localStorage.removeItem('shopLogo');
     window.location.reload();
   };
@@ -560,7 +649,40 @@ export function useOrderSettingsState({
     try {
       const res = await changeUserPhone(currentPhone, newPhoneInput, phonePinVerify);
       if (res.success) {
-        setCurrentPhone(res.updatedAccount?.phone || newPhoneInput);
+        const nextPhoneRaw = cleanPhoneNumber(res.updatedAccount?.phone || newPhoneInput);
+        const nextPhoneFormatted = formatPhoneWithZero(nextPhoneRaw);
+        const targetSlug = authenticatedShopSlug || shopSlug || 'namfon';
+        setCurrentPhone(nextPhoneFormatted || nextPhoneRaw);
+        if (nextPhoneFormatted) {
+          setShopPhone(nextPhoneFormatted);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('shopPhone', nextPhoneFormatted);
+            window.dispatchEvent(
+              new CustomEvent('shop_profile_updated', {
+                detail: {
+                  shopSlug: targetSlug,
+                  phone: nextPhoneRaw,
+                  shopPhone: nextPhoneFormatted,
+                },
+              })
+            );
+          }
+        }
+        onAccountUpdated?.({ phone: nextPhoneRaw });
+
+        // Belt-and-suspenders sync to per-shop settings note & storefront_settings
+        try {
+          await saveShopSystemSettingsPatch({ shopPhone: nextPhoneFormatted || nextPhoneRaw });
+          if (supabaseStorefront && nextPhoneFormatted) {
+            const isNamfon = targetSlug === 'namfon' || targetSlug === '2055796816';
+            const syncIds = isNamfon ? ['namfon', '2055796816', 'main_settings'] : [targetSlug];
+            await supabaseStorefront
+              .from('storefront_settings')
+              .update({ shop_phone: nextPhoneFormatted, updated_at: new Date().toISOString() })
+              .in('id', syncIds);
+          }
+        } catch {}
+
         setSecurityMessage({ type: 'success', text: res.message });
         showToast('success', res.message);
         setNewPhoneInput('');
@@ -667,37 +789,46 @@ export function useOrderSettingsState({
         } else {
           setShowOtherServices(true);
         }
-        if (settings.showHomeFinance !== undefined) {
-          const val = settings.showHomeFinance !== false;
-          setShowHomeFinance(val);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem(`showHomeFinance_${resolvedSlugForDisplay}`, String(val));
-          }
-        } else if (typeof window !== 'undefined' && localStorage.getItem(`showHomeFinance_${resolvedSlugForDisplay}`) !== null) {
-          setShowHomeFinance(localStorage.getItem(`showHomeFinance_${resolvedSlugForDisplay}`) !== 'false');
-        } else {
-          setShowHomeFinance(true);
-        }
 
         if (settings.shopName) {
           setShopName(settings.shopName);
           if (typeof window !== 'undefined') localStorage.setItem('shopName', settings.shopName);
         }
-        if (settings.shopPhone) {
+        // Authoritative account phone (from currentUser.phone) must NEVER be overwritten by stale notes
+        const authoritativeOwnerPhone = !isStaffSession && currentUser?.phone
+          ? (isNamfonShop ? '020 5579 6816' : formatPhoneWithZero(currentUser.phone))
+          : '';
+        if (authoritativeOwnerPhone) {
+          setShopPhone(authoritativeOwnerPhone);
+          setCurrentPhone(authoritativeOwnerPhone);
+          if (typeof window !== 'undefined') localStorage.setItem('shopPhone', authoritativeOwnerPhone);
+          // Auto-heal stale notes.shopPhone in background if it differs from authoritative account phone
+          const noteDigits = cleanPhoneNumber(String(settings.shopPhone || ''));
+          const authDigits = cleanPhoneNumber(authoritativeOwnerPhone);
+          if (noteData && authDigits && noteDigits !== authDigits) {
+            const healedObj = { ...settings, shopPhone: authoritativeOwnerPhone };
+            delete healedObj.phone;
+            void supabase
+              .from('notes')
+              .update({ content: JSON.stringify(healedObj) })
+              .eq('id', noteData.id);
+          }
+        } else if (settings.shopPhone) {
           const digits = settings.shopPhone.replace(/\D/g, '');
           let cleanPhone = settings.shopPhone;
           if (isNamfonShop && (digits === '2059234594' || digits === '02059234594')) {
             cleanPhone = '020 5579 6816';
-          } else if (!isNamfonShop && (digits === '2055796816' || digits === '02055796816')) {
-            cleanPhone = formatPhoneWithZero(currentUser?.phone || sessPhone || '');
+          } else if (!isNamfonShop && (digits === '2055796816' || digits === '02055796816' || digits === '8562055796816')) {
+            cleanPhone = formatPhoneWithZero(currentUser?.ownerPhone || sessPhone || '');
           }
           if (cleanPhone) {
-            setShopPhone(cleanPhone);
-            setCurrentPhone(cleanPhone);
-            if (typeof window !== 'undefined') localStorage.setItem('shopPhone', cleanPhone);
+            const formattedClean = formatPhoneWithZero(cleanPhone);
+            setShopPhone(formattedClean);
+            setCurrentPhone(formattedClean);
+            if (typeof window !== 'undefined') localStorage.setItem('shopPhone', formattedClean);
           }
         } else if (!isNamfonShop) {
-          const regPhone = formatPhoneWithZero(currentUser?.phone || sessPhone || '');
+          const regPhone = formatPhoneWithZero(currentUser?.ownerPhone || currentUser?.phone || sessPhone || '');
           if (regPhone) {
             setShopPhone(regPhone);
             setCurrentPhone(regPhone);
@@ -956,7 +1087,28 @@ export function useOrderSettingsState({
         localStorage.setItem('shopPhone', shopPhone);
         localStorage.setItem('shopLogo', shopLogo);
         localStorage.setItem('shopSlug', cleanSlug);
+        try {
+          const sessionStr = localStorage.getItem(SESSION_KEY);
+          if (sessionStr) {
+            const sess = JSON.parse(sessionStr);
+            if (sess && typeof sess === 'object') {
+              sess.shopName = shopName;
+              localStorage.setItem(SESSION_KEY, JSON.stringify(sess));
+            }
+          }
+        } catch {}
+        window.dispatchEvent(
+          new CustomEvent('shop_profile_updated', {
+            detail: {
+              shopSlug: cleanSlug,
+              shopName,
+              shopPhone,
+              shopLogo,
+            },
+          })
+        );
       }
+      onAccountUpdated?.({ shopName });
       const settingKey = isNamfon ? '___SYSTEM_SETTINGS___' : `___SYSTEM_SETTINGS_${cleanSlug}___`;
       const { data: existingNote } = await supabase.from('notes').select('*').eq('title', settingKey).maybeSingle();
       let settingsObj: Record<string, any> = {};
@@ -1284,45 +1436,6 @@ export function useOrderSettingsState({
     }
   };
 
-  const handleToggleHomeFinance = async () => {
-    if (togglingHomeFinance) return;
-    const prev = showHomeFinance;
-    const next = !prev;
-    const curShop = (getCurrentShopSlug() || shopSlug || 'namfon').toLowerCase();
-    setShowHomeFinance(next);
-    setTogglingHomeFinance(true);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(`showHomeFinance_${curShop}`, String(next));
-      window.dispatchEvent(
-        new CustomEvent('shop_display_settings_updated', {
-          detail: { shopSlug: curShop, showHomeFinance: next },
-        })
-      );
-    }
-    try {
-      await saveShopSystemSettingsPatch({ showHomeFinance: next });
-      showToast(
-        'success',
-        next
-          ? 'ເປີດສະແດງສະຫຼຸບການເງິນໃນໜ້າຫຼັກແລ້ວ'
-          : 'ຊ່ອນສະຫຼຸບການເງິນຈາກໜ້າຫຼັກແລ້ວ (ເບິ່ງໄດ້ໃນໜ້າລາຍງານ)'
-      );
-    } catch (err: any) {
-      setShowHomeFinance(prev);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(`showHomeFinance_${curShop}`, String(prev));
-        window.dispatchEvent(
-          new CustomEvent('shop_display_settings_updated', {
-            detail: { shopSlug: curShop, showHomeFinance: prev },
-          })
-        );
-      }
-      showToast('error', `ບັນທຶກບໍ່ສຳເລັດ: ${err?.message || 'ກະລຸນາລອງໃໝ່'}`);
-    } finally {
-      setTogglingHomeFinance(false);
-    }
-  };
-
   const handleSaveDisplay = async () => {
     setSavingSection('display');
     setMessage({ type: '', text: '' });
@@ -1333,16 +1446,14 @@ export function useOrderSettingsState({
         darkDefault,
         appZoom,
         showOtherServices,
-        showHomeFinance,
       });
       if (typeof window !== 'undefined') {
         localStorage.setItem('showProfit', String(showProfit));
         localStorage.setItem('darkDefault', String(darkDefault));
         localStorage.setItem(`showOtherServices_${curShop}`, String(showOtherServices));
-        localStorage.setItem(`showHomeFinance_${curShop}`, String(showHomeFinance));
         window.dispatchEvent(
           new CustomEvent('shop_display_settings_updated', {
-            detail: { shopSlug: curShop, showOtherServices, showHomeFinance },
+            detail: { shopSlug: curShop, showOtherServices },
           })
         );
       }
@@ -1467,6 +1578,14 @@ export function useOrderSettingsState({
       setShopLogo(url);
       if (typeof window !== 'undefined') {
         localStorage.setItem('shopLogo', url);
+        window.dispatchEvent(
+          new CustomEvent('shop_profile_updated', {
+            detail: {
+              shopSlug: authenticatedShopSlug || 'namfon',
+              shopLogo: url,
+            },
+          })
+        );
       }
       const cleanSlug = authenticatedShopSlug || 'namfon';
       const isNamfon = cleanSlug === 'namfon' || cleanSlug === '2055796816';
@@ -1560,12 +1679,13 @@ export function useOrderSettingsState({
       : []),
   ];
 
-  const storefrontUrl = getStorefrontShopUrl(shopSlug || 'namfon');
+  const storefrontUrl = getShopStorefrontUrl(shopSlug || 'namfon');
   const adminAppUrl = getAdminBaseUrl();
 
   const subPageTitles: Record<CategoryTab, string> = {
     hub: 'ຂໍ້ມູນຜູ້ນຳໃຊ້',
-    shop: 'ຂໍ້ມູນໂປຣໄຟລ໌ & ຮ້ານຄ້າ',
+    profile: 'ຂໍ້ມູນບັນຊີ & ໂປຣໄຟລ໌',
+    shop: 'ບັນຊີຮັບເງິນ QR & ໜ້າຮ້ານ',
     staff: 'ຈັດການພະນັກງານ & ສິດ',
     notifications: 'ຕັ້ງຄ່າແຈ້ງເຕືອນລູກຄ້າ',
     pin: 'ປ່ຽນລະຫັດຜ່ານ',
@@ -1618,6 +1738,8 @@ export function useOrderSettingsState({
     editDbLimitMb,
     editExcessFeeLak,
     editImgLimitMb,
+    editMonthlyOrderLimit,
+    editMonthlyPriceLak,
     fetchAllShops,
     fileInputRef,
     handleBannerUpload,
@@ -1636,9 +1758,9 @@ export function useOrderSettingsState({
     handleSaveShopQuotaSubmit,
     handleSaveTransportPhones,
     handleSwitchIntoShop,
-    handleToggleHomeFinance,
     handleToggleOtherServices,
     handleToggleShopChat,
+    handleToggleShopStockCatalog,
     handleToggleShopStorefront,
     isPrimaryAdmin,
     isStaffSession,
@@ -1653,6 +1775,8 @@ export function useOrderSettingsState({
     newShopDbLimitMb,
     newShopExcessFeeLak,
     newShopImgLimitMb,
+    newShopOrderLimit,
+    newShopMonthlyPrice,
     newShopName,
     newShopPhone,
     newShopPin,
@@ -1673,6 +1797,9 @@ export function useOrderSettingsState({
     savingSection,
     securityLoading,
     securityMessage,
+    selectedShop,
+    openShopDetail,
+    closeShopDetail,
     serverRemaining,
     setActiveRoundTab,
     setAppZoom,
@@ -1690,6 +1817,8 @@ export function useOrderSettingsState({
     setEditDbLimitMb,
     setEditExcessFeeLak,
     setEditImgLimitMb,
+    setEditMonthlyOrderLimit,
+    setEditMonthlyPriceLak,
     setMaxNotifyRounds,
     setNewPhoneInput,
     setNewPin,
@@ -1697,6 +1826,8 @@ export function useOrderSettingsState({
     setNewShopDbLimitMb,
     setNewShopExcessFeeLak,
     setNewShopImgLimitMb,
+    setNewShopOrderLimit,
+    setNewShopMonthlyPrice,
     setNewShopName,
     setNewShopPhone,
     setNewShopPin,
@@ -1718,7 +1849,6 @@ export function useOrderSettingsState({
     setShopPhone,
     setShopSlug,
     setShowBanners,
-    setShowHomeFinance,
     setShowNewShopPin,
     setShowOtherServices,
     setShowProfit,
@@ -1730,7 +1860,6 @@ export function useOrderSettingsState({
     shopPhone,
     shopSlug,
     showBanners,
-    showHomeFinance,
     showNewShopPin,
     showOtherServices,
     showProfit,
@@ -1739,8 +1868,8 @@ export function useOrderSettingsState({
     storefrontUrl,
     subPageTitles,
     togglingChatPhone,
-    togglingHomeFinance,
     togglingOtherServices,
+    togglingStockCatalogPhone,
     togglingStorefrontPhone,
     transportPhones,
     uploadingAvatar,

@@ -57,8 +57,9 @@ export const btnGhost =
 // ═══════════════════════════════════════════════════════════════════════
 export interface OrderItem { id: string; name: string; description?: string; qty: number; cost: number; price: number; status?: string; image_url?: string; imageUrl?: string; added_by?: string; cost_cny?: number; _cost_batch_id?: string; _cost_updated_at?: string; _cost_by?: string; tracking_code?: string; }
 export interface Order {
-    notes?: string;
+  notes?: string;
   id: string;
+  shop_id?: string;
   customer_name: string;
   phone: string;
   customer_phone?: string;

@@ -320,7 +320,7 @@ export function StorefrontOrdersTab({ ctx }: { ctx: StorefrontManagerCtx }) {
 
                           {/* Quick Action Contact Buttons */}
                           <div className="flex items-center gap-1 shrink-0">
-                            {ord.customerPhone && (
+                            {ord.customerPhone && customerWhatsApp && (
                               <>
                                 <a
                                   href={`https://wa.me/${customerWhatsApp}?text=${encodeURIComponent(
@@ -334,13 +334,15 @@ export function StorefrontOrdersTab({ ctx }: { ctx: StorefrontManagerCtx }) {
                                   <WhatsAppIcon className="w-3.5 h-3.5" />
                                 </a>
 
-                                <a
-                                  href={`tel:${customerPhoneClean}`}
-                                  className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center shadow-2xs transition-all active:scale-95 cursor-pointer"
-                                  title="ໂທຫາ"
-                                >
-                                  <Phone className="w-3.5 h-3.5" />
-                                </a>
+                                {customerPhoneClean && (
+                                  <a
+                                    href={`tel:${customerPhoneClean}`}
+                                    className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center shadow-2xs transition-all active:scale-95 cursor-pointer"
+                                    title="ໂທຫາ"
+                                  >
+                                    <Phone className="w-3.5 h-3.5" />
+                                  </a>
+                                )}
                               </>
                             )}
 
@@ -510,7 +512,7 @@ export function StorefrontOrdersTab({ ctx }: { ctx: StorefrontManagerCtx }) {
                                 )}
 
                                 <div className="flex items-center gap-1.5 mt-0.5">
-                                  {ord.customerPhone && (
+                                  {ord.customerPhone && customerWhatsApp && (
                                     <>
                                       <a
                                         href={`https://wa.me/${customerWhatsApp}?text=${encodeURIComponent(
@@ -524,13 +526,15 @@ export function StorefrontOrdersTab({ ctx }: { ctx: StorefrontManagerCtx }) {
                                         <WhatsAppIcon className="w-3.5 h-3.5" />
                                       </a>
 
-                                      <a
-                                        href={`tel:${customerPhoneClean}`}
-                                        className="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center justify-center shadow-2xs transition-all active:scale-95"
-                                        title="ໂທຫາ"
-                                      >
-                                        <Phone className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                                      </a>
+                                      {customerPhoneClean && (
+                                        <a
+                                          href={`tel:${customerPhoneClean}`}
+                                          className="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center justify-center shadow-2xs transition-all active:scale-95"
+                                          title="ໂທຫາ"
+                                        >
+                                          <Phone className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                        </a>
+                                      )}
                                     </>
                                   )}
 

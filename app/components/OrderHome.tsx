@@ -51,11 +51,13 @@ const OrderQrScannerModal = dynamic(
   () => import('@/app/components/OrderQrScannerModal').then((m) => m.OrderQrScannerModal),
   { ssr: false }
 );
-import type { StaffPermissions } from '@/app/lib/authUtils';
+import type { StaffPermissions, UserAccount } from '@/app/lib/authUtils';
 import { OWNER_FULL_PERMISSIONS } from '@/app/lib/staffUtils';
 import { CLOSED_ORDER_STATUSES } from '@/app/lib/orderLinkUtils';
+import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
 
 interface HomeProps {
+  currentUser?: UserAccount | null;
   onNavigate: (tab: string, search?: string, statusFilter?: string) => void;
   orderCount?: number;
   pendingNotify?: number;
@@ -247,7 +249,12 @@ function computePeriodRange(
   };
 }
 
-export default function OrderHome({ onNavigate, orderCount = 0, pendingNotify = 0, pendingOrder = 0, sentCount = 0, readyToShipCount = 0, canAccessChat = true, unreadChatCount = 0, fbChatError = false, chatComingSoon = false, permissions, isStaff = false, staffName, financeOnly = false, isActive = true }: HomeProps) {
+function isPrimaryAdminPhoneDigits(raw?: string | null): boolean {
+  const digits = String(raw || '').replace(/\D/g, '');
+  return digits === '2055796816' || digits === '02055796816' || digits === '8562055796816';
+}
+
+export default function OrderHome({ currentUser, onNavigate, orderCount = 0, pendingNotify = 0, pendingOrder = 0, sentCount = 0, readyToShipCount = 0, canAccessChat = true, unreadChatCount = 0, fbChatError = false, chatComingSoon = false, permissions, isStaff = false, staffName, financeOnly = false, isActive = true }: HomeProps) {
   const perms = permissions || OWNER_FULL_PERMISSIONS;
   const showChatCard = canAccessChat && !isStaff;
   const totalBellCount = pendingNotify + pendingOrder + sentCount + readyToShipCount + (showChatCard ? unreadChatCount : 0);
@@ -396,23 +403,86 @@ export default function OrderHome({ onNavigate, orderCount = 0, pendingNotify = 
     return () => { active = false; };
   }, [refreshKey, financeOnly]);
 
-  // Load shop settings
+  // Load shop settings & keep synced with authoritative currentUser + live profile updates
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      setShopName(localStorage.getItem('shopName') || 'PreOrder');
-      setShopLogo(localStorage.getItem('shopLogo') || '');
-      let storedPhone = localStorage.getItem('shopPhone') || '';
-      if (!storedPhone) {
-        try {
-          const sess = JSON.parse(localStorage.getItem('admin_phone_session') || 'null');
-          if (sess?.phone) storedPhone = String(sess.phone);
-        } catch {}
+    if (typeof window === 'undefined') return;
+    const curShop = (currentUser?.shopSlug || getCurrentShopSlug() || 'namfon').toLowerCase();
+    const isNamfon = curShop === 'namfon' || curShop === '2055796816' || curShop === '02055796816';
+
+    const resolvedName = localStorage.getItem('shopName') || currentUser?.shopName || 'PreOrder';
+    setShopName(resolvedName);
+    setShopLogo(localStorage.getItem('shopLogo') || '');
+
+    let resolvedPhone = '';
+    if (currentUser) {
+      const authPhoneRaw = currentUser.isStaff ? (currentUser.ownerPhone || '') : (currentUser.phone || '');
+      if (isNamfon) {
+        resolvedPhone = '020 5579 6816';
+      } else if (authPhoneRaw && !isPrimaryAdminPhoneDigits(authPhoneRaw)) {
+        resolvedPhone = formatPhoneWithZero(authPhoneRaw);
       }
-      if (storedPhone) setShopPhone(storedPhone);
-      if (localStorage.getItem('showBanners') === 'true') setShowBanners(true);
-      try { const cb = JSON.parse(localStorage.getItem('globalBanners') || '[]'); if (Array.isArray(cb)) setGlobalBanners(cb); } catch {}
     }
-  }, []);
+    if (!resolvedPhone) {
+      try {
+        const sess = JSON.parse(localStorage.getItem('admin_phone_session') || 'null');
+        const sessPhoneRaw = sess?.isStaff ? (sess?.ownerPhone || '') : (sess?.phone || '');
+        if (sessPhoneRaw && (isNamfon || !isPrimaryAdminPhoneDigits(sessPhoneRaw))) {
+          resolvedPhone = formatPhoneWithZero(String(sessPhoneRaw));
+        }
+      } catch {}
+    }
+    if (!resolvedPhone) {
+      const storedPhone = localStorage.getItem('shopPhone') || '';
+      if (storedPhone && (isNamfon || !isPrimaryAdminPhoneDigits(storedPhone))) {
+        resolvedPhone = formatPhoneWithZero(storedPhone);
+      }
+    }
+    if (resolvedPhone) {
+      setShopPhone(resolvedPhone);
+      localStorage.setItem('shopPhone', resolvedPhone);
+    } else if (!isNamfon) {
+      setShopPhone('');
+    }
+    if (localStorage.getItem('showBanners') === 'true') setShowBanners(true);
+    try { const cb = JSON.parse(localStorage.getItem('globalBanners') || '[]'); if (Array.isArray(cb)) setGlobalBanners(cb); } catch {}
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleShopProfileUpdated = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          shopSlug?: string;
+          phone?: string;
+          shopPhone?: string;
+          shopName?: string;
+          shopLogo?: string;
+        }>
+      ).detail;
+      if (!detail) return;
+      const curShop = (currentUser?.shopSlug || getCurrentShopSlug() || 'namfon').toLowerCase();
+      if (detail.shopSlug && detail.shopSlug.toLowerCase() !== curShop) return;
+      const isNamfon = curShop === 'namfon' || curShop === '2055796816' || curShop === '02055796816';
+      const nextPhoneRaw = detail.shopPhone || detail.phone || '';
+      if (nextPhoneRaw) {
+        const formatted = formatPhoneWithZero(nextPhoneRaw);
+        if (formatted && (isNamfon || !isPrimaryAdminPhoneDigits(formatted))) {
+          setShopPhone(formatted);
+          localStorage.setItem('shopPhone', formatted);
+        }
+      }
+      if (typeof detail.shopName === 'string' && detail.shopName.trim()) {
+        setShopName(detail.shopName.trim());
+      }
+      if (typeof detail.shopLogo === 'string') {
+        setShopLogo(detail.shopLogo);
+      }
+    };
+    window.addEventListener('shop_profile_updated', handleShopProfileUpdated);
+    return () => {
+      window.removeEventListener('shop_profile_updated', handleShopProfileUpdated);
+    };
+  }, [currentUser]);
 
   // Realtime listeners so Home/Dashboard KPIs update live whenever orders, stocks, transactions, or wallets change
   useEffect(() => {
@@ -455,7 +525,6 @@ export default function OrderHome({ onNavigate, orderCount = 0, pendingNotify = 
         e as CustomEvent<{
           shopSlug?: string;
           showOtherServices?: boolean;
-          showHomeFinance?: boolean;
         }>
       ).detail;
       const curShop = (getCurrentShopSlug() || 'namfon').toLowerCase();
@@ -537,10 +606,23 @@ export default function OrderHome({ onNavigate, orderCount = 0, pendingNotify = 
               setShopLogo(sObj.shopLogo || '');
               if (typeof window !== 'undefined') localStorage.setItem('shopLogo', sObj.shopLogo || '');
             }
-            const loadedPhone = sObj.shopPhone || sObj.phone || '';
-            if (loadedPhone) {
-              setShopPhone(loadedPhone);
-              if (typeof window !== 'undefined') localStorage.setItem('shopPhone', loadedPhone);
+            // Authoritative account phone (from currentUser/session) always takes precedence over stale notes
+            const isNamfonCur = curShop === 'namfon' || curShop === '2055796816' || curShop === '02055796816';
+            const authOwnerPhoneRaw = currentUser
+              ? (currentUser.isStaff ? currentUser.ownerPhone || '' : currentUser.phone || '')
+              : '';
+            const hasAuthPhone = Boolean(authOwnerPhoneRaw) && (isNamfonCur || !isPrimaryAdminPhoneDigits(authOwnerPhoneRaw));
+            if (hasAuthPhone) {
+              const formattedAuth = isNamfonCur ? '020 5579 6816' : formatPhoneWithZero(authOwnerPhoneRaw);
+              setShopPhone(formattedAuth);
+              if (typeof window !== 'undefined') localStorage.setItem('shopPhone', formattedAuth);
+            } else {
+              const loadedPhoneRaw = String(sObj.shopPhone || sObj.phone || '').trim();
+              if (loadedPhoneRaw && (isNamfonCur || !isPrimaryAdminPhoneDigits(loadedPhoneRaw))) {
+                const formattedLoaded = formatPhoneWithZero(loadedPhoneRaw);
+                setShopPhone(formattedLoaded);
+                if (typeof window !== 'undefined') localStorage.setItem('shopPhone', formattedLoaded);
+              }
             }
             const nextShowOther = sObj.showOtherServices !== false;
             setShowOtherServices(nextShowOther);

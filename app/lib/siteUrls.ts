@@ -2,8 +2,8 @@
 // Allows switching seamlessly between Firebase Hosting (.web.app / .firebaseapp.com)
 // and Cloudflare Pages (.pages.dev) via NEXT_PUBLIC_STOREFRONT_URL and NEXT_PUBLIC_ADMIN_URL.
 
-const DEFAULT_STOREFRONT_URL = 'https://namfon-shop.firebaseapp.com';
-const DEFAULT_ADMIN_URL = 'https://myshop-preorder.firebaseapp.com';
+const DEFAULT_STOREFRONT_URL = 'https://lao-preoder-shop.pages.dev';
+const DEFAULT_ADMIN_URL = 'https://lao-preoder.pages.dev';
 
 export function normalizeBaseUrl(raw: string | undefined | null, fallback: string): string {
   const trimmed = String(raw || '').trim();

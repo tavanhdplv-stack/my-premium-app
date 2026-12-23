@@ -245,22 +245,29 @@ export function isNamfonShop(shopId?: string): boolean {
   return s === 'namfon' || s === '2055796816' || s === '02055796816';
 }
 
+export function isPrimaryAdminPhone(phone?: string | null): boolean {
+  const digits = String(phone || '').replace(/\D/g, '');
+  return digits === '2055796816' || digits === '02055796816' || digits === '8562055796816';
+}
+
 export function formatLaoPhone(phone?: string): string {
-  if (!phone) return '020 5579 6816';
+  if (!phone || !phone.trim()) return '';
   const clean = phone.replace(/[^\d+]/g, '');
   const digits = clean.replace(/\D/g, '');
+  if (!digits) return '';
   let local = digits;
   if (digits.startsWith('85620')) local = digits.slice(3);
   else if (digits.startsWith('856')) local = digits.slice(3);
   if (local.startsWith('20') && local.length === 10) return '020 ' + local.slice(2, 6) + ' ' + local.slice(6);
   if (local.startsWith('020') && local.length === 11) return '020 ' + local.slice(3, 7) + ' ' + local.slice(7);
   if (local.length === 8) return '020 ' + local.slice(0, 4) + ' ' + local.slice(4);
-  return phone;
+  return phone.trim();
 }
 
 export function getCleanPhoneDial(phone?: string): string {
-  if (!phone) return '02055796816';
+  if (!phone || !phone.trim()) return '';
   const digits = phone.replace(/\D/g, '');
+  if (!digits) return '';
   if (digits.startsWith('85620')) return '0' + digits.slice(3);
   if (digits.startsWith('856')) return '0' + digits.slice(3);
   if (digits.startsWith('20')) return '0' + digits;
@@ -270,8 +277,9 @@ export function getCleanPhoneDial(phone?: string): string {
 }
 
 export function getWhatsAppNumber(phone?: string): string {
-  if (!phone) return '8562055796816';
+  if (!phone || !phone.trim()) return '';
   const digits = phone.replace(/\D/g, '');
+  if (!digits) return '';
   if (digits.startsWith('85620')) return digits;
   if (digits.startsWith('856')) return digits;
   if (digits.startsWith('020')) return '85620' + digits.slice(3);
@@ -288,6 +296,33 @@ export const DEFAULT_CATEGORIES: string[] = [
   'ຄວາມງາມ',
   'ອື່ນໆ',
 ];
+
+export const EMPTY_SHOP_SETTINGS: StorefrontSettings = {
+  shopName: '',
+  shopPhone: '',
+  shopNotice: '',
+  shopLogo: '',
+  bcelAccountName: '',
+  bcelAccountNumber: '',
+  bcelQrImage: '',
+  flatShippingFee: 0,
+  freeShippingThreshold: 300000,
+  showCategories: true,
+  enabledCategories: DEFAULT_CATEGORIES,
+  customCategories: [],
+  tiktokShopUrl: '',
+  facebookUrl: '',
+  tiktokMainUrl: '',
+  instagramUrl: '',
+};
+
+export function createEmptyShopSettings(shopId?: string): StorefrontSettings {
+  const clean = (shopId || '').trim();
+  return {
+    ...EMPTY_SHOP_SETTINGS,
+    shopName: clean ? clean : 'ຮ້ານຄ້າ',
+  };
+}
 
 export const DEFAULT_SETTINGS: StorefrontSettings = {
   shopName: 'ຮ້ານ ນໍ້າຝົນ',
@@ -1311,83 +1346,115 @@ export const StoreStorage = {
           socialRow = altSocial;
         }
 
-        if (data) {
-          // Normalize phone to new phone if empty or if it's the old phone
-          let loadedPhone = (data.shop_phone || '').trim();
-          const cleanP = loadedPhone.replace(/\D/g, '');
-          if (isNamfonShop(cleanShop) && (!cleanP || cleanP === '2059234594' || cleanP === '02059234594')) {
-            loadedPhone = '020 5579 6816';
-          }
-
-          let facebookUrl = '';
-          let tiktokShopUrl = '';
-          let tiktokMainUrl = '';
-          let instagramUrl = '';
-          let showCategories = true;
-          let enabledCategories: string[] = DEFAULT_CATEGORIES;
-          let customCategories: string[] = [];
-
-          if (socialRow) {
-            try {
-              if (socialRow.shop_notice && socialRow.shop_notice.startsWith('{')) {
-                const parsed = JSON.parse(socialRow.shop_notice);
-                facebookUrl = parsed.facebookUrl || '';
-                tiktokShopUrl = parsed.tiktokShopUrl || '';
-                tiktokMainUrl = parsed.tiktokMainUrl || '';
-                instagramUrl = parsed.instagramUrl || '';
-                if (parsed.showCategories !== undefined) {
-                  showCategories = Boolean(parsed.showCategories);
-                }
-                if (Array.isArray(parsed.enabledCategories)) {
-                  enabledCategories = parsed.enabledCategories;
-                }
-                if (Array.isArray(parsed.customCategories)) {
-                  customCategories = parsed.customCategories;
-                }
+        // Always resolve public shop profile (covers shops that have no storefront_settings row yet)
+        let shopLogo = '';
+        let profileName = '';
+        let profilePhone = '';
+        let profileBcelQr = '';
+        let profileBcelAccountName = '';
+        let profileBcelAccountNumber = '';
+        let hasPublicProfile = false;
+        try {
+          const { data: pubProf } = await supabaseStorefront.rpc('get_public_shop_profile', {
+            p_shop_id: cleanShop,
+          });
+          if (pubProf && typeof pubProf === 'object') {
+            const p = pubProf as Record<string, any>;
+            if (p.shopLogo) shopLogo = toSafeHttpUrl(p.shopLogo);
+            if (p.shopName && typeof p.shopName === 'string' && p.shopName.trim()) {
+              profileName = p.shopName.trim();
+              hasPublicProfile = true;
+            }
+            if (p.shopPhone && typeof p.shopPhone === 'string' && p.shopPhone.trim()) {
+              if (isNamfonShop(cleanShop) || !isPrimaryAdminPhone(p.shopPhone)) {
+                profilePhone = p.shopPhone.trim();
+                hasPublicProfile = true;
               }
-            } catch {}
-            if (!facebookUrl && socialRow.shop_name) facebookUrl = socialRow.shop_name;
-            if (!tiktokShopUrl && socialRow.shop_phone) {
-              tiktokShopUrl = socialRow.shop_phone;
-              tiktokMainUrl = socialRow.shop_phone;
+            }
+            if (typeof p.bcelQrImage === 'string' && p.bcelQrImage.trim()) {
+              profileBcelQr = toSafeHttpUrl(p.bcelQrImage.trim());
+            }
+            if (typeof p.bcelAccountName === 'string' && p.bcelAccountName.trim()) {
+              profileBcelAccountName = p.bcelAccountName.trim();
+            }
+            if (typeof p.bcelAccountNumber === 'string' && p.bcelAccountNumber.trim()) {
+              profileBcelAccountNumber = p.bcelAccountNumber.trim();
             }
           }
+        } catch {}
 
-          let shopLogo = '';
-          let profileName = '';
+        let facebookUrl = '';
+        let tiktokShopUrl = '';
+        let tiktokMainUrl = '';
+        let instagramUrl = '';
+        let showCategories = true;
+        let enabledCategories: string[] = DEFAULT_CATEGORIES;
+        let customCategories: string[] = [];
+
+        if (socialRow) {
           try {
-            const { data: pubProf } = await supabaseStorefront.rpc('get_public_shop_profile', {
-              p_shop_id: cleanShop,
-            });
-            if (pubProf && typeof pubProf === 'object') {
-              const p = pubProf as Record<string, any>;
-              if (p.shopLogo) shopLogo = toSafeHttpUrl(p.shopLogo);
-              if (p.shopPhone && !isNamfonShop(cleanShop)) {
-                const sDigits = String(p.shopPhone).replace(/\D/g, '');
-                if (sDigits !== '2055796816' && sDigits !== '02055796816') {
-                  loadedPhone = p.shopPhone;
-                }
+            if (socialRow.shop_notice && socialRow.shop_notice.startsWith('{')) {
+              const parsed = JSON.parse(socialRow.shop_notice);
+              facebookUrl = parsed.facebookUrl || '';
+              tiktokShopUrl = parsed.tiktokShopUrl || '';
+              tiktokMainUrl = parsed.tiktokMainUrl || '';
+              instagramUrl = parsed.instagramUrl || '';
+              if (parsed.showCategories !== undefined) {
+                showCategories = Boolean(parsed.showCategories);
               }
-              if (p.shopName) profileName = p.shopName;
+              if (Array.isArray(parsed.enabledCategories)) {
+                enabledCategories = parsed.enabledCategories;
+              }
+              if (Array.isArray(parsed.customCategories)) {
+                customCategories = parsed.customCategories;
+              }
             }
           } catch {}
+          if (!facebookUrl && socialRow.shop_name) facebookUrl = socialRow.shop_name;
+          if (!tiktokShopUrl && socialRow.shop_phone) {
+            tiktokShopUrl = socialRow.shop_phone;
+            tiktokMainUrl = socialRow.shop_phone;
+          }
+        }
+
+        if (data || hasPublicProfile) {
+          let loadedPhone = ((data?.shop_phone as string) || '').trim();
+          const cleanP = loadedPhone.replace(/\D/g, '');
+          if (isNamfonShop(cleanShop)) {
+            if (!cleanP || cleanP === '2059234594' || cleanP === '02059234594') {
+              loadedPhone = profilePhone || '020 5579 6816';
+            }
+          } else {
+            if (profilePhone) {
+              loadedPhone = profilePhone;
+            } else if (isPrimaryAdminPhone(loadedPhone)) {
+              loadedPhone = '';
+            }
+          }
+
           if (!shopLogo && typeof window !== 'undefined') {
-            shopLogo = toSafeHttpUrl(localStorage.getItem('shopLogo')) || '';
+            const localSlug = (localStorage.getItem('shopSlug') || '').trim().toLowerCase();
+            if (isNamfonShop(cleanShop) || localSlug === cleanShop) {
+              shopLogo = toSafeHttpUrl(localStorage.getItem('shopLogo')) || '';
+            }
           }
           if (!shopLogo && isNamfonShop(cleanShop)) {
             shopLogo = DEFAULT_SETTINGS.shopLogo || '';
           }
 
           const mapped: StorefrontSettings = {
-            shopName: data.shop_name || profileName || `${shopId} Shop`,
+            shopName:
+              (data?.shop_name as string) ||
+              profileName ||
+              (isNamfonShop(cleanShop) ? DEFAULT_SETTINGS.shopName : shopId),
             shopPhone: loadedPhone,
-            shopNotice: data.shop_notice || '',
+            shopNotice: (data?.shop_notice as string) || '',
             shopLogo,
-            bcelAccountName: data.bcel_account_name || '',
-            bcelAccountNumber: data.bcel_account_number || '',
-            bcelQrImage: toSafeHttpUrl(data.bcel_qr_image) || '',
-            flatShippingFee: Number(data.flat_shipping_fee ?? 0),
-            freeShippingThreshold: Number(data.free_shipping_threshold ?? 300000),
+            bcelAccountName: (data?.bcel_account_name as string) || profileBcelAccountName || '',
+            bcelAccountNumber: (data?.bcel_account_number as string) || profileBcelAccountNumber || '',
+            bcelQrImage: toSafeHttpUrl(data?.bcel_qr_image) || profileBcelQr || '',
+            flatShippingFee: Number(data?.flat_shipping_fee ?? 0),
+            freeShippingThreshold: Number(data?.free_shipping_threshold ?? 300000),
             showCategories,
             enabledCategories,
             customCategories,
@@ -1408,33 +1475,40 @@ export const StoreStorage = {
   },
 
   getSettingsLocal(shopId: string = 'namfon'): StorefrontSettings {
-    if (typeof window === 'undefined') return DEFAULT_SETTINGS;
+    const cleanShop = (shopId || 'namfon').trim().toLowerCase();
+    const isNamfon = isNamfonShop(cleanShop);
+    if (typeof window === 'undefined') {
+      return isNamfon ? DEFAULT_SETTINGS : createEmptyShopSettings(cleanShop);
+    }
     try {
-      const cleanShop = (shopId || 'namfon').trim().toLowerCase();
       let data = localStorage.getItem(STORAGE_KEYS.SETTINGS + cleanShop);
-      if (!data && isNamfonShop(cleanShop)) {
+      if (!data && isNamfon) {
         data = localStorage.getItem(STORAGE_KEYS.SETTINGS + 'namfon') ||
                localStorage.getItem(STORAGE_KEYS.SETTINGS + '2055796816') ||
                localStorage.getItem(STORAGE_KEYS.SETTINGS + '2059234594');
       }
+      const baseDefaults = isNamfon ? DEFAULT_SETTINGS : createEmptyShopSettings(cleanShop);
       const settings: StorefrontSettings = data
-        ? { ...DEFAULT_SETTINGS, ...JSON.parse(data) }
-        : { ...DEFAULT_SETTINGS, shopName: `${shopId.toUpperCase()} Shop` };
+        ? { ...baseDefaults, ...JSON.parse(data) }
+        : { ...baseDefaults };
 
-      // Auto-migrate old phone in local cache to 020 5579 6816 for Namfon
+      // Auto-migrate old phone in local cache to 020 5579 6816 for Namfon ONLY
       const digits = (settings.shopPhone || '').replace(/\D/g, '');
-      if (isNamfonShop(cleanShop) && (digits === '2059234594' || digits === '02059234594' || !settings.shopPhone)) {
+      if (isNamfon && (digits === '2059234594' || digits === '02059234594' || !settings.shopPhone)) {
         settings.shopPhone = '020 5579 6816';
         this.saveSettingsLocal(settings, shopId);
-      } else if (!isNamfonShop(cleanShop) && (digits === '2055796816' || digits === '02055796816' || !settings.shopPhone)) {
-        const localPhone = typeof window !== 'undefined' ? localStorage.getItem('shopPhone') : '';
-        if (localPhone && !localPhone.includes('5579 6816') && !localPhone.includes('55796816')) {
+      } else if (!isNamfon && (isPrimaryAdminPhone(settings.shopPhone) || !settings.shopPhone)) {
+        const localSlug = (localStorage.getItem('shopSlug') || '').trim().toLowerCase();
+        const localPhone = localSlug === cleanShop ? (localStorage.getItem('shopPhone') || '') : '';
+        if (localPhone && !isPrimaryAdminPhone(localPhone)) {
           settings.shopPhone = localPhone;
+        } else {
+          settings.shopPhone = '';
         }
       }
       return settings;
     } catch {
-      return DEFAULT_SETTINGS;
+      return isNamfon ? DEFAULT_SETTINGS : createEmptyShopSettings(cleanShop);
     }
   },
 

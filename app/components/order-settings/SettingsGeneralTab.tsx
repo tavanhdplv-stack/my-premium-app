@@ -33,8 +33,6 @@ export function SettingsGeneralTab({ ctx }: { ctx: OrderSettingsCtx }) {
     setDarkDefault,
     showOtherServices,
     setShowOtherServices,
-    showHomeFinance,
-    setShowHomeFinance,
     banners,
     setBanners,
     showBanners,
@@ -148,14 +146,6 @@ export function SettingsGeneralTab({ ctx }: { ctx: OrderSettingsCtx }) {
                   onChange={() => setShowOtherServices(!showOtherServices)}
                   label='ສະແດງແຖບ "ບໍລິການອື່ນໆ" ໜ້າຫຼັກ'
                   desc={`ເປີດ/ປິດສະເພາະບັນຊີ @${shopSlug} (ບັນຊີຮ້ານອື່ນບໍ່ຖືກປ່ຽນແປງ)`}
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <Toggle
-                  checked={showHomeFinance}
-                  onChange={() => setShowHomeFinance(!showHomeFinance)}
-                  label="ສະແດງສະຫຼຸບການເງິນໜ້າຫຼັກ"
-                  desc={`ເປີດ/ປິດ ຍອດຂາຍ-ກຳໄລໜ້າຫຼັກ ສະເພາະບັນຊີ @${shopSlug} (ຍັງເບິ່ງໄດ້ໃນໜ້າລາຍງານ)`}
                 />
               </div>
             </div>

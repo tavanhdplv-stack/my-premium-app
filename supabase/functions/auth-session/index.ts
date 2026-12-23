@@ -3,14 +3,37 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import {
+  resolveOtpProviderOrder,
+  sendOtpEmailWithProviders,
+  type OtpEmailEnv,
+  type OtpPurpose,
+} from "./otpEmail.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const JWT_SECRET = Deno.env.get("AUTH_JWT_SECRET") || Deno.env.get("SUPABASE_JWT_SECRET") || "";
+const OTP_PROVIDER = (Deno.env.get("OTP_PROVIDER") || "auto").trim();
 const GMAIL_OTP_WEBHOOK_URL = (Deno.env.get("GMAIL_OTP_WEBHOOK_URL") || "").trim();
 const GMAIL_OTP_WEBHOOK_SECRET = (Deno.env.get("GMAIL_OTP_WEBHOOK_SECRET") || "").trim();
 const RESEND_API_KEY = (Deno.env.get("RESEND_API_KEY") || "").trim();
-const RESEND_FROM_EMAIL = (Deno.env.get("RESEND_FROM_EMAIL") || "PreOrder <onboarding@resend.dev>").trim();
+const RESEND_FROM_EMAIL = (Deno.env.get("RESEND_FROM_EMAIL") || "").trim();
+const BREVO_API_KEY = (Deno.env.get("BREVO_API_KEY") || "").trim();
+const BREVO_FROM_EMAIL = (Deno.env.get("BREVO_FROM_EMAIL") || "").trim();
+const OTP_REPLY_TO_EMAIL = (Deno.env.get("OTP_REPLY_TO_EMAIL") || "").trim();
+const OTP_SENDER_NAME = (Deno.env.get("OTP_SENDER_NAME") || "PreOrder Support").trim();
+
+const OTP_EMAIL_ENV: OtpEmailEnv = {
+  otpProvider: OTP_PROVIDER,
+  resendApiKey: RESEND_API_KEY,
+  resendFromEmail: RESEND_FROM_EMAIL,
+  brevoApiKey: BREVO_API_KEY,
+  brevoFromEmail: BREVO_FROM_EMAIL,
+  gmailWebhookUrl: GMAIL_OTP_WEBHOOK_URL,
+  gmailWebhookSecret: GMAIL_OTP_WEBHOOK_SECRET,
+  replyToEmail: OTP_REPLY_TO_EMAIL,
+  senderName: OTP_SENDER_NAME,
+};
 const ALLOWED_ORIGINS = (
   Deno.env.get("ALLOWED_ORIGINS") ||
   "https://myshop-preorder.web.app,https://myshop-preorder.firebaseapp.com,https://namfon-shop.web.app,https://namfon-shop.firebaseapp.com,https://*.lao-preoder.pages.dev,https://*.lao-preoder-shop.pages.dev,http://localhost:3000,http://127.0.0.1:3000"
@@ -99,6 +122,17 @@ function cleanPhone(raw: string): string {
   if (cleaned.startsWith("0")) cleaned = cleaned.slice(1);
   if (cleaned.length === 8) cleaned = "20" + cleaned;
   return cleaned;
+}
+
+function formatPhoneWithZero(raw: string): string {
+  const digits = cleanPhone(raw);
+  if (/^20\d{8}$/.test(digits)) {
+    return `0${digits.slice(0, 2)} ${digits.slice(2, 6)} ${digits.slice(6)}`;
+  }
+  if (/^30\d{7,8}$/.test(digits)) {
+    return `0${digits.slice(0, 2)} ${digits.slice(2, 5)} ${digits.slice(5)}`;
+  }
+  return digits ? `0${digits}` : "";
 }
 
 function b64UrlEncode(bytes: Uint8Array): string {
@@ -295,6 +329,35 @@ function generateRandomHex(bytesLen: number): string {
   return Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+const BASE62_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+function generateRandomBase62(length: number): string {
+  let out = "";
+  const buf = new Uint8Array(length * 2);
+  while (out.length < length) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && out.length < length; i++) {
+      if (buf[i] < 248) {
+        out += BASE62_ALPHABET[buf[i] % 62];
+      }
+    }
+  }
+  return out;
+}
+
+function decodeShortCodeToHexPrefix(shortCode: string): string | null {
+  const clean = String(shortCode || "").trim();
+  if (!/^[0-9a-zA-Z]{10}$/.test(clean)) return null;
+  let val = 0n;
+  for (let i = 0; i < clean.length; i++) {
+    const idx = BASE62_ALPHABET.indexOf(clean[i]);
+    if (idx < 0) return null;
+    val = val * 62n + BigInt(idx);
+  }
+  if (val < 0n || val >= (1n << 56n)) return null;
+  return val.toString(16).padStart(14, "0");
+}
+
 function generateOtpCode(): string {
   const buf = crypto.getRandomValues(new Uint32Array(1));
   return String(buf[0] % 1_000_000).padStart(6, "0");
@@ -330,9 +393,12 @@ function formatInviteRow(row: any) {
     note: row.note || "",
     allowStorefront: Boolean(row.allow_storefront),
     allowChatRoom: Boolean(row.allow_chat_room),
+    allowStockCatalog: Boolean(row.allow_stock_catalog),
     dbLimitMb: Number(row.db_limit_mb || 50),
     imgLimitMb: Number(row.img_limit_mb || 100),
     excessFeeLak: Number(row.excess_fee_lak || 0),
+    monthlyOrderLimit: Math.max(0, Number(row.monthly_order_limit || 0)),
+    monthlyPriceLak: Math.max(0, Number(row.monthly_price_lak || 0)),
     status: isExpired ? "expired" : row.status,
     expiresAt: row.expires_at,
     usedByEmail: row.used_by_email || "",
@@ -346,77 +412,16 @@ function formatInviteRow(row: any) {
 async function sendOtpEmail(params: {
   to: string;
   code: string;
-  purpose: "register_invite" | "forgot_password";
-}): Promise<{ ok: boolean; error?: string }> {
-  const { to, code, purpose } = params;
-  const appName = "PreOrder";
-  const expireMinutes = Math.round(OTP_TTL_MS / 60_000);
-
-  if (GMAIL_OTP_WEBHOOK_URL && GMAIL_OTP_WEBHOOK_SECRET) {
-    try {
-      const res = await fetch(GMAIL_OTP_WEBHOOK_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          secret: GMAIL_OTP_WEBHOOK_SECRET,
-          to,
-          code,
-          purpose,
-          appName,
-          expireMinutes,
-        }),
-        redirect: "follow",
-      });
-      const text = await res.text();
-      let parsed: any = null;
-      try {
-        parsed = JSON.parse(text);
-      } catch {}
-      if (res.ok && parsed?.ok) {
-        return { ok: true };
-      }
-      console.error(JSON.stringify({ event: "gmail_otp_webhook_failed", status: res.status, detail: text.slice(0, 200) }));
-      return { ok: false, error: "ສົ່ງອີເມວ OTP ບໍ່ສຳເລັດ ກະລຸນາລອງໃໝ່ອີກຄັ້ງ" };
-    } catch (err) {
-      console.error(JSON.stringify({ event: "gmail_otp_webhook_error", msg: String(err) }));
-      return { ok: false, error: "ບໍ່ສາມາດເຊື່ອມຕໍ່ລະບົບສົ່ງອີເມວ OTP ໄດ້" };
-    }
-  }
-
-  if (RESEND_API_KEY) {
-    try {
-      const isReset = purpose === "forgot_password";
-      const subject = isReset
-        ? `[${appName}] ລະຫັດ OTP ຣີເຊັດລະຫັດຜ່ານ: ${code}`
-        : `[${appName}] ລະຫັດ OTP ຢືນຢັນສະໝັກຮ້ານຄ້າ: ${code}`;
-      const html = `<div style="font-family:sans-serif;max-width:460px;margin:0 auto;padding:24px;"><h2>${isReset ? "ຢືນຢັນການຕັ້ງລະຫັດຜ່ານໃໝ່" : "ຢືນຢັນອີເມວສະໝັກຮ້ານຄ້າ"}</h2><p style="font-size:32px;font-weight:900;letter-spacing:6px;">${code}</p><p>ລະຫັດນີ້ໝົດອາຍຸພາຍໃນ ${expireMinutes} ນາທີ.</p></div>`;
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${RESEND_API_KEY}`,
-        },
-        body: JSON.stringify({
-          from: RESEND_FROM_EMAIL,
-          to: [to],
-          subject,
-          html,
-        }),
-      });
-      if (res.ok) return { ok: true };
-      const errText = await res.text();
-      console.error(JSON.stringify({ event: "resend_otp_failed", status: res.status, detail: errText.slice(0, 200) }));
-      return { ok: false, error: "ສົ່ງອີເມວ OTP ບໍ່ສຳເລັດ ກະລຸນາລອງໃໝ່ອີກຄັ້ງ" };
-    } catch (err) {
-      console.error(JSON.stringify({ event: "resend_otp_error", msg: String(err) }));
-      return { ok: false, error: "ບໍ່ສາມາດເຊື່ອມຕໍ່ລະບົບສົ່ງອີເມວ OTP ໄດ້" };
-    }
-  }
-
-  return {
-    ok: false,
-    error: "ຍັງບໍ່ໄດ້ຕັ້ງຄ່າລະບົບສົ່ງ OTP ທາງ Gmail (ກະລຸນາຕັ້ງ GMAIL_OTP_WEBHOOK_URL ແລະ GMAIL_OTP_WEBHOOK_SECRET ໃນ Supabase)",
-  };
+  purpose: OtpPurpose;
+}) {
+  return sendOtpEmailWithProviders({
+    to: params.to,
+    code: params.code,
+    purpose: params.purpose,
+    appName: "PreOrder",
+    expireMinutes: Math.round(OTP_TTL_MS / 60_000),
+    env: OTP_EMAIL_ENV,
+  });
 }
 
 function sanitizeOwnerResponse(row: any) {
@@ -430,9 +435,12 @@ function sanitizeOwnerResponse(row: any) {
     createdAt: row.created_at,
     allowStorefront: row.shop_slug === "namfon" ? true : Boolean(row.allow_storefront),
     allowChatRoom: row.shop_slug === "namfon" ? true : Boolean(row.allow_chat_room),
+    allowStockCatalog: row.shop_slug === "namfon" ? true : Boolean(row.allow_stock_catalog),
     dbLimitMb: row.db_limit_mb,
     imgLimitMb: row.img_limit_mb,
     excessFeeLak: Number(row.excess_fee_lak || 0),
+    monthlyOrderLimit: row.shop_slug === "namfon" ? 0 : Math.max(0, Number(row.monthly_order_limit || 0)),
+    monthlyPriceLak: row.shop_slug === "namfon" ? 0 : Math.max(0, Number(row.monthly_price_lak || 0)),
     ...(row.app_role === "primary_admin" ? { superAdminOriginPhone: PRIMARY_ADMIN_PHONE } : {}),
   };
 }
@@ -648,15 +656,72 @@ serve(async (req: Request) => {
       if (conflict || staffConflict) {
         return json({ ok: false, error: "ເບີໂທໃໝ່ນີ້ມີໃນລະບົບແລ້ວ ກະລຸນາໃຊ້ເບີອື່ນ" }, 409, req);
       }
+      const nowIso = new Date().toISOString();
+      const formattedNewPhone = formatPhoneWithZero(newPhone) || newPhone;
+      const isNamfonShop = owner.shop_slug === "namfon";
+
       const { error: updErr } = await supabase
         .from("shop_accounts")
-        .update({ phone: newPhone, updated_at: new Date().toISOString() })
+        .update({ phone: newPhone, updated_at: nowIso })
         .eq("phone", owner.phone);
       if (updErr) return json({ ok: false, error: "ບໍ່ສາມາດປ່ຽນເບີໂທໄດ້" }, 500, req);
-      await supabase
+
+      // Keep public_shop_profiles synced (upsert so missing rows are also created)
+      const { data: existingProf } = await supabase
         .from("public_shop_profiles")
-        .update({ shop_phone: newPhone, updated_at: new Date().toISOString() })
-        .eq("shop_id", owner.shop_slug);
+        .select("shop_id")
+        .eq("shop_id", owner.shop_slug)
+        .maybeSingle();
+      if (existingProf) {
+        await supabase
+          .from("public_shop_profiles")
+          .update({ shop_phone: newPhone, updated_at: nowIso })
+          .eq("shop_id", owner.shop_slug);
+      } else {
+        await supabase.from("public_shop_profiles").insert({
+          shop_id: owner.shop_slug,
+          shop_name: owner.shop_name || "PreOrder",
+          shop_phone: newPhone,
+          allow_storefront: isNamfonShop ? true : Boolean(owner.allow_storefront),
+          allow_stock_catalog: isNamfonShop ? true : Boolean(owner.allow_stock_catalog),
+          updated_at: nowIso,
+        });
+      }
+
+      // Keep ___SYSTEM_SETTINGS* notes synced so Home, Bills, and Public Links never show old phone
+      const settingTitles = isNamfonShop
+        ? ["___SYSTEM_SETTINGS___", "___SYSTEM_SETTINGS_namfon___", "___SYSTEM_SETTINGS_2055796816___"]
+        : [`___SYSTEM_SETTINGS_${owner.shop_slug}___`];
+      for (const settingTitle of settingTitles) {
+        const { data: noteRow } = await supabase
+          .from("notes")
+          .select("id, content")
+          .eq("title", settingTitle)
+          .maybeSingle();
+        if (noteRow) {
+          let obj: Record<string, unknown> = {};
+          if (noteRow.content) {
+            try {
+              obj = JSON.parse(noteRow.content) || {};
+            } catch {}
+          }
+          obj.shopPhone = formattedNewPhone;
+          if ("phone" in obj) delete obj.phone;
+          obj.updatedAt = nowIso;
+          await supabase
+            .from("notes")
+            .update({ content: JSON.stringify(obj) })
+            .eq("id", noteRow.id);
+        }
+      }
+
+      // Keep storefront_settings synced if a row exists for this shop
+      const sfIds = isNamfonShop ? ["namfon", "2055796816", "main_settings"] : [owner.shop_slug];
+      await supabase
+        .from("storefront_settings")
+        .update({ shop_phone: formattedNewPhone, updated_at: nowIso })
+        .in("id", sfIds);
+
       const nextAcc = { ...owner, phone: newPhone };
       const token = await signJwt({
         sub: newPhone,
@@ -685,9 +750,85 @@ serve(async (req: Request) => {
           dbLimitMb: Number(owner?.db_limit_mb) > 0 ? Number(owner.db_limit_mb) : (isPrimary ? 500 : 50),
           imgLimitMb: Number(owner?.img_limit_mb) > 0 ? Number(owner.img_limit_mb) : (isPrimary ? 1000 : 100),
           excessFeeLak: owner?.excess_fee_lak !== undefined ? Number(owner.excess_fee_lak) : (isPrimary ? 0 : 50000),
+          monthlyOrderLimit: isPrimary ? 0 : Math.max(0, Number(owner?.monthly_order_limit || 0)),
+          monthlyPriceLak: isPrimary ? 0 : Math.max(0, Number(owner?.monthly_price_lak || 0)),
           isPrimary,
         },
       }, 200, req);
+    }
+
+    if (action === "shop_monthly_order_stats") {
+      const claims = await verifyJwt(req);
+      if (!claims || !claims.shop_id) return json({ ok: false, error: "Unauthorized" }, 401, req);
+      const isPrimary = claims.app_role === "primary_admin" || claims.origin_role === "primary_admin";
+      const requestedSlug = String(body?.shopSlug || claims.shop_id || "namfon")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "");
+      const targetSlug = isPrimary && requestedSlug ? requestedSlug : String(claims.shop_id).toLowerCase();
+
+      // Current date in Asia/Vientiane (UTC+7)
+      const nowLaos = new Date(Date.now() + 7 * 60 * 60_000);
+      const year = nowLaos.getUTCFullYear();
+      const month = nowLaos.getUTCMonth() + 1;
+      const todayDay = nowLaos.getUTCDate();
+      const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      const mm = String(month).padStart(2, "0");
+      const monthPrefix = `${year}-${mm}-`;
+      const monthStartIso = `${year}-${mm}-01`;
+      const nextYear = month === 12 ? year + 1 : year;
+      const nextMonth = month === 12 ? 1 : month + 1;
+      const nextMonthStartIso = `${nextYear}-${String(nextMonth).padStart(2, "0")}-01`;
+
+      let query = supabase
+        .from("orders")
+        .select("order_date, created_at, status")
+        .gte("created_at", `${monthStartIso}T00:00:00+07:00`)
+        .lt("created_at", `${nextMonthStartIso}T00:00:00+07:00`);
+      if (targetSlug === "namfon") {
+        query = query.or("shop_id.eq.namfon,shop_id.eq.2055796816,shop_id.eq.02055796816,shop_id.is.null");
+      } else {
+        query = query.eq("shop_id", targetSlug);
+      }
+      const { data: rows, error } = await query.limit(5000);
+      if (error) return json({ ok: false, error: "Failed to load monthly stats" }, 500, req);
+
+      const dailyCounts: Record<number, number> = {};
+      let monthOrders = 0;
+      for (const r of rows || []) {
+        if (String(r?.status || "").trim() === "ຍົກເລີກອໍເດີ") continue;
+        let dayNum = 0;
+        const od = String(r?.order_date || "").trim();
+        if (od.startsWith(monthPrefix)) {
+          dayNum = Number(od.slice(8, 10)) || 0;
+        }
+        if (dayNum < 1 || dayNum > daysInMonth) {
+          const ct = r?.created_at ? new Date(new Date(r.created_at).getTime() + 7 * 60 * 60_000) : null;
+          if (ct && !Number.isNaN(ct.getTime()) && ct.getUTCFullYear() === year && ct.getUTCMonth() + 1 === month) {
+            dayNum = ct.getUTCDate();
+          }
+        }
+        if (dayNum >= 1 && dayNum <= daysInMonth) {
+          dailyCounts[dayNum] = (dailyCounts[dayNum] || 0) + 1;
+          monthOrders += 1;
+        }
+      }
+      const todayOrders = dailyCounts[todayDay] || 0;
+      return json(
+        {
+          ok: true,
+          shopSlug: targetSlug,
+          year,
+          month,
+          todayDay,
+          daysInMonth,
+          todayOrders,
+          monthOrders,
+          dailyCounts,
+        },
+        200,
+        req
+      );
     }
 
     if (action === "check_storefront_allowed") {
@@ -701,6 +842,19 @@ serve(async (req: Request) => {
       }
       const { data: owner } = await supabase.from("shop_accounts").select("allow_storefront").eq("shop_slug", slug).maybeSingle();
       return json({ ok: true, allowed: owner?.allow_storefront === true }, 200, req);
+    }
+
+    if (action === "check_stock_catalog_allowed") {
+      const slug = String(body?.shopSlug || "namfon").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+      if (!slug || slug === "namfon" || slug === "main_settings" || slug === "2055796816" || slug === "02055796816") {
+        return json({ ok: true, allowed: true }, 200, req);
+      }
+      const { data: owner } = await supabase.from("shop_accounts").select("allow_stock_catalog").eq("shop_slug", slug).maybeSingle();
+      if (owner && typeof owner.allow_stock_catalog === "boolean") {
+        return json({ ok: true, allowed: owner.allow_stock_catalog }, 200, req);
+      }
+      const { data: prof } = await supabase.from("public_shop_profiles").select("allow_stock_catalog").eq("shop_id", slug).maybeSingle();
+      return json({ ok: true, allowed: prof?.allow_stock_catalog === true }, 200, req);
     }
 
     // ── 3d. Staff Roster Management (Owner / Primary Admin) ─────────────────
@@ -824,6 +978,8 @@ serve(async (req: Request) => {
         "create_shop_invite",
         "list_shop_invites",
         "revoke_shop_invite",
+        "admin_otp_email_status",
+        "admin_test_otp_email",
       ].includes(action)
     ) {
       const claims = await verifyJwt(req);
@@ -848,7 +1004,7 @@ serve(async (req: Request) => {
       if (action === "create_shop_invite") {
         const note = String(body?.note || "").trim().slice(0, 120);
         const expiresInHours = Math.min(720, Math.max(1, Number(body?.expiresInHours) || 72));
-        const token = `inv_${generateRandomHex(20)}`;
+        const token = generateRandomBase62(10);
         const expiresAt = new Date(Date.now() + expiresInHours * 60 * 60 * 1000).toISOString();
         const { data: inserted, error } = await supabase
           .from("shop_invites")
@@ -857,9 +1013,12 @@ serve(async (req: Request) => {
             note,
             allow_storefront: Boolean(body?.allowStorefront),
             allow_chat_room: Boolean(body?.allowChatRoom),
+            allow_stock_catalog: Boolean(body?.allowStockCatalog),
             db_limit_mb: Math.max(1, Number(body?.dbLimitMb) || 50),
             img_limit_mb: Math.max(1, Number(body?.imgLimitMb) || 100),
             excess_fee_lak: Math.max(0, Number(body?.excessFeeLak ?? 50000)),
+            monthly_order_limit: Math.max(0, Math.round(Number(body?.monthlyOrderLimit) || 0)),
+            monthly_price_lak: Math.max(0, Number(body?.monthlyPriceLak) || 0),
             status: "pending",
             expires_at: expiresAt,
             created_by: String(claims.phone || PRIMARY_ADMIN_PHONE),
@@ -930,9 +1089,12 @@ serve(async (req: Request) => {
           app_role: "shop_owner",
           allow_storefront: Boolean(body?.allowStorefront),
           allow_chat_room: Boolean(body?.allowChatRoom),
+          allow_stock_catalog: Boolean(body?.allowStockCatalog),
           db_limit_mb: Math.max(1, Number(body?.dbLimitMb) || 50),
           img_limit_mb: Math.max(1, Number(body?.imgLimitMb) || 100),
           excess_fee_lak: Math.max(0, Number(body?.excessFeeLak ?? 50000)),
+          monthly_order_limit: Math.max(0, Math.round(Number(body?.monthlyOrderLimit) || 0)),
+          monthly_price_lak: Math.max(0, Number(body?.monthlyPriceLak) || 0),
         }).select("*").single();
         if (error) return json({ ok: false, error: "ເບີໂທ ຫຼື ລະຫັດຮ້ານນີ້ມີໃນລະບົບແລ້ວ" }, 409, req);
         await supabase.from("public_shop_profiles").upsert({
@@ -940,6 +1102,7 @@ serve(async (req: Request) => {
           shop_name: shopName,
           shop_phone: phone,
           allow_storefront: Boolean(body?.allowStorefront),
+          allow_stock_catalog: Boolean(body?.allowStockCatalog),
         });
         return json({ ok: true, account: sanitizeOwnerResponse(inserted) }, 200, req);
       }
@@ -957,21 +1120,37 @@ serve(async (req: Request) => {
         const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
         if (typeof body?.allowStorefront === "boolean") patch.allow_storefront = body.allowStorefront;
         if (typeof body?.allowChatRoom === "boolean") patch.allow_chat_room = body.allowChatRoom;
+        if (typeof body?.allowStockCatalog === "boolean") patch.allow_stock_catalog = body.allowStockCatalog;
         const { data: updated, error } = await supabase.from("shop_accounts").update(patch).eq("phone", targetPhone).select("*").single();
         if (error) return json({ ok: false, error: "Update failed" }, 400, req);
-        if (typeof body?.allowStorefront === "boolean") {
-          await supabase.from("public_shop_profiles").update({ allow_storefront: body.allowStorefront }).eq("shop_id", updated.shop_slug);
+        const profilePatch: Record<string, unknown> = {};
+        if (typeof body?.allowStorefront === "boolean") profilePatch.allow_storefront = body.allowStorefront;
+        if (typeof body?.allowStockCatalog === "boolean") profilePatch.allow_stock_catalog = body.allowStockCatalog;
+        if (Object.keys(profilePatch).length > 0) {
+          await supabase.from("public_shop_profiles").upsert({
+            shop_id: updated.shop_slug,
+            shop_name: updated.shop_name,
+            shop_phone: updated.phone,
+            ...profilePatch,
+          });
         }
         return json({ ok: true, account: sanitizeOwnerResponse(updated) }, 200, req);
       }
       if (action === "admin_update_quota") {
         const targetPhone = cleanPhone(String(body?.targetPhone || ""));
-        const { error } = await supabase.from("shop_accounts").update({
+        const patch: Record<string, unknown> = {
           db_limit_mb: Math.max(1, Number(body?.dbLimitMb) || 50),
           img_limit_mb: Math.max(1, Number(body?.imgLimitMb) || 100),
           excess_fee_lak: Math.max(0, Number(body?.excessFeeLak) || 0),
           updated_at: new Date().toISOString(),
-        }).eq("phone", targetPhone);
+        };
+        if (body?.monthlyOrderLimit !== undefined) {
+          patch.monthly_order_limit = Math.max(0, Math.round(Number(body.monthlyOrderLimit) || 0));
+        }
+        if (body?.monthlyPriceLak !== undefined) {
+          patch.monthly_price_lak = Math.max(0, Number(body.monthlyPriceLak) || 0);
+        }
+        const { error } = await supabase.from("shop_accounts").update(patch).eq("phone", targetPhone);
         if (error) return json({ ok: false, error: "Update quota failed" }, 400, req);
         return json({ ok: true }, 200, req);
       }
@@ -980,6 +1159,47 @@ serve(async (req: Request) => {
         if (targetPhone === PRIMARY_ADMIN_PHONE) return json({ ok: false, error: "Cannot delete primary admin" }, 400, req);
         await supabase.from("shop_accounts").delete().eq("phone", targetPhone);
         return json({ ok: true }, 200, req);
+      }
+      if (action === "admin_otp_email_status") {
+        const { providers, warnings } = resolveOtpProviderOrder(OTP_EMAIL_ENV);
+        return json(
+          {
+            ok: true,
+            activeProvider: providers[0] || null,
+            fallbackProviders: providers.slice(1),
+            configured: {
+              resend: Boolean(RESEND_API_KEY),
+              brevo: Boolean(BREVO_API_KEY && BREVO_FROM_EMAIL),
+              gmailWebhook: Boolean(GMAIL_OTP_WEBHOOK_URL && GMAIL_OTP_WEBHOOK_SECRET),
+              replyToConfigured: Boolean(OTP_REPLY_TO_EMAIL),
+            },
+            warnings,
+          },
+          200,
+          req
+        );
+      }
+      if (action === "admin_test_otp_email") {
+        const to = normalizeEmail(String(body?.email || ""));
+        if (!isValidEmail(to)) {
+          return json({ ok: false, error: "ກະລຸນາໃສ່ອີເມວປາຍທາງໃຫ້ຖືກຕ້ອງ" }, 400, req);
+        }
+        const purpose: OtpPurpose = body?.purpose === "forgot_password" ? "forgot_password" : "register_invite";
+        const testCode = generateOtpCode();
+        const sendRes = await sendOtpEmail({ to, code: testCode, purpose });
+        if (!sendRes.ok) {
+          return json({ ok: false, error: sendRes.error || "ສົ່ງອີເມວທົດສອບບໍ່ສຳເລັດ" }, 502, req);
+        }
+        return json(
+          {
+            ok: true,
+            provider: sendRes.provider,
+            channel: sendRes.channel,
+            refId: sendRes.refId,
+          },
+          200,
+          req
+        );
       }
     }
 
@@ -1243,7 +1463,7 @@ serve(async (req: Request) => {
     // ── 6. Signed Short-Lived Public Upload Ticket (Anti-Bot R2 Protection) ──
     if (action === "public_upload_ticket") {
       const origin = req.headers.get("Origin") || "";
-      if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+      if (origin && !isOriginAllowed(origin)) {
         return json({ ok: false, error: "Origin not allowed" }, 403, req);
       }
 
@@ -1264,25 +1484,49 @@ serve(async (req: Request) => {
       if (purpose === "shipping_slip" || purpose === "order_items") {
         const orderId = String(body?.orderId || "").trim();
         const providedToken = String(body?.token || "").trim();
-        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+        const shortCode = String(body?.shortCode || "").trim();
+
+        let orderRow: {
+          id: string;
+          shop_id?: string | null;
+          status?: string | null;
+          public_token?: string | null;
+          notes?: string | null;
+        } | null = null;
+
+        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+          const { data: foundRow, error: ordErr } = await supabase
+            .from("orders")
+            .select("id, shop_id, status, public_token, notes")
+            .eq("id", orderId)
+            .maybeSingle();
+          if (ordErr || !foundRow) {
+            return json({ ok: false, error: "Order not found" }, 404, req);
+          }
+          if (
+            providedToken &&
+            foundRow.public_token &&
+            !timingSafeEqualStr(providedToken, String(foundRow.public_token))
+          ) {
+            return json({ ok: false, error: "Invalid order token" }, 403, req);
+          }
+          orderRow = foundRow;
+        } else if (shortCode) {
+          const hexPrefix = decodeShortCodeToHexPrefix(shortCode);
+          if (!hexPrefix) {
+            return json({ ok: false, error: "Invalid order code" }, 400, req);
+          }
+          const { data: matches, error: ordErr } = await supabase
+            .from("orders")
+            .select("id, shop_id, status, public_token, notes")
+            .ilike("public_token", `${hexPrefix}%`)
+            .limit(2);
+          if (ordErr || !matches || matches.length !== 1) {
+            return json({ ok: false, error: "Order not found" }, 404, req);
+          }
+          orderRow = matches[0];
+        } else {
           return json({ ok: false, error: "Invalid order ID" }, 400, req);
-        }
-
-        const { data: orderRow, error: ordErr } = await supabase
-          .from("orders")
-          .select("id, shop_id, status, public_token, notes")
-          .eq("id", orderId)
-          .maybeSingle();
-
-        if (ordErr || !orderRow) {
-          return json({ ok: false, error: "Order not found" }, 404, req);
-        }
-        if (
-          providedToken &&
-          orderRow.public_token &&
-          !timingSafeEqualStr(providedToken, String(orderRow.public_token))
-        ) {
-          return json({ ok: false, error: "Invalid order token" }, 403, req);
         }
 
         const lockedStatuses = new Set([
@@ -1699,9 +1943,12 @@ serve(async (req: Request) => {
           app_role: "shop_owner",
           allow_storefront: Boolean(claimedInvite.allow_storefront),
           allow_chat_room: Boolean(claimedInvite.allow_chat_room),
+          allow_stock_catalog: Boolean(claimedInvite.allow_stock_catalog),
           db_limit_mb: Number(claimedInvite.db_limit_mb || 50),
           img_limit_mb: Number(claimedInvite.img_limit_mb || 100),
           excess_fee_lak: Number(claimedInvite.excess_fee_lak ?? 50000),
+          monthly_order_limit: Math.max(0, Number(claimedInvite.monthly_order_limit || 0)),
+          monthly_price_lak: Math.max(0, Number(claimedInvite.monthly_price_lak || 0)),
         })
         .select("*")
         .single();
@@ -1720,6 +1967,7 @@ serve(async (req: Request) => {
         shop_name: shopName,
         shop_phone: phone,
         allow_storefront: Boolean(claimedInvite.allow_storefront),
+        allow_stock_catalog: Boolean(claimedInvite.allow_stock_catalog),
       });
 
       await supabase.from("email_otps").update({ consumed_at: nowIso }).eq("id", otpRow.id);

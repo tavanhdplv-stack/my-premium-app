@@ -54,6 +54,7 @@ export default function StoreFooter({
 
           <div className="flex flex-wrap items-center gap-2">
             {/* WhatsApp */}
+            {waNumber && (
             <a
               href={`https://wa.me/${waNumber}`}
               target="_blank"
@@ -65,6 +66,7 @@ export default function StoreFooter({
               </div>
               <span>WhatsApp</span>
             </a>
+            )}
 
             {/* Facebook */}
             {fbUrl && (

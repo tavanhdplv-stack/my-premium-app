@@ -6,6 +6,7 @@ import { filterOrdersForCurrentShop, getCurrentShopSlug } from '@/app/lib/shopFi
 import { computeOrderNumbers, ymFromAnyDate } from '@/app/lib/companyFinance';
 import { formatPhoneWithZero, getWhatsAppUrl } from '@/app/lib/phoneUtils';
 import { UserAccount } from '@/app/lib/authUtils';
+import { getAdminBaseUrl } from '@/app/lib/siteUrls';
 import { copyToClipboard as copyTextSafe } from '@/app/lib/clipboard';
 import {
   StaffMember,
@@ -607,8 +608,7 @@ export default function OrderStaff({
   };
 
   const handleCopyLoginCard = async (st: StaffMember) => {
-    const loginUrl =
-      typeof window !== 'undefined' ? window.location.origin : 'https://myshop-preorder.web.app';
+    const loginUrl = getAdminBaseUrl();
     const roleLabel = STAFF_ROLE_META[st.role]?.label || st.role;
     let pinToShare = getSavedStaffPin(shopSlug, st.id);
 

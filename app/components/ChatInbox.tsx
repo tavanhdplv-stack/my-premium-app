@@ -5,6 +5,7 @@ import { supabase } from '@/app/lib/supabase';
 import { filterNotesForCurrentShop } from '@/app/lib/shopFilter';
 import { uploadImageDirect } from '@/app/lib/uploadImage';
 import { copyToClipboard } from '@/app/lib/clipboard';
+import { getAdminBaseUrl } from '@/app/lib/siteUrls';
 import { fetchWithTimeout } from '@/app/lib/fetchWithTimeout';
 import Swal from 'sweetalert2';
 import type { UserAccount } from './PhoneAuth';
@@ -1725,7 +1726,7 @@ export default function ChatInbox({
       });
       return;
     }
-    const redirectUri = typeof window !== 'undefined' ? `${window.location.origin}/` : 'https://myshop-preorder.firebaseapp.com/';
+    const redirectUri = `${getAdminBaseUrl()}/`;
     const authUrl = `https://www.tiktok.com/v2/auth/authorize/?client_key=${encodeURIComponent(clientKey)}&scope=user.info.basic&response_type=code&redirect_uri=${encodeURIComponent(redirectUri)}&state=tiktok_connect`;
     window.location.href = authUrl;
   };

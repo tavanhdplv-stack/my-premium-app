@@ -2,7 +2,10 @@ import { supabase } from './supabase';
 import { formatPhoneWithZero } from './phoneUtils';
 import type { TransportPhones } from './transportPhones';
 import { parseOrderDiscount, computeDiscountAmount } from './discountUtils';
-import { getStorefrontDisplayHost } from './siteUrls';
+import { getStorefrontDisplayHost, getStorefrontShopUrl } from './siteUrls';
+import { encodeHexPrefixToShortCode } from './shortLinkUtils';
+
+export const getShopStorefrontUrl = getStorefrontShopUrl;
 
 export const ITEMS_LOCKED_TAG = '[ITEMS_LOCKED]';
 export const ITEMS_ALLOWED_TAG = '[ALLOW_CUST_ITEMS]';
@@ -54,15 +57,34 @@ export function isItemArrivedStatus(
   return ARRIVED_ITEM_STATUSES.has(s);
 }
 
-export function getCustomerShippingLink(orderId?: string | null, publicToken?: string | null): string {
+export function getCustomerShippingLink(
+  orderId?: string | null,
+  publicToken?: string | null,
+  _shopSlug?: string | null
+): string {
+  void _shopSlug;
   if (!orderId) return '';
-  // Format without https:// so WhatsApp keeps message clean without preview card while staying clickable
+  // Prefer compact 10-char Base62 short link (/s/<code>) whenever order has a hex public_token
+  const shortCode = encodeHexPrefixToShortCode(publicToken);
+  if (shortCode) {
+    return `${getStorefrontDisplayHost()}/s/${shortCode}`;
+  }
+  // Fallback format without https:// so WhatsApp keeps message clean without preview card while staying clickable
   const base = `${getStorefrontDisplayHost()}/shipping?id=${encodeURIComponent(orderId)}`;
   return publicToken ? `${base}&token=${encodeURIComponent(publicToken)}` : base;
 }
 
-export function getCustomerOrderItemsLink(orderId?: string | null, publicToken?: string | null): string {
+export function getCustomerOrderItemsLink(
+  orderId?: string | null,
+  publicToken?: string | null,
+  _shopSlug?: string | null
+): string {
+  void _shopSlug;
   if (!orderId) return '';
+  const shortCode = encodeHexPrefixToShortCode(publicToken);
+  if (shortCode) {
+    return `${getStorefrontDisplayHost()}/i/${shortCode}`;
+  }
   const base = `${getStorefrontDisplayHost()}/order-items?id=${encodeURIComponent(orderId)}`;
   return publicToken ? `${base}&token=${encodeURIComponent(publicToken)}` : base;
 }
@@ -70,6 +92,7 @@ export function getCustomerOrderItemsLink(orderId?: string | null, publicToken?:
 export interface ShippingWhatsAppOrderInput {
   id?: string | null;
   public_token?: string | null;
+  shop_id?: string | null;
   items?: Array<{
     name?: string | null;
     description?: string | null;

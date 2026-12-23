@@ -105,6 +105,8 @@ export function getActiveSessionJwt(): string | null {
     pathname.startsWith('/storefront') ||
     pathname.startsWith('/shipping') ||
     pathname.startsWith('/order-items') ||
+    pathname.startsWith('/s/') ||
+    pathname.startsWith('/i/') ||
     pathname.startsWith('/stock')
   ) {
     return null;

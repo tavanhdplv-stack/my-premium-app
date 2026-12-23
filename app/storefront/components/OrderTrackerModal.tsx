@@ -151,7 +151,7 @@ export default function OrderTrackerModal({
   } | null>(null);
 
   const currentSettings = settings || StoreStorage.getSettingsLocal(shopId);
-  const storePhone = currentSettings.shopPhone || '020 5579 6816';
+  const storePhone = currentSettings.shopPhone || (shopId === 'namfon' ? '020 5579 6816' : '');
   const dialPhone = getCleanPhoneDial(storePhone);
   const waNumber = getWhatsAppNumber(storePhone);
   const displayPhone = formatLaoPhone(storePhone);
@@ -907,8 +907,10 @@ export default function OrderTrackerModal({
                         <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
                           ຕິດຕໍ່ຮ້ານຄ້າໂດຍກົງ (Contact Store)
                         </span>
+                        {(dialPhone || waNumber) && (
                         <div className="grid grid-cols-2 gap-2">
                           {/* Box (1): Call Store */}
+                          {dialPhone && (
                           <a
                             href={`tel:${dialPhone}`}
                             className="p-2.5 sm:p-3 rounded-xl bg-gradient-to-br from-emerald-500/15 via-emerald-500/5 to-transparent hover:from-emerald-500/25 text-slate-800 dark:text-white border border-emerald-500/30 flex flex-col items-center justify-center text-center gap-1 active:scale-95 transition-all shadow-2xs group cursor-pointer"
@@ -923,8 +925,10 @@ export default function OrderTrackerModal({
                               {displayPhone}
                             </span>
                           </a>
+                          )}
 
                           {/* Box (2): Chat WhatsApp */}
+                          {waNumber && (
                           <a
                             href={`https://wa.me/${waNumber}?text=${encodeURIComponent(
                               `ສະບາຍດີ, ຕ້ອງການສອບຖາມສະຖານະອໍເດີ: ${order.id}\nຊື່ລູກຄ້າ: ${order.customerName}\nຍອດເງິນ: ${formatKip(order.totalAmount)}`
@@ -943,7 +947,9 @@ export default function OrderTrackerModal({
                               ສອບຖາມດ່ວນ 24/7
                             </span>
                           </a>
+                          )}
                         </div>
+                        )}
                       </div>
                     </div>
                   )}

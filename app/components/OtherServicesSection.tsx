@@ -277,17 +277,36 @@ export default function OtherServicesSection({
       const shopOrders = filterOrdersForCurrentShop(allOrdersRes.data || []) as SimpleOrder[];
       setOrders(shopOrders);
 
-      // Hydrate shopPhone & per-transport sender phones
-      let resolvedPhone = '';
+      // Hydrate shopPhone & per-transport sender phones (prefer authoritative session phone over stale notes)
+      const isPrimaryAdminDigits = (p?: string | null) => {
+        const d = String(p || '').replace(/\D/g, '');
+        return d === '2055796816' || d === '02055796816' || d === '8562055796816';
+      };
+      let sessionPhone = '';
       if (typeof window !== 'undefined') {
-        resolvedPhone = localStorage.getItem('shopPhone') || (isPrimaryAdminView ? '020 5579 6816' : '');
+        try {
+          const sess = JSON.parse(localStorage.getItem('admin_phone_session') || 'null');
+          const rawSessPhone = sess?.isStaff ? (sess?.ownerPhone || '') : (sess?.phone || '');
+          if (rawSessPhone && (isPrimaryAdminView || !isPrimaryAdminDigits(rawSessPhone))) {
+            sessionPhone = formatPhoneWithZero(String(rawSessPhone));
+          }
+        } catch {}
+      }
+      let resolvedPhone = sessionPhone;
+      if (!resolvedPhone && typeof window !== 'undefined') {
+        const lp = localStorage.getItem('shopPhone') || '';
+        if (lp && (isPrimaryAdminView || !isPrimaryAdminDigits(lp))) {
+          resolvedPhone = formatPhoneWithZero(lp);
+        } else if (isPrimaryAdminView) {
+          resolvedPhone = '020 5579 6816';
+        }
       }
       let resolvedTp = getLocalTransportPhones(shopSlug);
       if (settingsNoteRes.data?.content) {
         try {
           const sObj = JSON.parse(settingsNoteRes.data.content);
-          if (sObj?.shopPhone) {
-            resolvedPhone = sObj.shopPhone;
+          if (!sessionPhone && sObj?.shopPhone && (isPrimaryAdminView || !isPrimaryAdminDigits(sObj.shopPhone))) {
+            resolvedPhone = formatPhoneWithZero(sObj.shopPhone);
           }
           if (sObj?.transportPhones && typeof sObj.transportPhones === 'object') {
             resolvedTp = {
@@ -358,11 +377,25 @@ export default function OtherServicesSection({
         loadAllServiceData();
       }, 220);
     };
+    const onShopProfileUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ shopSlug?: string; phone?: string; shopPhone?: string }>).detail;
+      if (!detail) return;
+      if (detail.shopSlug && detail.shopSlug.toLowerCase() !== shopSlug) return;
+      const nextPhoneRaw = detail.shopPhone || detail.phone || '';
+      if (nextPhoneRaw) {
+        const d = nextPhoneRaw.replace(/\D/g, '');
+        if (isPrimaryAdminView || (d !== '2055796816' && d !== '02055796816' && d !== '8562055796816')) {
+          setShopPhone(formatPhoneWithZero(nextPhoneRaw));
+        }
+      }
+    };
     window.addEventListener('transportPhonesUpdated', onTpUpdated);
+    window.addEventListener('shop_profile_updated', onShopProfileUpdated);
     window.addEventListener('local_order_updated', onLocalOrderUpdated);
     return () => {
       if (localTimer) clearTimeout(localTimer);
       window.removeEventListener('transportPhonesUpdated', onTpUpdated);
+      window.removeEventListener('shop_profile_updated', onShopProfileUpdated);
       window.removeEventListener('local_order_updated', onLocalOrderUpdated);
     };
   }, [shopSlug]);

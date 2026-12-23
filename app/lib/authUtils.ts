@@ -5,6 +5,7 @@ import { supabase, syncSupabaseRealtimeAuth } from '@/app/lib/supabase';
 import { getDefaultPermissionsForRole } from '@/app/lib/staffUtils';
 import { fetchWithTimeout } from '@/app/lib/fetchWithTimeout';
 import { getAdminSessionJwt, setAdminSessionJwt } from '@/app/lib/sessionToken';
+import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
 import {
   type ShopInviteSummary,
   type PublicInviteDetails,
@@ -117,9 +118,12 @@ export interface UserAccount {
   createdAt: string;
   allowStorefront?: boolean;
   allowChatRoom?: boolean;
+  allowStockCatalog?: boolean;
   dbLimitMb?: number;
   imgLimitMb?: number;
   excessFeeLak?: number;
+  monthlyOrderLimit?: number;
+  monthlyPriceLak?: number;
   superAdminOriginPhone?: string;
   isStaff?: boolean;
   staffId?: string;
@@ -163,15 +167,20 @@ function normalizeOwnerAccount(acc: any, noteTitle?: string): UserAccount {
       : rawSlug || `shop_${phone.slice(-6)}`;
   return {
     phone,
+    email: acc?.email ? String(acc.email).trim().toLowerCase() : '',
+    ownerName: acc?.ownerName ? String(acc.ownerName).trim() : '',
     shopName: String(acc?.shopName || (shopSlug === 'namfon' ? 'ຮ້ານ ນໍ້າຝົນ' : 'PreOrder')),
     shopSlug,
     pinHash: String(acc?.pinHash || ''),
     createdAt: String(acc?.createdAt || new Date().toISOString()),
     allowStorefront: shopSlug === 'namfon' ? true : Boolean(acc?.allowStorefront),
     allowChatRoom: shopSlug === 'namfon' || phone === PRIMARY_ADMIN_PHONE ? true : Boolean(acc?.allowChatRoom),
+    allowStockCatalog: shopSlug === 'namfon' || phone === PRIMARY_ADMIN_PHONE ? true : Boolean(acc?.allowStockCatalog),
     dbLimitMb: Number(acc?.dbLimitMb) || (shopSlug === 'namfon' ? 500 : 50),
     imgLimitMb: Number(acc?.imgLimitMb) || (shopSlug === 'namfon' ? 1000 : 100),
     excessFeeLak: acc?.excessFeeLak !== undefined ? Number(acc.excessFeeLak) : (shopSlug === 'namfon' ? 0 : 50000),
+    monthlyOrderLimit: shopSlug === 'namfon' ? 0 : Math.max(0, Number(acc?.monthlyOrderLimit || 0)),
+    monthlyPriceLak: shopSlug === 'namfon' ? 0 : Math.max(0, Number(acc?.monthlyPriceLak || 0)),
   };
 }
 
@@ -621,15 +630,27 @@ export async function changeUserPhone(
         syncSupabaseRealtimeAuth(edgeRes.data.token);
       }
       if (typeof window !== 'undefined') {
+        const formattedNew = formatPhoneWithZero(cleanNew) || cleanNew;
+        let resolvedSlug = edgeRes.data.account?.shopSlug || localStorage.getItem('shopSlug') || '';
         const sessionStr = localStorage.getItem(SESSION_KEY);
         if (sessionStr) {
           try {
             const sess = JSON.parse(sessionStr);
             sess.phone = cleanNew;
+            if (!resolvedSlug && sess.shopSlug) resolvedSlug = String(sess.shopSlug);
             localStorage.setItem(SESSION_KEY, JSON.stringify(sess));
           } catch {}
         }
-        localStorage.setItem('shopPhone', cleanNew);
+        localStorage.setItem('shopPhone', formattedNew);
+        window.dispatchEvent(
+          new CustomEvent('shop_profile_updated', {
+            detail: {
+              shopSlug: resolvedSlug,
+              phone: cleanNew,
+              shopPhone: formattedNew,
+            },
+          })
+        );
       }
       return {
         success: true,
@@ -669,6 +690,7 @@ export async function changeUserPhone(
   if (error) return { success: false, message: 'ບໍ່ສາມາດປ່ຽນເບີໂທໄດ້' };
 
   if (typeof window !== 'undefined') {
+    const formattedNew = formatPhoneWithZero(cleanNew) || cleanNew;
     const sessionStr = localStorage.getItem(SESSION_KEY);
     if (sessionStr) {
       try {
@@ -677,7 +699,16 @@ export async function changeUserPhone(
         localStorage.setItem(SESSION_KEY, JSON.stringify(sess));
       } catch {}
     }
-    localStorage.setItem('shopPhone', cleanNew);
+    localStorage.setItem('shopPhone', formattedNew);
+    window.dispatchEvent(
+      new CustomEvent('shop_profile_updated', {
+        detail: {
+          shopSlug: updatedAcc.shopSlug,
+          phone: cleanNew,
+          shopPhone: formattedNew,
+        },
+      })
+    );
   }
 
   return {
@@ -727,9 +758,12 @@ export async function createNewShopAccount(params: {
   shopSlug?: string;
   allowStorefront?: boolean;
   allowChatRoom?: boolean;
+  allowStockCatalog?: boolean;
   dbLimitMb?: number;
   imgLimitMb?: number;
   excessFeeLak?: number;
+  monthlyOrderLimit?: number;
+  monthlyPriceLak?: number;
 }): Promise<{ success: boolean; message: string; account?: UserAccount }> {
   const cleanPhone = cleanPhoneNumber(params.phone);
   if (!cleanPhone || cleanPhone.length < 8) {
@@ -755,9 +789,12 @@ export async function createNewShopAccount(params: {
         shopSlug: params.shopSlug,
         allowStorefront: Boolean(params.allowStorefront),
         allowChatRoom: Boolean(params.allowChatRoom),
+        allowStockCatalog: Boolean(params.allowStockCatalog),
         dbLimitMb: params.dbLimitMb ?? 50,
         imgLimitMb: params.imgLimitMb ?? 100,
         excessFeeLak: params.excessFeeLak ?? 50000,
+        monthlyOrderLimit: Math.max(0, Math.round(Number(params.monthlyOrderLimit) || 0)),
+        monthlyPriceLak: Math.max(0, Number(params.monthlyPriceLak) || 0),
       },
       { token: existingJwt }
     );
@@ -898,6 +935,77 @@ export async function adminToggleShopChat(
   };
 }
 
+export async function adminToggleShopStockCatalog(
+  targetPhoneRaw: string,
+  allow: boolean
+): Promise<{ success: boolean; message: string; account?: UserAccount }> {
+  const cleanPhone = cleanPhoneNumber(targetPhoneRaw);
+  if (cleanPhone === PRIMARY_ADMIN_PHONE) {
+    return { success: false, message: 'ຮ້ານຄ້າຫຼັກເປີດໃຊ້ລິ້ງສິນຄ້າໃນສາງຢູ່ສະເໝີ' };
+  }
+  const existingJwt = getAdminSessionJwt();
+  if (existingJwt) {
+    const edgeRes = await callAuthSessionEdge<{ ok: true; account: UserAccount }>(
+      'admin_toggle_flag',
+      { targetPhone: cleanPhone, allowStockCatalog: allow },
+      { token: existingJwt }
+    );
+    if (edgeRes.kind === 'ok' && edgeRes.data.account) {
+      return {
+        success: true,
+        message: allow
+          ? `ເປີດສິດລິ້ງສິນຄ້າໃນສາງໃຫ້ຮ້ານ "${edgeRes.data.account.shopName}" ແລ້ວ!`
+          : `ປິດສິດລິ້ງສິນຄ້າໃນສາງຂອງຮ້ານ "${edgeRes.data.account.shopName}" ແລ້ວ!`,
+        account: edgeRes.data.account,
+      };
+    }
+    if (edgeRes.kind === 'rejected') {
+      return { success: false, message: edgeRes.error };
+    }
+  }
+  const row = await fetchOwnerNoteRow(cleanPhone);
+  if (!row) return { success: false, message: 'ບໍ່ພົບບັນຊີຮ້ານຄ້າ' };
+  const updated = { ...row.account, allowStockCatalog: allow };
+  const { error } = await supabase.from('notes').update({ content: JSON.stringify(updated) }).eq('id', row.id);
+  if (error) return { success: false, message: 'ບໍ່ສາມາດບັນທຶກສິດລິ້ງສິນຄ້າໃນສາງໄດ້' };
+  return {
+    success: true,
+    message: allow
+      ? `ເປີດສິດລິ້ງສິນຄ້າໃນສາງໃຫ້ຮ້ານ "${updated.shopName}" ແລ້ວ!`
+      : `ປິດສິດລິ້ງສິນຄ້າໃນສາງຂອງຮ້ານ "${updated.shopName}" ແລ້ວ!`,
+    account: { ...updated, pinHash: '' },
+  };
+}
+
+export async function isStockCatalogAllowedForShop(shopSlugRaw: string): Promise<boolean> {
+  const cleanSlug = (shopSlugRaw || 'namfon').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  if (
+    !cleanSlug ||
+    cleanSlug === 'namfon' ||
+    cleanSlug === 'main_settings' ||
+    cleanSlug === '2055796816' ||
+    cleanSlug === '02055796816'
+  ) {
+    return true;
+  }
+
+  try {
+    const edgeRes = await callAuthSessionEdge<{ ok: true; allowed: boolean }>(
+      'check_stock_catalog_allowed',
+      { shopSlug: cleanSlug },
+      { token: SUPABASE_ANON_KEY }
+    );
+    if (edgeRes.kind === 'ok' && typeof edgeRes.data.allowed === 'boolean') {
+      return edgeRes.data.allowed;
+    }
+    const accounts = await listAllShopAccounts();
+    const matched = accounts.find((a) => a.shopSlug === cleanSlug);
+    return matched?.allowStockCatalog === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function isStorefrontAllowedForShop(shopSlugRaw: string): Promise<boolean> {
   const cleanSlug = (shopSlugRaw || 'namfon').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
   if (
@@ -932,6 +1040,8 @@ export async function adminUpdateShopQuota(params: {
   dbLimitMb: number;
   imgLimitMb: number;
   excessFeeLak: number;
+  monthlyOrderLimit?: number;
+  monthlyPriceLak?: number;
 }): Promise<{ success: boolean; message: string; account?: UserAccount }> {
   const cleanPhone = cleanPhoneNumber(params.targetPhoneRaw);
   const existingJwt = getAdminSessionJwt();
@@ -943,6 +1053,12 @@ export async function adminUpdateShopQuota(params: {
         dbLimitMb: params.dbLimitMb,
         imgLimitMb: params.imgLimitMb,
         excessFeeLak: params.excessFeeLak,
+        ...(params.monthlyOrderLimit !== undefined
+          ? { monthlyOrderLimit: Math.max(0, Math.round(params.monthlyOrderLimit)) }
+          : {}),
+        ...(params.monthlyPriceLak !== undefined
+          ? { monthlyPriceLak: Math.max(0, params.monthlyPriceLak) }
+          : {}),
       },
       { token: existingJwt }
     );
@@ -952,7 +1068,7 @@ export async function adminUpdateShopQuota(params: {
       }
       return {
         success: true,
-        message: 'ອັບເດດໂຄຕ້າພື້ນທີ່ຂອງຮ້ານຄ້າຮຽບຮ້ຍແລ້ວ!',
+        message: 'ອັບເດດແພັກເກັດອໍເດີ & ລາຄາຂອງຮ້ານຄ້າຮຽບຮ້ອຍແລ້ວ!',
       };
     }
     if (edgeRes.kind === 'rejected') {
@@ -967,17 +1083,19 @@ export async function adminUpdateShopQuota(params: {
     dbLimitMb: params.dbLimitMb,
     imgLimitMb: params.imgLimitMb,
     excessFeeLak: params.excessFeeLak,
+    ...(params.monthlyOrderLimit !== undefined ? { monthlyOrderLimit: params.monthlyOrderLimit } : {}),
+    ...(params.monthlyPriceLak !== undefined ? { monthlyPriceLak: params.monthlyPriceLak } : {}),
   };
   const { error } = await supabase.from('notes').update({ content: JSON.stringify(updated) }).eq('id', row.id);
   if (error) {
-    return { success: false, message: 'ບໍ່ສາມາດບັນທຶກການກຳນົດພື້ນທີ່ຮ້ານຄ້າໄດ້' };
+    return { success: false, message: 'ບໍ່ສາມາດບັນທຶກແພັກເກັດຮ້ານຄ້າໄດ້' };
   }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('storageQuotaUpdated'));
   }
   return {
     success: true,
-    message: 'ອັບເດດໂຄຕ້າພື້ນທີ່ຂອງຮ້ານຄ້າຮຽບຮ້ຍແລ້ວ!',
+    message: 'ອັບເດດແພັກເກັດອໍເດີ & ລາຄາຂອງຮ້ານຄ້າຮຽບຮ້ອຍແລ້ວ!',
     account: { ...updated, pinHash: '' },
   };
 }
@@ -986,6 +1104,8 @@ export async function getShopQuotaConfig(shopSlugRaw: string): Promise<{
   dbLimitMb: number;
   imgLimitMb: number;
   excessFeeLak: number;
+  monthlyOrderLimit: number;
+  monthlyPriceLak: number;
   isPrimary: boolean;
 }> {
   const cleanSlug = (shopSlugRaw || 'namfon').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
@@ -1000,6 +1120,8 @@ export async function getShopQuotaConfig(shopSlugRaw: string): Promise<{
     dbLimitMb: isPrimary ? 500 : 50,
     imgLimitMb: isPrimary ? 1000 : 100,
     excessFeeLak: isPrimary ? 0 : 50000,
+    monthlyOrderLimit: 0,
+    monthlyPriceLak: 0,
     isPrimary,
   };
 
@@ -1008,10 +1130,22 @@ export async function getShopQuotaConfig(shopSlugRaw: string): Promise<{
     if (existingJwt) {
       const edgeRes = await callAuthSessionEdge<{
         ok: true;
-        quota: { dbLimitMb: number; imgLimitMb: number; excessFeeLak: number; isPrimary: boolean };
+        quota: {
+          dbLimitMb: number;
+          imgLimitMb: number;
+          excessFeeLak: number;
+          monthlyOrderLimit?: number;
+          monthlyPriceLak?: number;
+          isPrimary: boolean;
+        };
       }>('get_shop_quota', {}, { token: existingJwt });
       if (edgeRes.kind === 'ok' && edgeRes.data.quota) {
-        return edgeRes.data.quota;
+        return {
+          ...defaultCfg,
+          ...edgeRes.data.quota,
+          monthlyOrderLimit: Math.max(0, Number(edgeRes.data.quota.monthlyOrderLimit || 0)),
+          monthlyPriceLak: Math.max(0, Number(edgeRes.data.quota.monthlyPriceLak || 0)),
+        };
       }
     }
     const accounts = await listAllShopAccounts();
@@ -1023,12 +1157,48 @@ export async function getShopQuotaConfig(shopSlugRaw: string): Promise<{
         dbLimitMb: Number(matched.dbLimitMb) || defaultCfg.dbLimitMb,
         imgLimitMb: Number(matched.imgLimitMb) || defaultCfg.imgLimitMb,
         excessFeeLak: matched.excessFeeLak !== undefined ? Number(matched.excessFeeLak) : defaultCfg.excessFeeLak,
+        monthlyOrderLimit: isPrimary ? 0 : Math.max(0, Number(matched.monthlyOrderLimit || 0)),
+        monthlyPriceLak: isPrimary ? 0 : Math.max(0, Number(matched.monthlyPriceLak || 0)),
         isPrimary,
       };
     }
   } catch {}
 
   return defaultCfg;
+}
+
+export async function fetchShopMonthlyOrderStats(shopSlugRaw?: string): Promise<{
+  ok: boolean;
+  shopSlug: string;
+  year: number;
+  month: number;
+  todayDay: number;
+  daysInMonth: number;
+  todayOrders: number;
+  monthOrders: number;
+  dailyCounts: Record<number, number>;
+} | null> {
+  const existingJwt = getAdminSessionJwt();
+  if (!existingJwt) return null;
+  const edgeRes = await callAuthSessionEdge<{
+    ok: true;
+    shopSlug: string;
+    year: number;
+    month: number;
+    todayDay: number;
+    daysInMonth: number;
+    todayOrders: number;
+    monthOrders: number;
+    dailyCounts: Record<number, number>;
+  }>(
+    'shop_monthly_order_stats',
+    shopSlugRaw ? { shopSlug: shopSlugRaw } : {},
+    { token: existingJwt }
+  );
+  if (edgeRes.kind === 'ok' && edgeRes.data?.ok) {
+    return edgeRes.data;
+  }
+  return null;
 }
 
 export async function adminResetShopPin(
@@ -1136,9 +1306,12 @@ export async function createShopInvite(params: {
   note?: string;
   allowStorefront?: boolean;
   allowChatRoom?: boolean;
+  allowStockCatalog?: boolean;
   dbLimitMb?: number;
   imgLimitMb?: number;
   excessFeeLak?: number;
+  monthlyOrderLimit?: number;
+  monthlyPriceLak?: number;
   expiresInHours?: number;
 }): Promise<{ success: boolean; invite?: ShopInviteSummary; error?: string }> {
   const existingJwt = getAdminSessionJwt();
@@ -1151,9 +1324,12 @@ export async function createShopInvite(params: {
       note: params.note || '',
       allowStorefront: Boolean(params.allowStorefront),
       allowChatRoom: Boolean(params.allowChatRoom),
+      allowStockCatalog: Boolean(params.allowStockCatalog),
       dbLimitMb: Math.max(1, Number(params.dbLimitMb) || 50),
       imgLimitMb: Math.max(1, Number(params.imgLimitMb) || 100),
       excessFeeLak: Math.max(0, Number(params.excessFeeLak ?? 50000)),
+      monthlyOrderLimit: Math.max(0, Math.round(Number(params.monthlyOrderLimit) || 0)),
+      monthlyPriceLak: Math.max(0, Number(params.monthlyPriceLak) || 0),
       expiresInHours: Math.min(720, Math.max(1, Number(params.expiresInHours) || 72)),
     },
     { token: existingJwt, bypassUnavailableCache: true }

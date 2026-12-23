@@ -14,7 +14,6 @@ import {
   UserCog,
   CloudUpload,
   LayoutGrid,
-  BarChart3,
   Database,
 } from 'lucide-react';
 import { STAFF_ROLE_META } from '@/app/lib/staffUtils';
@@ -32,6 +31,10 @@ const LaoBranchesManagerModal = dynamic(
   { ssr: false }
 );
 const StorageUsage = dynamic(() => import('../StorageUsage'), { ssr: false });
+const ShopMonthlyUsageCard = dynamic(
+  () => import('./ShopMonthlyUsageCard').then((m) => m.ShopMonthlyUsageCard),
+  { ssr: false }
+);
 
 export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
   const [showLegacyRescueModal, setShowLegacyRescueModal] = useState(false);
@@ -54,9 +57,6 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
     showOtherServices,
     togglingOtherServices,
     handleToggleOtherServices,
-    showHomeFinance,
-    togglingHomeFinance,
-    handleToggleHomeFinance,
     navigateSettingsTab,
     handleCopyDisplayId,
     handleQuickAvatarUpload,
@@ -137,12 +137,12 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
             )}
           </div>
 
-          {/* Card 1: Verified Status Row (Owner Only) */}
+          {/* Card 1: Verified Account & Profile Row (Owner Only) */}
           {!isStaffSession && (
           <div className="bg-white dark:bg-[#152038] rounded-2xl border border-slate-100 dark:border-white/10 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.05)] overflow-hidden">
             <button
               type="button"
-              onClick={() => navigateSettingsTab('shop')}
+              onClick={() => navigateSettingsTab('profile')}
               className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
             >
               <div className="flex items-center gap-3.5 min-w-0">
@@ -150,9 +150,14 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
                   <path d="M14 3L5 6.8v6.7c0 5.95 3.84 11.48 9 12.9 5.16-1.42 9-6.95 9-12.9V6.8L14 3Z" stroke="currentColor" strokeWidth="2.2" strokeLinejoin="round" />
                   <path d="M10.2 14.2l2.6 2.6 5.2-5.4" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
-                <span className="text-[14px] sm:text-[15px] font-semibold text-emerald-600 dark:text-emerald-400 truncate">
-                  ຢືນຢັນຕົວຕົນສຳເລັດ
-                </span>
+                <div className="min-w-0 text-left">
+                  <span className="text-[14px] sm:text-[15px] font-semibold text-emerald-600 dark:text-emerald-400 truncate block">
+                    ຢືນຢັນຕົວຕົນສຳເລັດ
+                  </span>
+                  <span className="text-[11px] text-slate-400 truncate block">
+                    ຂໍ້ມູນບັນຊີ • ເບີໂທ • Gmail • ລະຫັດຜ່ານ
+                  </span>
+                </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <span className="text-[11px] font-mono font-bold text-slate-400">@{shopSlug || 'namfon'}</span>
@@ -162,8 +167,19 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
           </div>
           )}
 
-          {/* Storage & Database Quota Card (moved from top header into Settings) */}
-          <StorageUsage variant="settings" />
+          {/* Storage & Database Quota Card (Primary Admin server overview only; sub-shops use Monthly Order Card below) */}
+          {isPrimaryAdmin && <StorageUsage variant="settings" />}
+
+          {/* Daily & Monthly Order Cycle Progress Card */}
+          {!isStaffSession && (
+            <ShopMonthlyUsageCard
+              shopSlug={shopSlug || 'namfon'}
+              shopName={shopName}
+              isPrimary={isPrimaryAdmin}
+              showUpgradeCard={!isPrimaryAdmin}
+              compact
+            />
+          )}
 
           {/* Card 2: Staff Management + Payment & QR / Storefront Rows (Owner Only) */}
           {!isStaffSession && (
@@ -237,64 +253,7 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
               <ChevronRightIcon />
             </button>
 
-            {/* Row 2: View / Edit Profile */}
-            <button
-              type="button"
-              onClick={() => navigateSettingsTab('shop')}
-              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-3.5 min-w-0">
-                <svg viewBox="0 0 28 28" fill="none" className="w-6 h-6 text-[#EC4899] dark:text-pink-400 shrink-0">
-                  <circle cx="12" cy="9.5" r="4" fill="currentColor" fillOpacity="0.35" stroke="currentColor" strokeWidth="1.8" />
-                  <path d="M5 21.5c0-3.6 3.1-6.5 7-6.5 1.5 0 2.9.4 4 1.2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                  <path d="M19.8 14.5l2.7 2.7-5.2 5.2-3 .4.4-3 5.1-5.3Z" fill="currentColor" />
-                </svg>
-                <span className="text-[14px] sm:text-[15px] font-medium text-slate-800 dark:text-slate-100 truncate">
-                  ເບິ່ງຂໍ້ມູນໂປຣໄຟລ໌
-                </span>
-              </div>
-              <ChevronRightIcon />
-            </button>
-
-            {/* Row 3: Change PIN */}
-            <button
-              type="button"
-              onClick={() => navigateSettingsTab('pin')}
-              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-3.5 min-w-0">
-                <svg viewBox="0 0 28 28" fill="none" className="w-6 h-6 text-[#1D6FA5] dark:text-sky-400 shrink-0">
-                  <path d="M6.2 14a7.8 7.8 0 1 1 2.1 5.3" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
-                  <path d="M5.5 19.5v-3.8h3.8" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
-                  <rect x="11" y="13" width="6" height="5" rx="1.2" fill="currentColor" />
-                  <path d="M12.2 13v-1.5a1.8 1.8 0 0 1 3.6 0V13" stroke="currentColor" strokeWidth="1.7" />
-                </svg>
-                <span className="text-[14px] sm:text-[15px] font-medium text-slate-800 dark:text-slate-100 truncate">
-                  ປ່ຽນລະຫັດຜ່ານ
-                </span>
-              </div>
-              <ChevronRightIcon />
-            </button>
-
-            {/* Row 4: Change Phone */}
-            <button
-              type="button"
-              onClick={() => navigateSettingsTab('phone')}
-              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-3.5 min-w-0">
-                <svg viewBox="0 0 28 28" fill="none" className="w-6 h-6 text-slate-800 dark:text-slate-200 shrink-0">
-                  <path d="M7.5 6.5h3.2l1.3 3.6-2 1.5a11.5 11.5 0 0 0 5.4 5.4l1.5-2 3.6 1.3v3.2c0 1-.8 1.8-1.8 1.8C11.4 21.3 6.2 16.1 6.2 9.3c0-1 .6-2.8 1.3-2.8Z" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" />
-                  <path d="M15 8.5h5.5M18.2 6l2.5 2.5-2.5 2.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                <span className="text-[14px] sm:text-[15px] font-medium text-slate-800 dark:text-slate-100 truncate">
-                  ປ່ຽນເບີໂທ
-                </span>
-              </div>
-              <ChevronRightIcon />
-            </button>
-
-            {/* Row 4.5: Transport Company Registered Phones */}
+            {/* Row 2: Transport Company Registered Phones */}
             <button
               type="button"
               onClick={() => navigateSettingsTab('transport_phones')}
@@ -398,61 +357,6 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
                   <span
                     className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
                       showOtherServices ? 'translate-x-5.5' : 'translate-x-0.5'
-                    }`}
-                  />
-                </span>
-              </div>
-            </button>
-
-            {/* Row 5.6: Per-Shop Toggle for Home Financial Dashboard (always visible in Dashboard tab) */}
-            <button
-              type="button"
-              role="switch"
-              aria-checked={showHomeFinance}
-              disabled={togglingHomeFinance}
-              onClick={() => void handleToggleHomeFinance()}
-              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer disabled:opacity-70"
-            >
-              <div className="flex items-center gap-3.5 min-w-0 text-left">
-                <div className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
-                  showHomeFinance
-                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                    : 'bg-slate-200/80 dark:bg-slate-700/70 text-slate-400 dark:text-slate-500'
-                }`}>
-                  <BarChart3 className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[14px] sm:text-[15px] font-medium text-slate-800 dark:text-slate-100 truncate">
-                      ສະແດງສະຫຼຸບການເງິນໜ້າຫຼັກ
-                    </span>
-                    <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full shrink-0 ${
-                      showHomeFinance
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-slate-200/80 dark:bg-slate-700 text-slate-500 dark:text-slate-400'
-                    }`}>
-                      {showHomeFinance ? 'ເປີດ' : 'ປິດ'}
-                    </span>
-                  </div>
-                  <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate block mt-0.5">
-                    ສະເພາະບັນຊີ @{shopSlug} • ປິດແລ້ວເບິ່ງໄດ້ໃນໜ້າລາຍງານ
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {togglingHomeFinance && (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-500" />
-                )}
-                <span
-                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ${
-                    showHomeFinance
-                      ? 'bg-emerald-500 shadow-inner shadow-emerald-600/30'
-                      : 'bg-slate-300 dark:bg-slate-700'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
-                      showHomeFinance ? 'translate-x-5.5' : 'translate-x-0.5'
                     }`}
                   />
                 </span>

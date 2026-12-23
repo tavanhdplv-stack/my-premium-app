@@ -22,7 +22,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const isStorefront = typeof window !== 'undefined' && (
       window.location.hostname.includes('namfon-shop') ||
-      window.location.pathname.includes('/storefront')
+      window.location.hostname.includes('lao-preoder-shop') ||
+      window.location.pathname.includes('/storefront') ||
+      window.location.pathname.startsWith('/shipping') ||
+      window.location.pathname.startsWith('/order-items') ||
+      window.location.pathname.startsWith('/s/') ||
+      window.location.pathname.startsWith('/i/') ||
+      window.location.pathname.startsWith('/stock')
     );
 
     if (isStorefront) {
@@ -52,7 +58,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const setTheme = (next: Theme) => {
     const isStorefront = typeof window !== 'undefined' && (
       window.location.hostname.includes('namfon-shop') ||
-      window.location.pathname.includes('/storefront')
+      window.location.hostname.includes('lao-preoder-shop') ||
+      window.location.pathname.includes('/storefront') ||
+      window.location.pathname.startsWith('/shipping') ||
+      window.location.pathname.startsWith('/order-items') ||
+      window.location.pathname.startsWith('/s/') ||
+      window.location.pathname.startsWith('/i/') ||
+      window.location.pathname.startsWith('/stock')
     );
     if (isStorefront) {
       setThemeState('light');

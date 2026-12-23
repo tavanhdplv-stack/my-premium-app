@@ -38,6 +38,7 @@ import {
   isValidNewPassword,
   normalizeOtpCode,
 } from '@/app/lib/inviteAuthUtils';
+import { extractShortCodeFromPathname } from '@/app/lib/shortLinkUtils';
 import { applySessionToStorage } from '@/app/components/PhoneAuth';
 
 type RegisterStep = 1 | 2 | 3 | 4;
@@ -108,7 +109,9 @@ export default function InviteRegisterPage() {
     if (typeof window === 'undefined') return;
     let active = true;
     const params = new URLSearchParams(window.location.search);
-    const token = (params.get('invite') || '').trim();
+    const token = (
+      params.get('invite') || extractShortCodeFromPathname(window.location.pathname, 'r')
+    ).trim();
 
     Promise.resolve()
       .then(async () => {
@@ -445,7 +448,7 @@ export default function InviteRegisterPage() {
                   <Store className="w-5 h-5 stroke-[2.1]" />
                 </div>
                 <div className="min-w-0">
-                  <h1 className="text-[22px] sm:text-2xl font-black tracking-tight text-slate-900 leading-tight truncate">
+                  <h1 className="text-[22px] sm:text-2xl font-black tracking-tight text-slate-900 leading-normal py-0.5">
                     ເຂົ້າສູ່ລະບົບ
                   </h1>
                   {usedActiveShop && (
@@ -626,7 +629,7 @@ export default function InviteRegisterPage() {
               {/* Step Heading */}
               {step <= 3 && currentMeta && (
                 <div className="mb-5">
-                  <h1 className="text-[22px] sm:text-2xl font-black tracking-tight text-slate-900 leading-tight">
+                  <h1 className="text-[22px] sm:text-2xl font-black tracking-tight text-slate-900 leading-normal py-0.5">
                     {currentMeta.title}
                   </h1>
                   <p className="text-xs font-medium text-slate-500 mt-1">

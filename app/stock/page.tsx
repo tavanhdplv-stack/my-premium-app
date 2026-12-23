@@ -1,11 +1,12 @@
 'use client';
 
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { Share2 } from 'lucide-react';
+import { Lock, Share2 } from 'lucide-react';
 import { fetchStockRows } from '../lib/orderFetch';
 import { copyToClipboard } from '../lib/clipboard';
 import { catalogUrl, shareCatalog } from '../lib/stockShare';
-import { DEFAULT_SETTINGS, StoreStorage, formatKip } from '../storefront/storeData';
+import { isStockCatalogAllowedForShop } from '../lib/authUtils';
+import { EMPTY_SHOP_SETTINGS, StoreStorage, formatKip } from '../storefront/storeData';
 import type { StorefrontProduct } from '../storefront/types';
 import StoreHeader from '../storefront/components/StoreHeader';
 import StoreBanner from '../storefront/components/StoreBanner';
@@ -31,9 +32,9 @@ const all = 'ທັງໝົດ';
 
 export default function StockCatalog() {
   const [shop, setShop] = useState('');
-  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState(EMPTY_SHOP_SETTINGS);
   const [products, setProducts] = useState<StorefrontProduct[]>([]);
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [state, setState] = useState<'loading' | 'ready' | 'error' | 'locked'>('loading');
   const [category, setCategory] = useState(all);
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -52,6 +53,12 @@ export default function StockCatalog() {
       setFavorites(StoreStorage.getFavorites('stock:' + slug));
     }
     async function load() {
+      const allowed = await isStockCatalogAllowedForShop(slug);
+      if (!active) return;
+      if (!allowed) {
+        setState('locked');
+        return;
+      }
       const { data, error } = await fetchStockRows<StockRow>(slug);
       if (!active) return;
       if (error) throw error;
@@ -136,6 +143,24 @@ export default function StockCatalog() {
   const openContact = () => { setDetail(null); setPanel('contact'); };
   const openTracker = () => setPanel('tracker');
   const close = () => setPanel('');
+
+  if (state === 'locked') {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4 font-lao">
+        <div className="max-w-md w-full rounded-[28px] bg-slate-900/95 border border-white/10 p-7 text-center space-y-4 shadow-2xl">
+          <div className="w-16 h-16 rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center mx-auto">
+            <Lock className="w-8 h-8" />
+          </div>
+          <h2 className="text-lg font-black text-white">
+            ລິ້ງລາຍການສິນຄ້າໃນສາງຍັງບໍ່ໄດ້ເປີດໃຊ້ງານ
+          </h2>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            ຮ້ານຄ້າ <strong>@{shop}</strong> ຍັງບໍ່ໄດ້ເປີດສິດການແຊຣ໌ລິ້ງສິນຄ້າໃນສາງ ກະລຸນາຕິດຕໍ່ເຈົ້າຂອງຮ້ານ ຫຼື ຜູ້ດູແລລະບົບໂດຍກົງ
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-lao selection:bg-teal-500/30">

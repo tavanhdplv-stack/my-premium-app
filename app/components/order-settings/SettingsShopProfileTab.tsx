@@ -2,10 +2,8 @@
 
 import React from 'react';
 import {
-  Store,
   Phone,
   XCircle,
-  Image as ImageIcon,
   UploadCloud,
   ExternalLink,
   Copy,
@@ -25,12 +23,7 @@ import type { OrderSettingsCtx } from './useOrderSettingsState';
 export function SettingsShopProfileTab({ ctx }: { ctx: OrderSettingsCtx }) {
   const {
     activeTab,
-    shopName,
-    setShopName,
-    shopLogo,
-    setShopLogo,
     shopPhone,
-    setShopPhone,
     transportPhones,
     setTransportPhones,
     shopSlug,
@@ -78,7 +71,7 @@ export function SettingsShopProfileTab({ ctx }: { ctx: OrderSettingsCtx }) {
                 • ຖ້າລູກຄ້າເລືອກ <b>ຮຸ່ງອາລຸນ</b> → ບິນຈະໃຊ້ເບີຮຸ່ງອາລຸນເປັນເບີຜູ້ຝາກອັດຕະໂນມັດ
               </p>
               <p className="text-indigo-700/80 dark:text-indigo-300/80">
-                • ຖ້າປະວ່າງໄວ້ ລະບົບຈະໃຊ້ເບີໂທຫຼັກຂອງຮ້ານ (<b>{shopPhone || '020 5579 6816'}</b>) ແທນ
+                • ຖ້າປະວ່າງໄວ້ ລະບົບຈະໃຊ້ເບີໂທຫຼັກຂອງຮ້ານ (<b>{shopPhone || (isPrimaryAdmin ? '020 5579 6816' : 'ຍັງບໍ່ໄດ້ຕັ້ງເບີໂທ')}</b>) ແທນ
               </p>
             </div>
 
@@ -116,7 +109,7 @@ export function SettingsShopProfileTab({ ctx }: { ctx: OrderSettingsCtx }) {
                 <div className="px-3 py-2 rounded-xl bg-white/90 dark:bg-slate-900/70 border border-rose-100 dark:border-rose-500/20 text-[11px] font-mono text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
                   <span className="text-slate-400 font-sans font-semibold">ຕົວຢ່າງໃນບິນ:</span>
                   <span className="font-bold text-rose-700 dark:text-rose-300 truncate">
-                    ຜູ້ຝາກ: {formatPhoneWithZero(transportPhones.anousith.trim() || shopPhone || '020 5579 6816')}
+                    ຜູ້ຝາກ: {formatPhoneWithZero(transportPhones.anousith.trim() || shopPhone || (isPrimaryAdmin ? '020 5579 6816' : '')) || '-'}
                   </span>
                 </div>
               </div>
@@ -154,7 +147,7 @@ export function SettingsShopProfileTab({ ctx }: { ctx: OrderSettingsCtx }) {
                 <div className="px-3 py-2 rounded-xl bg-white/90 dark:bg-slate-900/70 border border-sky-100 dark:border-sky-500/20 text-[11px] font-mono text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
                   <span className="text-slate-400 font-sans font-semibold">ຕົວຢ່າງໃນບິນ:</span>
                   <span className="font-bold text-sky-700 dark:text-sky-300 truncate">
-                    ຜູ້ຝາກ: {formatPhoneWithZero(transportPhones.hal.trim() || shopPhone || '020 5579 6816')}
+                    ຜູ້ຝາກ: {formatPhoneWithZero(transportPhones.hal.trim() || shopPhone || (isPrimaryAdmin ? '020 5579 6816' : '')) || '-'}
                   </span>
                 </div>
               </div>
@@ -164,165 +157,11 @@ export function SettingsShopProfileTab({ ctx }: { ctx: OrderSettingsCtx }) {
       )}
 
       {/* ══════════════════════════════════════════════════════════════════════
-          CATEGORY 1: ຮ້ານຄ້າ & ການຊຳລະ (Shop Profile, Storefront & BCEL QR)
+          CATEGORY 1: ບັນຊີຮັບເງິນ QR & ໜ້າຮ້ານ (Payment QR & Online Storefront)
          ══════════════════════════════════════════════════════════════════════ */}
       {activeTab === 'shop' && (
         <div className="space-y-5">
-          {/* Card 1: Basic Shop Profile */}
-          <SettingSection
-            label="ຂໍ້ມູນພື້ນຖານຮ້ານຄ້າ"
-            subtitle="ຊື່ຮ້ານ, ເບີໂທຕິດຕໍ່ ແລະ ຮູບໂລໂກ້ປະຈຳຮ້ານ"
-            color="bg-violet-500/10 text-violet-600 dark:text-violet-400"
-            icon={<Store className="w-5 h-5" />}
-            onSave={handleSaveShopInfo}
-            saving={savingSection === 'shop'}
-            saveLabel="ບັນທຶກຂໍ້ມູນຮ້ານຄ້າ"
-          >
-            {/* Logo Upload Row */}
-            <div className="flex flex-col sm:flex-row sm:items-center gap-4 p-4 rounded-2xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-700/50">
-              <div className="relative w-20 h-20 rounded-2xl overflow-hidden border-2 border-white dark:border-slate-700 shadow-md bg-gradient-to-br from-violet-500 to-indigo-600 flex items-center justify-center shrink-0">
-                {shopLogo ? (
-                  <>
-                    <img src={shopLogo} alt="Shop Logo" className="w-full h-full object-cover" />
-                    <button
-                      type="button"
-                      onClick={() => setShopLogo('')}
-                      className="absolute top-1 right-1 bg-black/60 hover:bg-black text-white rounded-full p-1 transition-colors cursor-pointer"
-                      title="ລຶບຮູບໂລໂກ້"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                    </button>
-                  </>
-                ) : (
-                  <Store className="w-8 h-8 text-white" />
-                )}
-              </div>
-
-              <div className="flex-1 space-y-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="file"
-                    accept="image/*"
-                    id="shopLogoUpload"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      setSavingSection('shop');
-                      try {
-                        const { uploadImageDirect } = await import('@/app/lib/uploadImage');
-                        const url = await uploadImageDirect(file);
-                        setShopLogo(url);
-                        showToast('success', 'ອັບໂຫຼດຮູບໂລໂກ້ສຳເລັດແລ້ວ! ຢ່າລືມກົດບັນທຶກ');
-                      } catch {
-                        showToast('error', 'ອັບໂຫຼດຮູບໂລໂກ້ລົ້ມເຫຼວ');
-                      } finally {
-                        setSavingSection(null);
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => document.getElementById('shopLogoUpload')?.click()}
-                    className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold flex items-center gap-2 shadow-xs transition-all cursor-pointer active:scale-95"
-                  >
-                    <UploadCloud className="w-4 h-4" />
-                    <span>ອັບໂຫຼດຮູບໂລໂກ້ຮ້ານ</span>
-                  </button>
-                  <span className="text-[11px] text-slate-400">ຫຼື ວາງລິ້ງຮູບພາບດ້ານລຸ່ມ</span>
-                </div>
-                <div className="relative">
-                  <ImageIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                  <input
-                    type="text"
-                    value={shopLogo}
-                    onChange={(e) => setShopLogo(e.target.value)}
-                    placeholder="https://... (URL ຮູບໂລໂກ້ຮ້ານ)"
-                    className={`${inputCls} pl-10 h-10 text-xs`}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Shop Name & Phone */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className={lbl}>ຊື່ຮ້ານຄ້າ (Shop Name)</label>
-                <input
-                  type="text"
-                  value={shopName}
-                  onChange={(e) => setShopName(e.target.value)}
-                  placeholder="ຕົວຢ່າງ: ຮ້ານ ນໍ້າຝົນ"
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label className={lbl}>ເບີໂທຕິດຕໍ່ຮ້ານ (Shop Phone)</label>
-                <div className="relative">
-                  <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                  <input
-                    type="text"
-                    value={shopPhone}
-                    onChange={(e) => setShopPhone(e.target.value)}
-                    placeholder="020 xxxx xxxx"
-                    className={`${inputCls} pl-10`}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Per-Transport Registered Sender Phones */}
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                    <Truck className="w-4 h-4 text-indigo-500" />
-                    <span>ເບີໂທລົງທະບຽນບໍລິສັດຂົນສົ່ງ (ປ່ຽນອັດຕະໂນມັດຕອນປຣິ້ນ/ຄັດລອກບິນ)</span>
-                  </p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    ຖ້າປ່ອຍວ່າງໄວ້ ລະບົບຈະໃຊ້ເບີໂທຫຼັກຂອງຮ້ານ ({shopPhone || '020 xxxx xxxx'}) ແທນອັດຕະໂນມັດ
-                  </p>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div className="p-3 rounded-2xl bg-rose-50/50 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-500/20 space-y-2">
-                  <label className="flex items-center gap-2 text-xs font-extrabold text-rose-700 dark:text-rose-300">
-                    <img src="/anousith_logo.png" alt="Anousith" className="w-6 h-6 rounded-lg object-cover bg-white border border-rose-200/80 shadow-2xs" />
-                    <span>ອານຸສິດ (Anousith Express)</span>
-                  </label>
-                  <div className="relative">
-                    <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-rose-400" />
-                    <input
-                      type="tel"
-                      value={transportPhones.anousith}
-                      onChange={(e) => setTransportPhones((prev) => ({ ...prev, anousith: e.target.value }))}
-                      placeholder={shopPhone ? `ຄ່າເລີ່ມຕົ້ນ: ${shopPhone}` : '020 xxxx xxxx'}
-                      className={`${inputCls} pl-10 bg-white dark:bg-slate-900`}
-                    />
-                  </div>
-                </div>
-
-                <div className="p-3 rounded-2xl bg-sky-50/50 dark:bg-sky-950/20 border border-sky-200/70 dark:border-sky-500/20 space-y-2">
-                  <label className="flex items-center gap-2 text-xs font-extrabold text-sky-700 dark:text-sky-300">
-                    <img src="/hal_logo_official.jpg" alt="HAL" className="w-6 h-6 rounded-lg object-cover bg-white border border-sky-200/80 shadow-2xs" />
-                    <span>ຮຸ່ງອາລຸນ (HAL Express)</span>
-                  </label>
-                  <div className="relative">
-                    <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-sky-400" />
-                    <input
-                      type="tel"
-                      value={transportPhones.hal}
-                      onChange={(e) => setTransportPhones((prev) => ({ ...prev, hal: e.target.value }))}
-                      placeholder={shopPhone ? `ຄ່າເລີ່ມຕົ້ນ: ${shopPhone}` : '020 xxxx xxxx'}
-                      className={`${inputCls} pl-10 bg-white dark:bg-slate-900`}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          </SettingSection>
-
-          {/* Card 2: Shop Payment QR Code (BCEL One / Bank Transfer — Always available for all shops) */}
+          {/* Card 1: Shop Payment QR Code (BCEL One / Bank Transfer — Always available for all shops) */}
           <SettingSection
             label="QR Code ຮັບເງິນ & ບັນຊີຮ້ານ (BCEL One)"
             subtitle="ສະແດງຮູບ QR Code ແລະ ເລກບັນຊີໃນໜ້າຕື່ມທີ່ຢູ່ລູກຄ້າ (/shipping) ແລະ ໜ້າຮ້ານອອນລາຍ ເພື່ອໃຫ້ລູກຄ້າສະແກນໂອນມັດຈຳໄດ້ທັນທີ"

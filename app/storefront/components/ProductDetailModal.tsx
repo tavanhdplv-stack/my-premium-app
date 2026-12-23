@@ -302,9 +302,12 @@ export default function ProductDetailModal({
   const handleShare = async () => {
     const safeShop = encodeURIComponent((shopId || 'namfon').trim().toLowerCase());
     const safeProd = encodeURIComponent(product.id);
+    const shareOrigin = typeof window !== 'undefined'
+      ? window.location.origin
+      : 'https://lao-preoder-shop.pages.dev';
     try {
       const cleanUrl = typeof window !== 'undefined'
-        ? productLink?.(product.id) ?? `${window.location.origin}${window.location.pathname}?shop=${safeShop}&prod=${safeProd}`
+        ? productLink?.(product.id) ?? `${shareOrigin}${window.location.pathname}?shop=${safeShop}&prod=${safeProd}`
         : '';
       const shareData = {
         title: product.name,
@@ -321,7 +324,7 @@ export default function ProductDetailModal({
       }
     } catch {
       if (typeof window !== 'undefined') {
-        const cleanUrl = productLink?.(product.id) ?? `${window.location.origin}${window.location.pathname}?shop=${safeShop}&prod=${safeProd}`;
+        const cleanUrl = productLink?.(product.id) ?? `${shareOrigin}${window.location.pathname}?shop=${safeShop}&prod=${safeProd}`;
         if (await copyToClipboard(cleanUrl)) {
           setCopiedLink(true);
           setTimeout(() => setCopiedLink(false), 2000);
@@ -330,13 +333,14 @@ export default function ProductDetailModal({
     }
   };
 
-  // WhatsApp click handler
-  const waNumber = getWhatsAppNumber(settings?.shopPhone || '020 5579 6816');
-  const waUrl = `https://wa.me/${waNumber}?text=${encodeURIComponent(
-    `ສະບາຍດີ, ສົນໃຈສັ່ງຊື້ສິນຄ້າ:\n- ${product.name}\n- ລາຄາ: ${formatKip(product.price)}${
-      selectedSize ? `\n- ໄຊສ໌: ${selectedSize}` : ''
-    }${selectedColor ? `\n- ສີ: ${selectedColor}` : ''}`
-  )}`;
+  // WhatsApp click handler (never fall back to primary admin phone for other shops)
+  const waNumber = getWhatsAppNumber(settings?.shopPhone);
+  const waText = `ສະບາຍດີ, ສົນໃຈສັ່ງຊື້ສິນຄ້າ:\n- ${product.name}\n- ລາຄາ: ${formatKip(product.price)}${
+    selectedSize ? `\n- ໄຊສ໌: ${selectedSize}` : ''
+  }${selectedColor ? `\n- ສີ: ${selectedColor}` : ''}`;
+  const waUrl = waNumber
+    ? `https://wa.me/${waNumber}?text=${encodeURIComponent(waText)}`
+    : `https://wa.me/?text=${encodeURIComponent(waText)}`;
 
   const handleSelectRelated = (rel: StorefrontProduct) => {
     if (onSelectProduct) {
@@ -349,7 +353,7 @@ export default function ProductDetailModal({
       ? Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)
       : null;
 
-  const shopDisplayName = settings?.shopName || 'ຮ້ານ ນໍ້າຝົນ';
+  const shopDisplayName = settings?.shopName || 'ຮ້ານຄ້າ';
 
   return (
     <div

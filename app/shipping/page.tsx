@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { supabase } from '@/app/lib/supabase';
 import { normalizeLaoPhone, getWhatsAppNumber, formatPhoneWithZero } from '@/app/lib/phoneUtils';
 import { fetchShopBrandingForOrder, isShippingEditableByCustomer } from '@/app/lib/orderLinkUtils';
+import { decodeShortCodeToHexPrefix, extractShortCodeFromPathname } from '@/app/lib/shortLinkUtils';
 import { copyToClipboard } from '@/app/lib/clipboard';
 import { getItemImageUrl, uploadImageDirect } from '@/app/lib/uploadImage';
 import { fetchWithTimeout } from '@/app/lib/fetchWithTimeout';
@@ -145,8 +146,18 @@ interface OrderData {
 
 function ShippingContent() {
   const searchParams = useSearchParams();
-  const orderId = searchParams.get('id') || searchParams.get('orderId') || '';
-  const publicToken = (searchParams.get('token') || '').trim();
+  const queryOrderId = searchParams.get('id') || searchParams.get('orderId') || '';
+  const queryPublicToken = (searchParams.get('token') || '').trim();
+  const queryShortCode = (searchParams.get('c') || '').trim();
+  const pathShortCode = useMemo(
+    () => (typeof window !== 'undefined' ? extractShortCodeFromPathname(window.location.pathname, 's') : ''),
+    []
+  );
+  const shortCode = queryShortCode || pathShortCode;
+  const [resolvedOrderId, setResolvedOrderId] = useState(queryOrderId);
+  const [resolvedPublicToken, setResolvedPublicToken] = useState(queryPublicToken);
+  const orderId = resolvedOrderId || queryOrderId;
+  const publicToken = resolvedPublicToken || queryPublicToken;
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -155,7 +166,8 @@ function ShippingContent() {
   const [order, setOrder] = useState<OrderData | null>(null);
 
   // Shop info (loaded strictly from server-resolved shop branding — never localStorage)
-  const [shopName, setShopName] = useState('ຮ້ານ ນໍ້າຝົນ');
+  const [shopSlug, setShopSlug] = useState('');
+  const [shopName, setShopName] = useState('');
   const [shopPhone, setShopPhone] = useState('');
   const [shopLogo, setShopLogo] = useState<string>('');
   const [shopQrImage, setShopQrImage] = useState<string>('');
@@ -234,7 +246,8 @@ function ShippingContent() {
   }, [enlargedImage]);
 
   useEffect(() => {
-    if (!orderId) {
+    const shortHexPrefix = !queryOrderId && shortCode ? decodeShortCodeToHexPrefix(shortCode) : null;
+    if (!queryOrderId && !shortHexPrefix) {
       setLoading(false);
       setErrorMsg('ບໍ່ພົບລະຫັດອໍເດີ ກະລຸນາກວດສອບລິ້ງທີ່ໄດ້ຮັບຈາກທາງຮ້ານ');
       return;
@@ -242,6 +255,24 @@ function ShippingContent() {
 
     let cancelled = false;
     let inFlight = false;
+    let liveChannel: ReturnType<typeof supabase.channel> | null = null;
+    let realtimeSubscribed = false;
+
+    const attachRealtime = (targetId: string) => {
+      if (!targetId || liveChannel || cancelled) return;
+      liveChannel = supabase
+        .channel(`shipping_order_${targetId}`)
+        .on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'orders', filter: `id=eq.${targetId}` },
+          () => {
+            void fetchOrder(true);
+          }
+        )
+        .subscribe((status) => {
+          realtimeSubscribed = status === 'SUBSCRIBED';
+        });
+    };
 
     const fetchOrder = async (silent = false) => {
       if (silent && inFlight) return;
@@ -251,10 +282,14 @@ function ShippingContent() {
         setErrorMsg('');
       }
       try {
-        const { data: rpcData, error } = await supabase.rpc('get_public_order', {
-          p_order_id: orderId,
-          ...(publicToken ? { p_token: publicToken } : {}),
-        });
+        const { data: rpcData, error } = queryOrderId
+          ? await supabase.rpc('get_public_order', {
+              p_order_id: queryOrderId,
+              ...(queryPublicToken ? { p_token: queryPublicToken } : {}),
+            })
+          : await supabase.rpc('get_public_order_by_code', {
+              p_hex_prefix: shortHexPrefix,
+            });
         const data = rpcData as any;
 
         if (cancelled) return;
@@ -264,6 +299,14 @@ function ShippingContent() {
             setErrorMsg('ບໍ່ພົບຂໍ້ມູນອໍເດີນີ້ໃນລະບົບ ຫຼື ອໍເດີອາດຖືກລຶບແລ້ວ');
           }
           return;
+        }
+
+        if (data.id) {
+          setResolvedOrderId(String(data.id));
+          attachRealtime(String(data.id));
+        }
+        if (typeof data.public_token === 'string' && data.public_token.trim()) {
+          setResolvedPublicToken(data.public_token.trim());
         }
 
         const sanitizedData: OrderData = {
@@ -322,8 +365,12 @@ function ShippingContent() {
 
           const branding = await fetchShopBrandingForOrder(data);
           if (!cancelled) {
-            if (branding.shopName) setShopName(branding.shopName);
-            if (branding.shopPhone) setShopPhone(branding.shopPhone);
+            setShopSlug(branding.shopSlug || '');
+            setShopName(branding.shopName || '');
+            setShopPhone(branding.shopPhone || '');
+            if (branding.shopName && typeof document !== 'undefined') {
+              document.title = `${branding.shopName} • ຕື່ມຂໍ້ມູນຈັດສົ່ງ`;
+            }
             if (branding.shopLogo) setShopLogo(branding.shopLogo);
             if (branding.transportPhones) setTransportPhones(branding.transportPhones);
             if (branding.bcelQrImage) setShopQrImage(branding.bcelQrImage);
@@ -345,21 +392,9 @@ function ShippingContent() {
     };
 
     void fetchOrder(false);
-
-    // 1) Realtime listener for instant updates to product images, items, price, and status
-    let realtimeSubscribed = false;
-    const channel = supabase
-      .channel(`shipping_order_${orderId}`)
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'orders', filter: `id=eq.${orderId}` },
-        () => {
-          void fetchOrder(true);
-        }
-      )
-      .subscribe((status) => {
-        realtimeSubscribed = status === 'SUBSCRIBED';
-      });
+    if (queryOrderId) {
+      attachRealtime(queryOrderId);
+    }
 
     // 2) Instant refresh when switching back to this tab/window or reconnecting
     const onFocusOrVisible = () => {
@@ -384,9 +419,9 @@ function ShippingContent() {
       window.removeEventListener('focus', onFocusOrVisible);
       window.removeEventListener('online', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
-      supabase.removeChannel(channel);
+      if (liveChannel) supabase.removeChannel(liveChannel);
     };
-  }, [orderId]);
+  }, [queryOrderId, queryPublicToken, shortCode]);
 
   const parsedClaimAmount = (() => {
     const digits = claimedDepositInput.replace(/[^\d]/g, '');
@@ -508,8 +543,8 @@ function ShippingContent() {
     });
 
     const lines = [
-      sName || 'ຮ້ານ ນໍ້າຝົນ',
-      `ຜູ້ຝາກ: ${sPhone || '020 5579 6816'}`,
+      sName || (shopSlug === 'namfon' ? 'ຮ້ານ ນໍ້າຝົນ' : 'ຮ້ານຄ້າ'),
+      ...(sPhone ? [`ຜູ້ຝາກ: ${sPhone}`] : []),
       divider,
       `ຜູ້ຮັບ: ${(orderData.customer_name || 'ລູກຄ້າ').trim()}`,
       `ເບີໂທ: ${normPhone || '-'}`,
@@ -788,14 +823,16 @@ function ShippingContent() {
       };
       setOrder(updatedOrder);
 
-      // Build WhatsApp message & URL to the seller
-      const resolvedSenderPhone = formatPhoneWithZero(
-        resolveSenderPhoneForTransport(
-          transport.trim(),
-          transportPhones,
-          shopPhone || '020 5579 6816'
-        )
-      ) || shopPhone || '020 5579 6816';
+      // Build WhatsApp message & URL strictly to THIS order's shop (never fall back to primary admin for other shops)
+      const effectiveShopPhone = shopPhone || (shopSlug === 'namfon' ? '020 5579 6816' : '');
+      const resolvedSenderPhone =
+        formatPhoneWithZero(
+          resolveSenderPhoneForTransport(
+            transport.trim(),
+            transportPhones,
+            effectiveShopPhone
+          )
+        ) || effectiveShopPhone;
       const waText = buildWhatsAppMessage(
         updatedOrder,
         transport.trim(),
@@ -807,8 +844,10 @@ function ShippingContent() {
         resolvedSenderPhone,
         finalClaim
       );
-      const waNum = getWhatsAppNumber(shopPhone || '020 5579 6816');
-      const waUrl = `https://api.whatsapp.com/send?phone=${waNum}&text=${encodeURIComponent(waText)}`;
+      const waNum = getWhatsAppNumber(effectiveShopPhone);
+      const waUrl = waNum
+        ? `https://api.whatsapp.com/send?phone=${waNum}&text=${encodeURIComponent(waText)}`
+        : `https://api.whatsapp.com/send?text=${encodeURIComponent(waText)}`;
 
       setLastGeneratedWaText(waText);
       setLastGeneratedWaUrl(waUrl);
@@ -878,22 +917,7 @@ function ShippingContent() {
 
   // Success Confirmation Screen (one-time submission — locked after submit)
   if (submitted) {
-    const waUrlToUse =
-      lastGeneratedWaUrl ||
-      `https://api.whatsapp.com/send?phone=${getWhatsAppNumber(shopPhone || '020 5579 6816')}&text=${encodeURIComponent(
-        lastGeneratedWaText ||
-          buildWhatsAppMessage(
-            order,
-            transport,
-            village,
-            district,
-            province,
-            customerPhone || order.phone,
-            shopName,
-            shopPhone
-          )
-      )}`;
-
+    const effectiveShopPhone = shopPhone || (shopSlug === 'namfon' ? '020 5579 6816' : '');
     const waTextToCopy =
       lastGeneratedWaText ||
       buildWhatsAppMessage(
@@ -904,8 +928,14 @@ function ShippingContent() {
         province,
         customerPhone || order.phone,
         shopName,
-        shopPhone
+        effectiveShopPhone
       );
+    const fallbackWaNum = getWhatsAppNumber(effectiveShopPhone);
+    const waUrlToUse =
+      lastGeneratedWaUrl ||
+      (fallbackWaNum
+        ? `https://api.whatsapp.com/send?phone=${fallbackWaNum}&text=${encodeURIComponent(waTextToCopy)}`
+        : `https://api.whatsapp.com/send?text=${encodeURIComponent(waTextToCopy)}`);
 
     return (
       <div className="min-h-screen bg-gradient-to-b from-emerald-50/50 via-slate-50 to-slate-100 py-6 px-3 sm:px-6 flex flex-col items-center justify-center">
@@ -943,7 +973,8 @@ function ShippingContent() {
               <span>ສົ່ງແຈ້ງເຕືອນຫາແມ່ຄ້າຜ່ານ WhatsApp</span>
             </div>
             <p className="text-xs text-slate-600 max-w-sm leading-relaxed">
-              ລະບົບໄດ້ບັນທຶກທີ່ຢູ່ແລ້ວ ແລະ ກຳລັງເປີດ WhatsApp ສົ່ງຫາເບີແມ່ຄ້າ (<strong>{shopPhone}</strong>) ຫາກລະບົບບໍ່ເປີດອັດຕະໂນມັດ ກະລຸນາກົດປຸ່ມສີຂຽວຂ້າງລຸ່ມ:
+              ລະບົບໄດ້ບັນທຶກທີ່ຢູ່ແລ້ວ ແລະ ກຳລັງເປີດ WhatsApp ສົ່ງຫາເບີແມ່ຄ້າ
+              {effectiveShopPhone ? <> (<strong>{effectiveShopPhone}</strong>)</> : null} ຫາກລະບົບບໍ່ເປີດອັດຕະໂນມັດ ກະລຸນາກົດປຸ່ມສີຂຽວຂ້າງລຸ່ມ:
             </p>
 
             {/* Compact Green WhatsApp Button */}
@@ -1092,7 +1123,7 @@ function ShippingContent() {
             </div>
             <div className="min-w-0">
               <h1 className="text-base sm:text-lg font-black text-slate-900 tracking-tight truncate">
-                {shopName || 'ຮ້ານ ນໍ້າຝົນ'}
+                {shopName || (shopSlug === 'namfon' ? 'ຮ້ານ ນໍ້າຝົນ' : 'ຮ້ານຄ້າ')}
               </h1>
               <p className="text-[11px] font-bold text-slate-400 truncate">
                 {isShippingLocked

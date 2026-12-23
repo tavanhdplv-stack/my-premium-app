@@ -73,8 +73,8 @@ export function OrderActionModal({
   const remainingBalance = Math.max(0, totalSales - currentDepositNum);
 
   const shippingLink = useMemo(
-    () => getCustomerShippingLink(order.id, order.public_token),
-    [order.id, order.public_token]
+    () => getCustomerShippingLink(order.id, order.public_token, order.shop_id),
+    [order.id, order.public_token, order.shop_id]
   );
 
   const hasFullShippingAddress = Boolean(
@@ -113,6 +113,7 @@ export function OrderActionModal({
     const message = buildOrderShippingWhatsAppMessage({
       id: order.id,
       public_token: order.public_token,
+      shop_id: order.shop_id,
       items: order.items,
       deposit: order.deposit,
       total_sales: totalSales,

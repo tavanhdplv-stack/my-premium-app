@@ -25,10 +25,10 @@ import {
 } from './types';
 import {
   StoreStorage,
-  DEFAULT_SETTINGS,
+  EMPTY_SHOP_SETTINGS,
   subscribeToStorefrontRealtime,
 } from './storeData';
-import { isStorefrontAllowedForShop } from '@/app/lib/authUtils';
+import { isStorefrontAllowedForShop, isStockCatalogAllowedForShop } from '@/app/lib/authUtils';
 import {
   ShoppingCart,
   PhoneCall,
@@ -77,11 +77,12 @@ export default function StorefrontPage() {
   const [isClient, setIsClient] = useState(false);
   const [currentShop, setCurrentShop] = useState('namfon');
   const [storefrontAllowed, setStorefrontAllowed] = useState<boolean>(true);
+  const [stockCatalogAllowed, setStockCatalogAllowed] = useState<boolean>(false);
   const [products, setProducts] = useState<StorefrontProduct[]>([]);
   const [orders, setOrders] = useState<StorefrontOrder[]>([]);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [favorites, setFavorites] = useState<string[]>([]);
-  const [settings, setSettings] = useState<StorefrontSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<StorefrontSettings>(EMPTY_SHOP_SETTINGS);
 
   // Filter & Search states
   const [selectedCategory, setSelectedCategory] = useState<ProductCategory>('ທັງໝົດ');
@@ -227,8 +228,12 @@ export default function StorefrontPage() {
     const prodParam = params.get('prod') || params.get('product') || params.get('p');
 
     const loadInitialData = async () => {
-      const allowed = await isStorefrontAllowedForShop(shop);
+      const [allowed, stockAllowed] = await Promise.all([
+        isStorefrontAllowedForShop(shop),
+        isStockCatalogAllowedForShop(shop),
+      ]);
       setStorefrontAllowed(allowed);
+      setStockCatalogAllowed(stockAllowed);
       if (!allowed) return;
 
       const [prods, sttngs] = await Promise.all([
@@ -881,13 +886,15 @@ export default function StorefrontPage() {
 
       {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3.5 sm:px-6 lg:px-8 py-3 sm:py-5 space-y-4 sm:space-y-5 pb-2 sm:pb-4">
-        <a href={catalogUrl(currentShop)} className="group flex items-center gap-3 rounded-2xl bg-gradient-to-r from-teal-950 to-teal-700 p-4 text-white shadow-sm">
-          <ShoppingBag className="rounded-xl bg-white/15 p-2" size={42}/>
-          <span className="flex-1 font-bold">ສິນຄ້າໃນສາງ</span>
-          <span className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-bold text-teal-900">
-            ເບິ່ງທັງໝົດ <ArrowRight size={16}/>
-          </span>
-        </a>
+        {stockCatalogAllowed && (
+          <a href={catalogUrl(currentShop)} className="group flex items-center gap-3 rounded-2xl bg-gradient-to-r from-teal-950 to-teal-700 p-4 text-white shadow-sm">
+            <ShoppingBag className="rounded-xl bg-white/15 p-2" size={42}/>
+            <span className="flex-1 font-bold">ສິນຄ້າໃນສາງ</span>
+            <span className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-bold text-teal-900">
+              ເບິ່ງທັງໝົດ <ArrowRight size={16}/>
+            </span>
+          </a>
+        )}
 
         {/* Banner & Category filters */}
         <StoreBanner

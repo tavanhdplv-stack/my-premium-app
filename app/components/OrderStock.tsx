@@ -12,7 +12,9 @@ import {
   saveStockCategories,
 } from '@/app/lib/stockCategories';
 import { StockCategoryManager } from './stock/StockCategoryManager';
-import { ExternalLink, LayoutGrid, Share2 } from 'lucide-react';
+import { ExternalLink, LayoutGrid, Lock, Share2 } from 'lucide-react';
+import Swal from 'sweetalert2';
+import { isStockCatalogAllowedForShop } from '@/app/lib/authUtils';
 
 import React, { useState, useEffect, useRef, useCallback, useMemo, useDeferredValue } from 'react';
 import { supabase } from '@/app/lib/supabase';
@@ -174,6 +176,31 @@ export default function OrderStock({ currentUser, onOpenCreatedOrder, isActive =
   const [movementModal, setMovementModal] = useState<StockItem | null>(null);
   const [movements, setMovements] = useState<any[]>([]);
   const [movementsLoading, setMovementsLoading] = useState(false);
+
+  // Per-shop stock catalog share-link permission
+  const [stockCatalogAllowed, setStockCatalogAllowed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const slug = (getCurrentShopSlug() || 'namfon').toLowerCase();
+    if (slug === 'namfon' || slug === '2055796816') return true;
+    return localStorage.getItem('allowStockCatalog') === 'true';
+  });
+
+  useEffect(() => {
+    let active = true;
+    const slug = (getCurrentShopSlug() || 'namfon').toLowerCase();
+    isStockCatalogAllowedForShop(slug)
+      .then((allowed) => {
+        if (!active) return;
+        setStockCatalogAllowed(allowed);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('allowStockCatalog', String(allowed));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const fetchStocks = useCallback(async (silent = false) => {
     if (!silent) setListLoading(true);
@@ -915,26 +942,47 @@ export default function OrderStock({ currentUser, onOpenCreatedOrder, isActive =
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <a
-              href={catalogUrl(getCurrentShopSlug())}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="ເບິ່ງໜ້າລູກຄ້າ"
-              aria-label="ເບິ່ງໜ້າລູກຄ້າ"
-              className="h-8 px-2.5 sm:px-3 rounded-xl bg-slate-100/90 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 text-[11px] font-bold inline-flex items-center gap-1 transition-all active:scale-95"
-            >
-              <ExternalLink className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
-              <span className="hidden sm:inline">ໜ້າລູກຄ້າ</span>
-            </a>
-            <button
-              type="button"
-              onClick={() => shareCatalog(getCurrentShopSlug())}
-              className="h-8 px-3 rounded-xl bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"
-            >
-              <Share2 className="w-3.5 h-3.5 shrink-0" />
-              <span>ແຊຣ໌</span>
-              <span className="hidden sm:inline">ໃຫ້ລູກຄ້າ</span>
-            </button>
+            {stockCatalogAllowed ? (
+              <>
+                <a
+                  href={catalogUrl(getCurrentShopSlug())}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="ເບິ່ງໜ້າລູກຄ້າ"
+                  aria-label="ເບິ່ງໜ້າລູກຄ້າ"
+                  className="h-8 px-2.5 sm:px-3 rounded-xl bg-slate-100/90 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 text-[11px] font-bold inline-flex items-center gap-1 transition-all active:scale-95"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                  <span className="hidden sm:inline">ໜ້າລູກຄ້າ</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => shareCatalog(getCurrentShopSlug())}
+                  className="h-8 px-3 rounded-xl bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>ແຊຣ໌</span>
+                  <span className="hidden sm:inline">ໃຫ້ລູກຄ້າ</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  void Swal.fire({
+                    icon: 'info',
+                    title: 'ລິ້ງສິນຄ້າໃນສາງຖືກປິດໄວ້',
+                    text: 'ບັນຊີຮ້ານນີ້ຍັງບໍ່ໄດ້ເປີດສິດແຊຣ໌ລິ້ງສິນຄ້າໃນສາງ ກະລຸນາຕິດຕໍ່ຜູ້ດູແລລະບົບເພື່ອເປີດໃຊ້ງານ',
+                    confirmButtonText: 'ຕົກລົງ',
+                  });
+                }}
+                className="h-8 px-2.5 sm:px-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200/80 dark:border-slate-700 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                title="ລິ້ງສິນຄ້າໃນສາງຍັງບໍ່ໄດ້ເປີດໃຊ້ງານ"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>ລິ້ງສິນຄ້າປິດຢູ່</span>
+              </button>
+            )}
           </div>
         </div>
 

@@ -117,6 +117,7 @@ export function Toggle({
 
 export type CategoryTab =
   | 'hub'
+  | 'profile'
   | 'shop'
   | 'staff'
   | 'shops'
