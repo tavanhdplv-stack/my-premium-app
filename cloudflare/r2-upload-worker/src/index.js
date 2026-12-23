@@ -325,6 +325,8 @@ function jsonResponse(body, status, corsHeaders, extraHeaders = {}) {
     headers: {
       'Content-Type': 'application/json',
       'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
       'Cache-Control': 'no-store',
       ...corsHeaders,
       ...extraHeaders,
@@ -1155,13 +1157,25 @@ export default {
         return jsonResponse({ ok: false, error: 'Realtime Durable Object not configured' }, 503, corsHeaders);
       }
 
-      // Support JWT via Authorization header OR `?token=` query param (standard browser WebSocket API)
+      // Support JWT via:
+      // 1) Sec-WebSocket-Protocol: preorder-rt, bearer.<jwt> (recommended — never appears in URL/proxy logs!)
+      // 2) Authorization: Bearer <jwt>
+      // 3) Legacy `?token=<jwt>` query param
+      const rawProtos = (request.headers.get('Sec-WebSocket-Protocol') || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const protoBearer = rawProtos.find((p) => p.startsWith('bearer.'));
+      const protoToken = protoBearer ? protoBearer.slice('bearer.'.length).trim() : '';
+      const selectedProto = rawProtos.includes('preorder-rt') ? 'preorder-rt' : '';
       const queryToken = (url.searchParams.get('token') || '').trim();
-      const authReq = queryToken
+      const extractedToken = protoToken || queryToken;
+
+      const authReq = extractedToken
         ? new Request(request.url, {
             headers: {
               ...Object.fromEntries(request.headers.entries()),
-              Authorization: `Bearer ${queryToken}`,
+              Authorization: `Bearer ${extractedToken}`,
             },
           })
         : request;
@@ -1181,6 +1195,9 @@ export default {
       const forwardHeaders = new Headers(request.headers);
       forwardHeaders.set('X-Room-Shop-Id', auth.claims.shop_id);
       forwardHeaders.set('X-Room-Role', auth.claims.app_role || 'shop_owner');
+      if (selectedProto) {
+        forwardHeaders.set('X-Room-Selected-Protocol', selectedProto);
+      }
       return stub.fetch(new Request('https://shop-room.internal/ws', { headers: forwardHeaders }));
     }
 
@@ -1336,16 +1353,16 @@ export default {
     if (request.method === 'POST' && url.pathname === '/core/public/mirror-order') {
       const originErr = checkAllowedOrigin(request, env, corsHeaders);
       if (originErr) return originErr;
-      const rl = checkRateLimit(request, 'pub_mirror_order', 30, 60_000);
-      if (!rl.allowed) return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsHeaders);
+      const rl = checkRateLimit(request, 'pub_mirror_order', 15, 60_000);
+      if (!rl.allowed) return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsHeaders, { 'Retry-After': String(rl.retryAfterSec) });
       return handlePublicOrderMirror(request, env, corsHeaders);
     }
 
     if (request.method === 'POST' && url.pathname === '/core/public/mirror-storefront-order') {
       const originErr = checkAllowedOrigin(request, env, corsHeaders);
       if (originErr) return originErr;
-      const rl = checkRateLimit(request, 'pub_mirror_sf_order', 20, 60_000);
-      if (!rl.allowed) return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsHeaders);
+      const rl = checkRateLimit(request, 'pub_mirror_sf_order', 5, 60_000);
+      if (!rl.allowed) return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsHeaders, { 'Retry-After': String(rl.retryAfterSec) });
       return handlePublicStorefrontOrderMirror(request, env, corsHeaders);
     }
 
@@ -1353,6 +1370,19 @@ export default {
     if (request.method === 'POST' && url.pathname === '/auth-session') {
       const originErr = checkAllowedOrigin(request, env, corsHeaders);
       if (originErr) return originErr;
+      const rl = checkRateLimit(request, 'auth_session_ip', 60, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+      const contentLen = Number(request.headers.get('Content-Length') || 0);
+      if (Number.isFinite(contentLen) && contentLen > 64 * 1024) {
+        return jsonResponse({ ok: false, error: 'Payload too large' }, 413, corsHeaders);
+      }
       return handleAuthSessionRequest(request, env, corsHeaders);
     }
 

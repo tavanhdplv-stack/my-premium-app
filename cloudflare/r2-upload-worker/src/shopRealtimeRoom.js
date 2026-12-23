@@ -53,7 +53,13 @@ export class ShopRealtimeRoom {
         );
       } catch {}
 
-      return new Response(null, { status: 101, webSocket: client });
+      const resHeaders = {};
+      const selectedProto = (request.headers.get('X-Room-Selected-Protocol') || '').trim();
+      if (selectedProto) {
+        resHeaders['Sec-WebSocket-Protocol'] = selectedProto;
+      }
+
+      return new Response(null, { status: 101, webSocket: client, headers: resHeaders });
     }
 
     // 2. Internal Publish Broadcast (called by Worker after D1 write or POST /realtime/publish)

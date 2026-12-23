@@ -1,8 +1,21 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import worker from '../cloudflare/r2-upload-worker/src/index.js';
 import { handleCoreFetchWithCloudflareD1, clearCoreD1ReadCache } from '../app/lib/notesD1Fetch.ts';
 import { CLOUDFLARE_MIGRATION_PHASES } from '../app/lib/cloudflareBackendFlags.ts';
+
+function signTestJwt(payload: Record<string, unknown>, secret: string): string {
+  const b64u = (obj: unknown) =>
+    Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const header = b64u({ alg: 'HS256', typ: 'JWT' });
+  const body = b64u(payload);
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(`${header}.${body}`)
+    .digest('base64url');
+  return `${header}.${body}.${sig}`;
+}
 
 describe('Phase 7: 100% Cloudflare Cutover (Customer Order RPCs, Public Checkout Mirror & Full Phase Completion)', () => {
   it('marks all 7 migration phases completed', () => {
@@ -38,6 +51,9 @@ describe('Phase 7: 100% Cloudflare Cutover (Customer Order RPCs, Public Checkout
             return {
               async first() {
                 if (q.includes('FROM orders WHERE id = ?') && params[0] === orderId) return sampleOrder;
+                if (q.includes('FROM shop_accounts WHERE shop_slug = ?') && params[0] === 'shop_a') {
+                  return { shop_slug: 'shop_a' };
+                }
                 if (q.includes('FROM storefront_orders WHERE id = ?')) return null;
                 return null;
               },
@@ -260,5 +276,230 @@ describe('Phase 7: 100% Cloudflare Cutover (Customer Order RPCs, Public Checkout
     assert.equal(((await r5.json()) as Array<{ id: string }>)[0].id, 'v2');
 
     clearCoreD1ReadCache();
+  });
+
+  it('Security Hardening: blocks public_token leaks, status tampering, fake storefront orders, and supports Sec-WebSocket-Protocol JWT + security headers', async () => {
+    const ORIGIN = 'https://lao-preoder-shop.pages.dev';
+    const SECRET = 'security-hardening-test-secret-32chars';
+    const orderId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const noTokenOrderId = 'ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const pubToken = '0123456789abcdef0123456789abcdef';
+    const insertedSfRows: Array<{ sql: string; params: unknown[] }> = [];
+
+    const validOrder = {
+      id: orderId,
+      shop_id: 'shop_a',
+      public_token: pubToken,
+      customer_name: 'Nang',
+      status: 'ຮັບອໍເດີແລ້ວ',
+      items: JSON.stringify([{ id: 'i1', name: 'Hat', price: 50000, cost: 20000 }]),
+      total_sales: 50000,
+    };
+    const noTokenOrder = {
+      ...validOrder,
+      id: noTokenOrderId,
+      public_token: null,
+    };
+
+    const mockCoreDb = {
+      prepare(sql: string) {
+        const q = sql.replace(/\s+/g, ' ').trim();
+        return {
+          bind(...params: unknown[]) {
+            return {
+              async first() {
+                if (q.includes('FROM orders WHERE id = ?')) {
+                  if (params[0] === orderId) return validOrder;
+                  if (params[0] === noTokenOrderId) return noTokenOrder;
+                }
+                if (q.includes('FROM shop_accounts WHERE shop_slug = ?')) {
+                  return params[0] === 'shop_a' ? { shop_slug: 'shop_a' } : null;
+                }
+                if (q.includes('FROM storefront_orders WHERE id = ?')) return null;
+                return null;
+              },
+              async all() {
+                return { results: [] };
+              },
+              async run() {
+                if (q.startsWith('INSERT INTO storefront_orders')) {
+                  insertedSfRows.push({ sql: q, params });
+                }
+                return { success: true, meta: { changes: 1 } };
+              },
+            };
+          },
+        };
+      },
+    };
+
+    const env = {
+      AUTH_JWT_SECRET: SECRET,
+      ALLOWED_ORIGINS: 'https://*.lao-preoder-shop.pages.dev',
+      CORE_DB: mockCoreDb,
+      SHOP_REALTIME: {
+        idFromName: (s: string) => s,
+        get: () => ({
+          async fetch() {
+            return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          },
+        }),
+      },
+    };
+
+    // 1. get_public_order WITHOUT p_token MUST NOT leak public_token
+    const noTokRpc = await worker.fetch(
+      new Request('https://worker.example/core/rpc/get_public_order', {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.10' },
+        body: JSON.stringify({ p_order_id: orderId }),
+      }),
+      env
+    );
+    assert.equal(noTokRpc.status, 200);
+    assert.equal(noTokRpc.headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(noTokRpc.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(noTokRpc.headers.get('Referrer-Policy'), 'no-referrer');
+    const noTokData = (await noTokRpc.json()) as Record<string, unknown>;
+    assert.equal('public_token' in noTokData, false, 'UUID-only get_public_order must NOT expose public_token');
+
+    // 2. get_public_order WITH matching p_token includes public_token
+    const withTokRpc = await worker.fetch(
+      new Request('https://worker.example/core/rpc/get_public_order', {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.11' },
+        body: JSON.stringify({ p_order_id: orderId, p_token: pubToken }),
+      }),
+      env
+    );
+    assert.equal(withTokRpc.status, 200);
+    const withTokData = (await withTokRpc.json()) as Record<string, unknown>;
+    assert.equal(withTokData.public_token, pubToken);
+
+    // 3. mirror-order rejects missing token (400), order with null token (403), and forbidden status tamper (403)
+    const missingTokRes = await worker.fetch(
+      new Request('https://worker.example/core/public/mirror-order', {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.12' },
+        body: JSON.stringify({ orderId, patch: { village: 'X' } }),
+      }),
+      env
+    );
+    assert.equal(missingTokRes.status, 400);
+
+    const nullDbTokRes = await worker.fetch(
+      new Request('https://worker.example/core/public/mirror-order', {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.13' },
+        body: JSON.stringify({ orderId: noTokenOrderId, token: 'anything', patch: { village: 'X' } }),
+      }),
+      env
+    );
+    assert.equal(nullDbTokRes.status, 403);
+
+    const tamperStatusRes = await worker.fetch(
+      new Request('https://worker.example/core/public/mirror-order', {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.14' },
+        body: JSON.stringify({
+          orderId,
+          token: pubToken,
+          patch: { status: 'ໄດ້ຮັບເງິນແລ້ວ' },
+        }),
+      }),
+      env
+    );
+    assert.equal(tamperStatusRes.status, 403, 'Public shipping mirror MUST reject non-shipping status changes');
+
+    // 4. mirror-storefront-order rejects unknown shop_id (404), empty items (400), and forces status='pending'
+    const badShopRes = await worker.fetch(
+      new Request('https://worker.example/core/public/mirror-storefront-order', {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.15' },
+        body: JSON.stringify({
+          row: {
+            id: 'SF-9001',
+            shop_id: 'ghost_shop',
+            customer_name: 'Hacker',
+            customer_phone: '205550000',
+            items: [{ name: 'Item', qty: 1 }],
+            total_amount: 1000,
+          },
+        }),
+      }),
+      env
+    );
+    assert.equal(badShopRes.status, 404);
+
+    const emptyItemsRes = await worker.fetch(
+      new Request('https://worker.example/core/public/mirror-storefront-order', {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.16' },
+        body: JSON.stringify({
+          row: {
+            id: 'SF-9002',
+            shop_id: 'shop_a',
+            customer_name: 'Buyer',
+            customer_phone: '205550001',
+            items: [],
+            total_amount: 0,
+          },
+        }),
+      }),
+      env
+    );
+    assert.equal(emptyItemsRes.status, 400);
+
+    const forgedStatusRes = await worker.fetch(
+      new Request('https://worker.example/core/public/mirror-storefront-order', {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.17' },
+        body: JSON.stringify({
+          row: {
+            id: 'SF-9003',
+            shop_id: 'shop_a',
+            customer_name: 'Buyer',
+            customer_phone: '205550002',
+            items: [{ name: 'Shoes', qty: 1 }],
+            total_amount: 120000,
+            status: 'paid',
+          },
+        }),
+      }),
+      env
+    );
+    assert.equal(forgedStatusRes.status, 200);
+    assert.equal(insertedSfRows.length, 1);
+    assert.equal(
+      insertedSfRows[0].params.includes('paid'),
+      false,
+      'mirror-storefront-order MUST ignore forged status="paid"'
+    );
+    assert.equal(
+      insertedSfRows[0].params.includes('pending'),
+      true,
+      'mirror-storefront-order MUST force status="pending"'
+    );
+
+    // 5. /realtime/ws authenticates via Sec-WebSocket-Protocol (no JWT in URL!) and returns 426 when valid JWT but non-WS request
+    const validJwt = signTestJwt(
+      { shop_id: 'shop_a', app_role: 'shop_owner', exp: Math.floor(Date.now() / 1000) + 3600 },
+      SECRET
+    );
+    const wsSubprotoRes = await worker.fetch(
+      new Request('https://worker.example/realtime/ws', {
+        method: 'GET',
+        headers: {
+          Origin: ORIGIN,
+          'Sec-WebSocket-Protocol': `preorder-rt, bearer.${validJwt}`,
+          'CF-Connecting-IP': '198.51.100.18',
+        },
+      }),
+      env
+    );
+    assert.equal(wsSubprotoRes.status, 426, 'Valid JWT in Sec-WebSocket-Protocol should pass auth and require WS upgrade');
+    assert.equal(wsSubprotoRes.headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(wsSubprotoRes.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(wsSubprotoRes.headers.get('Referrer-Policy'), 'no-referrer');
   });
 });

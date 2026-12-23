@@ -398,6 +398,9 @@ function postgrestResponse(body, status, corsHeaders, extraHeaders = {}) {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
       'X-Core-Backend': 'cloudflare-d1',
       ...corsHeaders,
       ...extraHeaders,
@@ -838,7 +841,7 @@ function timingSafeEqualBasic(a, b) {
   return diff === 0;
 }
 
-function sanitizePublicOrderRow(row) {
+function sanitizePublicOrderRow(row, includePublicToken = false) {
   if (!row) return null;
   let parsedItems = [];
   if (Array.isArray(row.items)) {
@@ -862,7 +865,8 @@ function sanitizePublicOrderRow(row) {
   return {
     id: String(row.id),
     shop_id: row.shop_id ?? null,
-    public_token: row.public_token ?? null,
+    // Security: NEVER leak public_token to callers who did not already prove knowledge of the token/short-code!
+    ...(includePublicToken ? { public_token: row.public_token ?? null } : {}),
     customer_name: row.customer_name ?? null,
     customer_phone: row.customer_phone ?? null,
     phone: row.phone ?? null,
@@ -897,6 +901,7 @@ export async function handlePublicOrderRpc(fnName, request, env, corsHeaders) {
 
   try {
     let row = null;
+    let includeToken = false;
     if (fnName === 'get_public_order') {
       const orderId = String(body?.p_order_id || '').trim();
       const token = String(body?.p_token || '').trim();
@@ -917,6 +922,7 @@ export async function handlePublicOrderRpc(fnName, request, env, corsHeaders) {
       if (token && found.public_token && !timingSafeEqualBasic(token, found.public_token)) {
         return postgrestResponse(null, 200, corsHeaders);
       }
+      includeToken = Boolean(token && found.public_token && timingSafeEqualBasic(token, found.public_token));
       row = found;
     } else if (fnName === 'get_public_order_by_code') {
       const prefix = String(body?.p_hex_prefix || '').trim().toLowerCase();
@@ -937,10 +943,11 @@ export async function handlePublicOrderRpc(fnName, request, env, corsHeaders) {
       if (matches.length !== 1) {
         return postgrestResponse(null, 200, corsHeaders);
       }
+      includeToken = true; // Caller already proved knowledge of the 56-bit secret short code
       row = matches[0];
     }
 
-    return postgrestResponse(sanitizePublicOrderRow(row), 200, corsHeaders);
+    return postgrestResponse(sanitizePublicOrderRow(row, includeToken), 200, corsHeaders);
   } catch (err) {
     console.error(JSON.stringify({ event: 'core_rpc_public_order_error', fnName, msg: String(err?.message || err) }));
     return postgrestResponse({ message: 'Public order RPC failed' }, 500, corsHeaders);
@@ -950,6 +957,10 @@ export async function handlePublicOrderRpc(fnName, request, env, corsHeaders) {
 export async function handlePublicOrderMirror(request, env, corsHeaders) {
   if (!env.CORE_DB) {
     return postgrestResponse({ ok: false, error: 'CORE_DB not configured' }, 503, corsHeaders);
+  }
+  const contentLen = Number(request.headers.get('Content-Length') || 0);
+  if (Number.isFinite(contentLen) && contentLen > 128 * 1024) {
+    return postgrestResponse({ ok: false, error: 'Payload too large' }, 413, corsHeaders);
   }
   let body;
   try {
@@ -961,8 +972,8 @@ export async function handlePublicOrderMirror(request, env, corsHeaders) {
   const orderId = String(body?.orderId || '').trim();
   const token = String(body?.token || '').trim();
   const patch = body?.patch && typeof body.patch === 'object' ? body.patch : null;
-  if (!orderId || !patch) {
-    return postgrestResponse({ ok: false, error: 'Missing orderId or patch' }, 400, corsHeaders);
+  if (!orderId || !patch || !token) {
+    return postgrestResponse({ ok: false, error: 'Missing orderId, token, or patch' }, 400, corsHeaders);
   }
 
   try {
@@ -974,29 +985,61 @@ export async function handlePublicOrderMirror(request, env, corsHeaders) {
     if (!existing) {
       return postgrestResponse({ ok: false, error: 'Order not found' }, 404, corsHeaders);
     }
-    if (existing.public_token) {
-      if (!token || !timingSafeEqualBasic(token, existing.public_token)) {
-        return postgrestResponse({ ok: false, error: 'Invalid order token' }, 403, corsHeaders);
-      }
+    // Security: ALWAYS require a non-empty stored public_token and timing-safe match (never bypass if null!)
+    if (!existing.public_token || !timingSafeEqualBasic(token, existing.public_token)) {
+      return postgrestResponse({ ok: false, error: 'Invalid order token' }, 403, corsHeaders);
     }
     if (LOCKED_PUBLIC_ORDER_STATUSES.has(String(existing.status || '').trim())) {
       return postgrestResponse({ ok: false, error: 'Order is locked' }, 403, corsHeaders);
     }
 
-    const allowedCols = ['transport', 'village', 'district', 'province', 'customer_phone', 'notes', 'status', 'items'];
+    const ALLOWED_PUBLIC_STATUS_PROMOTION = 'ກຽມສົ່ງເຄື່ອງ';
+    const allowedTextCols = new Set(['transport', 'village', 'district', 'province', 'customer_phone']);
     const setClauses = [];
     const setParams = [];
     const nowIso = new Date().toISOString();
-    for (const col of allowedCols) {
+
+    for (const col of allowedTextCols) {
       if (Object.prototype.hasOwnProperty.call(patch, col) && patch[col] !== undefined) {
         setClauses.push(`${col} = ?`);
-        if (col === 'items') {
-          setParams.push(typeof patch[col] === 'string' ? patch[col] : JSON.stringify(patch[col]));
-        } else {
-          setParams.push(patch[col] === null ? null : String(patch[col]));
-        }
+        setParams.push(patch[col] === null ? null : String(patch[col]).trim().slice(0, 300));
       }
     }
+    if (Object.prototype.hasOwnProperty.call(patch, 'notes') && patch.notes !== undefined) {
+      setClauses.push('notes = ?');
+      setParams.push(patch.notes === null ? null : String(patch.notes).slice(0, 4000));
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'status') && patch.status !== undefined) {
+      const reqStatus = String(patch.status || '').trim();
+      // Public customer links may ONLY promote status to 'ກຽມສົ່ງເຄື່ອງ' (never paid/delivered/cancelled!)
+      if (reqStatus && reqStatus !== ALLOWED_PUBLIC_STATUS_PROMOTION) {
+        return postgrestResponse({ ok: false, error: 'Forbidden status transition' }, 403, corsHeaders);
+      }
+      if (reqStatus === ALLOWED_PUBLIC_STATUS_PROMOTION) {
+        setClauses.push('status = ?');
+        setParams.push(ALLOWED_PUBLIC_STATUS_PROMOTION);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'items') && patch.items !== undefined) {
+      let arr = patch.items;
+      if (typeof arr === 'string') {
+        try { arr = JSON.parse(arr); } catch { return postgrestResponse({ ok: false, error: 'Invalid items JSON' }, 400, corsHeaders); }
+      }
+      if (!Array.isArray(arr) || arr.length > 50) {
+        return postgrestResponse({ ok: false, error: 'Invalid items array' }, 400, corsHeaders);
+      }
+      const serialized = JSON.stringify(arr);
+      if (serialized.length > 64 * 1024) {
+        return postgrestResponse({ ok: false, error: 'Items payload too large' }, 413, corsHeaders);
+      }
+      setClauses.push('items = ?');
+      setParams.push(serialized);
+    }
+
+    if (setClauses.length === 0) {
+      return postgrestResponse({ ok: true, id: orderId, unchanged: true }, 200, corsHeaders);
+    }
+
     setClauses.push('updated_at = ?');
     setParams.push(nowIso);
 
@@ -1021,6 +1064,10 @@ export async function handlePublicStorefrontOrderMirror(request, env, corsHeader
   if (!env.CORE_DB) {
     return postgrestResponse({ ok: false, error: 'CORE_DB not configured' }, 503, corsHeaders);
   }
+  const contentLen = Number(request.headers.get('Content-Length') || 0);
+  if (Number.isFinite(contentLen) && contentLen > 128 * 1024) {
+    return postgrestResponse({ ok: false, error: 'Payload too large' }, 413, corsHeaders);
+  }
   let body;
   try {
     body = await request.json();
@@ -1030,8 +1077,20 @@ export async function handlePublicStorefrontOrderMirror(request, env, corsHeader
 
   const row = body?.row && typeof body.row === 'object' ? body.row : null;
   const id = String(row?.id || '').trim();
-  if (!id || id.length > 120) {
+  if (!id || !/^[A-Za-z0-9_-]{6,80}$/.test(id)) {
     return postgrestResponse({ ok: false, error: 'Missing valid storefront order id' }, 400, corsHeaders);
+  }
+  const customerName = String(row?.customer_name || '').trim();
+  const customerPhone = String(row?.customer_phone || '').trim();
+  const items = Array.isArray(row?.items) ? row.items : null;
+  const totalAmount = Number(row?.total_amount ?? 0);
+  if (
+    !customerName || customerName.length > 120 ||
+    !customerPhone || customerPhone.length > 40 ||
+    !items || items.length === 0 || items.length > 50 ||
+    !Number.isFinite(totalAmount) || totalAmount < 0
+  ) {
+    return postgrestResponse({ ok: false, error: 'Invalid storefront order payload' }, 400, corsHeaders);
   }
 
   const schema = CORE_REST_TABLES.storefront_orders;
@@ -1039,6 +1098,16 @@ export async function handlePublicStorefrontOrderMirror(request, env, corsHeader
   const nowIso = new Date().toISOString();
 
   try {
+    // Verify target shop actually exists (prevents phantom shop pollution)
+    if (shopId !== 'namfon') {
+      const shopExists = await env.CORE_DB.prepare('SELECT shop_slug FROM shop_accounts WHERE shop_slug = ? LIMIT 1')
+        .bind(shopId)
+        .first();
+      if (!shopExists) {
+        return postgrestResponse({ ok: false, error: 'Shop not found' }, 404, corsHeaders);
+      }
+    }
+
     // Only insert new storefront orders publicly (never overwrite an existing order)
     const existing = await env.CORE_DB.prepare('SELECT id FROM storefront_orders WHERE id = ? LIMIT 1')
       .bind(id)
@@ -1051,6 +1120,8 @@ export async function handlePublicStorefrontOrderMirror(request, env, corsHeader
     const placeholders = schema.columns.map(() => '?').join(', ');
     const values = schema.columns.map((col) => {
       if (col === 'shop_id') return shopId;
+      // Security: public checkout MUST always start in 'pending' status (never forged as paid/completed!)
+      if (col === 'status') return 'pending';
       if (col === 'created_at' && !row[col]) return nowIso;
       if (col === 'updated_at' && !row[col]) return nowIso;
       return serializeValueForSqlite(schema, col, row[col]);

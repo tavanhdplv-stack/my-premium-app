@@ -284,6 +284,9 @@ function respondJson(data, status, corsHeaders, backendTag = 'cloudflare-d1') {
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
       'X-Auth-Backend': backendTag,
       ...corsHeaders,
     },

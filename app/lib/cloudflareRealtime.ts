@@ -85,8 +85,8 @@ function openSocket(token: string) {
   }
 
   try {
-    const wsUrl = `${CF_WS_URL}?token=${encodeURIComponent(token)}`;
-    const ws = new WebSocket(wsUrl);
+    // Pass JWT via RFC 6455 Sec-WebSocket-Protocol subprotocol so token never appears in URL/proxy logs
+    const ws = new WebSocket(CF_WS_URL, ['preorder-rt', `bearer.${token}`]);
     activeSocket = ws;
 
     ws.onopen = () => {
