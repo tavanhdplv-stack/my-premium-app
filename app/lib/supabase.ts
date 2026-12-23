@@ -1,28 +1,28 @@
 import { createClient } from '@supabase/supabase-js';
 import { getActiveSessionJwt } from '@/app/lib/sessionToken';
-import { handleNotesFetchWithCloudflareD1 } from '@/app/lib/notesD1Fetch';
+import { handleCoreFetchWithCloudflareD1 } from '@/app/lib/notesD1Fetch';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 
 /**
  * Dual-mode fetch wrapper:
- * - When a signed server-issued session JWT exists (post auth-session deploy),
- *   attaches `Authorization: Bearer <jwt>` to PostgREST/Storage requests so RLS policies enforce shop_id.
- * - Phase 3: When `NEXT_PUBLIC_CF_USE_NOTES=1` and a JWT exists, transparently routes `/rest/v1/notes`
- *   reads to Cloudflare Worker + D1 (`preorder-core`) and mirrors writes in real time.
- * - When no JWT exists (pre-cutover or public customer routes), preserves the default anon Authorization header.
+ * - When a signed server-issued session JWT exists, attaches `Authorization: Bearer <jwt>`
+ *   so RLS policies enforce shop_id.
+ * - Phases 3-4: Routes enabled tables (`notes`, `stocks`, `storefront_products`, `storefront_settings`,
+ *   `public_shop_profiles`) and public catalog/profile RPCs to Cloudflare Worker + D1 (`preorder-core`)
+ *   with Real-Time Dual-Write mirroring and automatic fallback to Supabase.
  */
 const jwtAwareFetch: typeof fetch = (input, init) => {
   const jwt = getActiveSessionJwt();
   if (!jwt) {
-    return fetch(input, init);
+    return handleCoreFetchWithCloudflareD1(input, init, null, undefined);
   }
   const headers = new Headers(
     init?.headers || (input instanceof Request ? input.headers : undefined)
   );
   headers.set('Authorization', `Bearer ${jwt}`);
-  return handleNotesFetchWithCloudflareD1(input, init, jwt, headers);
+  return handleCoreFetchWithCloudflareD1(input, init, jwt, headers);
 };
 
 export const supabase = createClient(supabaseUrl, supabaseKey, {

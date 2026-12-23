@@ -1,50 +1,133 @@
-// Cloudflare Worker Phase 3: PostgREST-compatible D1 Edge Gateway for `notes` (CORE_DB)
-// - Enforces strict JWT verification + shop_id tenant isolation on every read/write.
-// - Translates PostgREST query params (?select=...&title=eq....&order=...&limit=...) into
-//   parameterized SQLite queries on Cloudflare D1 `preorder-core`.
-// - Returns 100% PostgREST-compatible responses (array, single-object PGRST116, Content-Range)
-//   so all 19 frontend files (118 call sites) migrate cleanly with zero component rewrites.
+// Cloudflare Worker Phases 3-4: PostgREST-compatible D1 Edge Gateway (`CORE_DB`)
+// Supports:
+//   - `notes` (strict JWT + shop_id isolation, global read-only banners)
+//   - `stocks` (strict JWT + shop_id isolation for admin; public catalog via /core/rpc/get_public_stock_catalog)
+//   - `storefront_products` (public read-only + JWT-protected mirror writes, JSON/bool fidelity)
+//   - `storefront_settings` (public read-only + JWT-protected mirror writes)
+//   - `public_shop_profiles` (public read-only + JWT-protected mirror writes, JSON/bool fidelity)
+//   - Public RPCs: `/core/rpc/get_public_stock_catalog`, `/core/rpc/get_public_shop_profile`
 
-const NOTES_COLUMNS = new Set(['id', 'shop_id', 'title', 'content', 'created_at', 'updated_at']);
-const NOTES_COLUMNS_LIST = ['id', 'shop_id', 'title', 'content', 'created_at', 'updated_at'];
-const GLOBAL_READONLY_TITLES = new Set(['___BANNERS___', '___GLOBAL_HIDE_PROMO_BANNERS___']);
+const GLOBAL_READONLY_NOTE_TITLES = new Set(['___BANNERS___', '___GLOBAL_HIDE_PROMO_BANNERS___']);
+const PRIMARY_ADMIN_DIGITS = new Set(['2055796816', '02055796816', '8562055796816']);
+
+export const CORE_REST_TABLES = {
+  notes: {
+    pk: 'id',
+    shopCol: 'shop_id',
+    publicRead: false,
+    columns: ['id', 'shop_id', 'title', 'content', 'created_at', 'updated_at'],
+    jsonCols: new Set(),
+    boolCols: new Set(),
+    numCols: new Set(),
+  },
+  stocks: {
+    pk: 'id',
+    shopCol: 'shop_id',
+    publicRead: false,
+    columns: ['id', 'shop_id', 'item_name', 'quantity', 'cost_price', 'selling_price', 'image_url', 'notes', 'created_at'],
+    jsonCols: new Set(),
+    boolCols: new Set(),
+    numCols: new Set(['quantity', 'cost_price', 'selling_price']),
+  },
+  storefront_products: {
+    pk: 'id',
+    shopCol: 'shop_id',
+    publicRead: true,
+    columns: [
+      'id', 'shop_id', 'name', 'category', 'price', 'original_price', 'image', 'images',
+      'description', 'in_stock', 'stock_qty', 'sizes', 'colors', 'is_featured', 'is_new',
+      'rating', 'sold_count', 'created_at', 'updated_at', 'variant_stock',
+    ],
+    jsonCols: new Set(['images', 'sizes', 'colors', 'variant_stock']),
+    boolCols: new Set(['in_stock', 'is_featured', 'is_new']),
+    numCols: new Set(['price', 'original_price', 'stock_qty', 'rating', 'sold_count']),
+  },
+  storefront_settings: {
+    pk: 'id',
+    shopCol: null, // id IS 'main_settings' or shopSlug
+    publicRead: true,
+    columns: [
+      'id', 'shop_name', 'shop_phone', 'shop_notice', 'bcel_account_name',
+      'bcel_account_number', 'bcel_qr_image', 'flat_shipping_fee', 'free_shipping_threshold', 'updated_at',
+    ],
+    jsonCols: new Set(),
+    boolCols: new Set(),
+    numCols: new Set(['flat_shipping_fee', 'free_shipping_threshold']),
+  },
+  public_shop_profiles: {
+    pk: 'shop_id',
+    shopCol: 'shop_id',
+    publicRead: true,
+    columns: [
+      'shop_id', 'shop_name', 'shop_phone', 'shop_logo', 'allow_storefront',
+      'transport_phones', 'updated_at', 'allow_stock_catalog',
+    ],
+    jsonCols: new Set(['transport_phones']),
+    boolCols: new Set(['allow_storefront', 'allow_stock_catalog']),
+    numCols: new Set(),
+  },
+};
 
 function isPrimaryRole(claims) {
   return claims?.app_role === 'primary_admin' || claims?.origin_role === 'primary_admin';
 }
 
 function normalizeShopSlug(raw) {
-  const clean = String(raw || '').trim().toLowerCase();
-  if (!clean || clean === '2055796816' || clean === '02055796816') return 'namfon';
+  const clean = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  if (!clean || clean === 'namfon' || clean === 'main_settings' || clean === '2055796816' || clean === '02055796816') {
+    return 'namfon';
+  }
   return clean;
 }
 
-function buildShopScopeClause(claims, isRead = true) {
+function buildShopScopeClause(tableName, schema, claims, isRead = true) {
+  // Public read-only tables have no cross-tenant private secrets (filtered by caller's query params)
+  if (isRead && schema.publicRead && !claims) {
+    return { sql: '1=1', params: [] };
+  }
   if (isPrimaryRole(claims)) {
-    // Primary admin owns 'namfon' plus admin-level management notes across shops
     return { sql: '1=1', params: [] };
   }
   const shopSlug = normalizeShopSlug(claims?.shop_id);
+
+  // storefront_settings uses `id` ('main_settings' for namfon, or shopSlug)
+  if (tableName === 'storefront_settings') {
+    if (isRead) return { sql: '1=1', params: [] };
+    if (shopSlug === 'namfon') {
+      return { sql: "id IN ('main_settings', 'namfon', '2055796816', '02055796816')", params: [] };
+    }
+    return { sql: 'id = ?', params: [shopSlug] };
+  }
+
+  if (!schema.shopCol) {
+    return { sql: '1=1', params: [] };
+  }
+
   if (shopSlug === 'namfon') {
     return {
-      sql: "(shop_id IN ('namfon', '2055796816', '02055796816') OR shop_id IS NULL)",
+      sql: `(${schema.shopCol} IN ('namfon', '2055796816', '02055796816') OR ${schema.shopCol} IS NULL)`,
       params: [],
     };
   }
-  if (isRead) {
-    // Sub-shops can only read their own shop's notes + explicitly shared global read-only banner keys
-    const globals = Array.from(GLOBAL_READONLY_TITLES);
+
+  if (isRead && tableName === 'notes') {
+    const globals = Array.from(GLOBAL_READONLY_NOTE_TITLES);
     const placeholders = globals.map(() => '?').join(', ');
     return {
       sql: `(shop_id = ? OR title IN (${placeholders}))`,
       params: [shopSlug, ...globals],
     };
   }
-  return { sql: 'shop_id = ?', params: [shopSlug] };
+
+  if (isRead && schema.publicRead) {
+    // Authenticated admin viewing public storefront tables may still query by shop_id
+    return { sql: '1=1', params: [] };
+  }
+
+  return { sql: `${schema.shopCol} = ?`, params: [shopSlug] };
 }
 
 function parseInValues(raw) {
-  // PostgREST format: (val1,val2,"val,3")
   let inner = raw.trim();
   if (inner.startsWith('(') && inner.endsWith(')')) {
     inner = inner.slice(1, -1);
@@ -70,8 +153,21 @@ function parseInValues(raw) {
   return out;
 }
 
-function translateOperator(col, expr, params) {
-  if (!NOTES_COLUMNS.has(col)) return null;
+function coerceFilterVal(schema, col, rawVal) {
+  if (schema.boolCols.has(col)) {
+    const low = String(rawVal).toLowerCase();
+    if (low === 'true' || low === '1') return 1;
+    if (low === 'false' || low === '0') return 0;
+  }
+  if (schema.numCols.has(col)) {
+    const n = Number(rawVal);
+    if (Number.isFinite(n)) return n;
+  }
+  return rawVal;
+}
+
+function translateOperator(schema, colSet, col, expr, params) {
+  if (!colSet.has(col)) return null;
 
   let negated = false;
   let rest = expr;
@@ -86,11 +182,11 @@ function translateOperator(col, expr, params) {
   const val = rest.slice(dotIdx + 1);
 
   if (op === 'eq') {
-    params.push(val);
+    params.push(coerceFilterVal(schema, col, val));
     return negated ? `COALESCE(${col}, '') != ?` : `${col} = ?`;
   }
   if (op === 'neq') {
-    params.push(val);
+    params.push(coerceFilterVal(schema, col, val));
     return negated ? `${col} = ?` : `COALESCE(${col}, '') != ?`;
   }
   if (op === 'like') {
@@ -105,10 +201,12 @@ function translateOperator(col, expr, params) {
     if (val.toLowerCase() === 'null') {
       return negated ? `${col} IS NOT NULL` : `${col} IS NULL`;
     }
+    if (val.toLowerCase() === 'true') return negated ? `${col} != 1` : `${col} = 1`;
+    if (val.toLowerCase() === 'false') return negated ? `${col} != 0` : `${col} = 0`;
     return null;
   }
   if (op === 'in') {
-    const vals = parseInValues(val);
+    const vals = parseInValues(val).map((v) => coerceFilterVal(schema, col, v));
     if (vals.length === 0) return negated ? '1=1' : '1=0';
     const placeholders = vals.map(() => '?').join(', ');
     params.push(...vals);
@@ -116,13 +214,13 @@ function translateOperator(col, expr, params) {
   }
   if (op === 'gt' || op === 'gte' || op === 'lt' || op === 'lte') {
     const sqlOp = op === 'gt' ? '>' : op === 'gte' ? '>=' : op === 'lt' ? '<' : '<=';
-    params.push(val);
+    params.push(coerceFilterVal(schema, col, val));
     return negated ? `NOT (${col} ${sqlOp} ?)` : `${col} ${sqlOp} ?`;
   }
   return null;
 }
 
-function parseOrClause(rawOr, params) {
+function parseOrClause(schema, colSet, rawOr, params) {
   let inner = String(rawOr || '').trim();
   if (inner.startsWith('(') && inner.endsWith(')')) {
     inner = inner.slice(1, -1);
@@ -135,15 +233,16 @@ function parseOrClause(rawOr, params) {
     if (firstDot <= 0) return null;
     const col = part.slice(0, firstDot);
     const rest = part.slice(firstDot + 1);
-    const clause = translateOperator(col, rest, params);
+    const clause = translateOperator(schema, colSet, col, rest, params);
     if (!clause) return null;
     subClauses.push(clause);
   }
   return subClauses.length > 0 ? `(${subClauses.join(' OR ')})` : null;
 }
 
-function buildWhereFromSearchParams(searchParams, claims, isRead = true) {
-  const scope = buildShopScopeClause(claims, isRead);
+function buildWhereFromSearchParams(tableName, schema, searchParams, claims, isRead = true) {
+  const colSet = new Set(schema.columns);
+  const scope = buildShopScopeClause(tableName, schema, claims, isRead);
   const clauses = [scope.sql];
   const params = [...scope.params];
 
@@ -152,15 +251,15 @@ function buildWhereFromSearchParams(searchParams, claims, isRead = true) {
       continue;
     }
     if (key === 'or') {
-      const orSql = parseOrClause(value, params);
+      const orSql = parseOrClause(schema, colSet, value, params);
       if (!orSql) return { unsupported: true, reason: `Unsupported or filter: ${value}` };
       clauses.push(orSql);
       continue;
     }
-    if (!NOTES_COLUMNS.has(key)) {
+    if (!colSet.has(key)) {
       return { unsupported: true, reason: `Unsupported filter column: ${key}` };
     }
-    const clause = translateOperator(key, value, params);
+    const clause = translateOperator(schema, colSet, key, value, params);
     if (!clause) {
       return { unsupported: true, reason: `Unsupported filter expr: ${key}=${value}` };
     }
@@ -170,28 +269,63 @@ function buildWhereFromSearchParams(searchParams, claims, isRead = true) {
   return { unsupported: false, whereSql: clauses.join(' AND '), params };
 }
 
-function parseSelectColumns(rawSelect) {
+function parseSelectColumns(schema, rawSelect) {
+  const colSet = new Set(schema.columns);
   const clean = String(rawSelect || '*').trim();
-  if (!clean || clean === '*') return NOTES_COLUMNS_LIST;
+  if (!clean || clean === '*') return schema.columns;
   const cols = clean.split(',').map((c) => c.trim()).filter(Boolean);
-  if (cols.length === 0) return NOTES_COLUMNS_LIST;
+  if (cols.length === 0) return schema.columns;
   for (const c of cols) {
-    if (!NOTES_COLUMNS.has(c)) return null;
+    if (!colSet.has(c)) return null;
   }
   return cols;
 }
 
-function parseOrderBy(rawOrder) {
+function parseOrderBy(schema, rawOrder) {
   if (!rawOrder) return '';
+  const colSet = new Set(schema.columns);
   const clauses = [];
   for (const seg of String(rawOrder).split(',')) {
     const parts = seg.trim().split('.');
     const col = parts[0]?.trim();
-    if (!col || !NOTES_COLUMNS.has(col)) return null;
+    if (!col || !colSet.has(col)) return null;
     const dir = parts[1]?.toLowerCase() === 'desc' ? 'DESC' : 'ASC';
     clauses.push(`${col} ${dir}`);
   }
   return clauses.length > 0 ? `ORDER BY ${clauses.join(', ')}` : '';
+}
+
+function hydrateRowForPostgrest(schema, row) {
+  if (!row || typeof row !== 'object') return row;
+  const out = { ...row };
+  for (const col of schema.jsonCols) {
+    if (Object.prototype.hasOwnProperty.call(out, col) && typeof out[col] === 'string') {
+      try {
+        out[col] = JSON.parse(out[col]);
+      } catch {
+        // leave string if malformed
+      }
+    }
+  }
+  for (const col of schema.boolCols) {
+    if (Object.prototype.hasOwnProperty.call(out, col) && out[col] !== null && out[col] !== undefined) {
+      out[col] = Boolean(out[col]);
+    }
+  }
+  return out;
+}
+
+function serializeValueForSqlite(schema, col, val) {
+  if (val === undefined || val === null) return null;
+  if (schema.boolCols.has(col)) return val ? 1 : 0;
+  if (schema.numCols.has(col)) {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  }
+  if (schema.jsonCols.has(col)) {
+    return typeof val === 'string' ? val : JSON.stringify(val);
+  }
+  return typeof val === 'object' ? JSON.stringify(val) : String(val);
 }
 
 function postgrestResponse(body, status, corsHeaders, extraHeaders = {}) {
@@ -207,22 +341,27 @@ function postgrestResponse(body, status, corsHeaders, extraHeaders = {}) {
   });
 }
 
-export async function handleCoreNotesGet(request, env, corsHeaders, claims) {
+export async function handleCoreTableGet(tableName, request, env, corsHeaders, claims) {
+  const schema = CORE_REST_TABLES[tableName];
+  if (!schema) {
+    return postgrestResponse({ message: `Unknown core table: ${tableName}` }, 404, corsHeaders);
+  }
   if (!env.CORE_DB) {
     return postgrestResponse({ message: 'CORE_DB not configured' }, 503, corsHeaders);
   }
+
   const url = new URL(request.url);
-  const cols = parseSelectColumns(url.searchParams.get('select'));
+  const cols = parseSelectColumns(schema, url.searchParams.get('select'));
   if (!cols) {
     return postgrestResponse({ message: 'Unsupported select columns' }, 501, corsHeaders);
   }
 
-  const built = buildWhereFromSearchParams(url.searchParams, claims, true);
+  const built = buildWhereFromSearchParams(tableName, schema, url.searchParams, claims, true);
   if (built.unsupported) {
     return postgrestResponse({ message: built.reason }, 501, corsHeaders);
   }
 
-  const orderSql = parseOrderBy(url.searchParams.get('order'));
+  const orderSql = parseOrderBy(schema, url.searchParams.get('order'));
   if (orderSql === null) {
     return postgrestResponse({ message: 'Unsupported order clause' }, 501, corsHeaders);
   }
@@ -242,7 +381,7 @@ export async function handleCoreNotesGet(request, env, corsHeaders, claims) {
   try {
     let totalCount = null;
     if (wantsCount) {
-      const cntRow = await env.CORE_DB.prepare(`SELECT COUNT(*) AS cnt FROM notes WHERE ${built.whereSql}`)
+      const cntRow = await env.CORE_DB.prepare(`SELECT COUNT(*) AS cnt FROM ${tableName} WHERE ${built.whereSql}`)
         .bind(...built.params)
         .first();
       totalCount = Number(cntRow?.cnt || 0);
@@ -253,9 +392,10 @@ export async function handleCoreNotesGet(request, env, corsHeaders, claims) {
       return postgrestResponse(null, 200, corsHeaders, { 'Content-Range': range });
     }
 
-    const sql = `SELECT ${cols.join(', ')} FROM notes WHERE ${built.whereSql} ${orderSql} LIMIT ? OFFSET ?`;
+    const sql = `SELECT ${cols.join(', ')} FROM ${tableName} WHERE ${built.whereSql} ${orderSql} LIMIT ? OFFSET ?`;
     const res = await env.CORE_DB.prepare(sql).bind(...built.params, limit, offset).all();
-    const rows = Array.isArray(res?.results) ? res.results : [];
+    const rawRows = Array.isArray(res?.results) ? res.results : [];
+    const rows = rawRows.map((r) => hydrateRowForPostgrest(schema, r));
 
     const extraHeaders = {};
     if (wantsCount) {
@@ -282,12 +422,16 @@ export async function handleCoreNotesGet(request, env, corsHeaders, claims) {
 
     return postgrestResponse(rows, 200, corsHeaders, extraHeaders);
   } catch (err) {
-    console.error(JSON.stringify({ event: 'core_notes_get_error', shop: claims?.shop_id, msg: String(err?.message || err) }));
-    return postgrestResponse({ message: 'Core D1 notes read failed' }, 500, corsHeaders);
+    console.error(JSON.stringify({ event: 'core_table_get_error', tableName, shop: claims?.shop_id, msg: String(err?.message || err) }));
+    return postgrestResponse({ message: `Core D1 ${tableName} read failed` }, 500, corsHeaders);
   }
 }
 
-export async function handleCoreNotesMirror(request, env, corsHeaders, claims) {
+export async function handleCoreTableMirror(tableName, request, env, corsHeaders, claims) {
+  const schema = CORE_REST_TABLES[tableName];
+  if (!schema) {
+    return postgrestResponse({ ok: false, error: `Unknown core table: ${tableName}` }, 404, corsHeaders);
+  }
   if (!env.CORE_DB) {
     return postgrestResponse({ ok: false, error: 'CORE_DB not configured' }, 503, corsHeaders);
   }
@@ -302,30 +446,33 @@ export async function handleCoreNotesMirror(request, env, corsHeaders, claims) {
   const nowIso = new Date().toISOString();
   const isPrimary = isPrimaryRole(claims);
   const callerShop = normalizeShopSlug(claims?.shop_id);
+  const colSet = new Set(schema.columns);
 
   try {
     if (op === 'upsert') {
       const rows = Array.isArray(body?.rows) ? body.rows : [];
       if (rows.length === 0) return postgrestResponse({ ok: true, count: 0 }, 200, corsHeaders);
       const stmts = [];
+      const colList = schema.columns.join(', ');
+      const placeholders = schema.columns.map(() => '?').join(', ');
+
       for (const r of rows.slice(0, 100)) {
-        const id = String(r?.id || '').trim();
-        if (!id) continue;
-        const rowShop = isPrimary
-          ? (r.shop_id ? String(r.shop_id).trim() : callerShop)
-          : callerShop;
+        const pkVal = String(r?.[schema.pk] || '').trim();
+        if (!pkVal) continue;
+        // Enforce tenant ownership for non-primary callers
+        if (!isPrimary && tableName === 'storefront_settings') {
+          if (normalizeShopSlug(pkVal) !== callerShop) continue;
+        }
+        const values = schema.columns.map((col) => {
+          if (col === schema.shopCol) {
+            return isPrimary ? (r[col] ? String(r[col]).trim() : callerShop) : callerShop;
+          }
+          if (col === 'updated_at' && !r[col]) return nowIso;
+          if (col === 'created_at' && !r[col]) return nowIso;
+          return serializeValueForSqlite(schema, col, r[col]);
+        });
         stmts.push(
-          env.CORE_DB.prepare(
-            `INSERT OR REPLACE INTO notes (id, shop_id, title, content, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?)`
-          ).bind(
-            id,
-            rowShop,
-            r.title !== undefined && r.title !== null ? String(r.title) : null,
-            r.content !== undefined && r.content !== null ? String(r.content) : null,
-            r.created_at ? String(r.created_at) : nowIso,
-            r.updated_at ? String(r.updated_at) : nowIso
-          )
+          env.CORE_DB.prepare(`INSERT OR REPLACE INTO ${tableName} (${colList}) VALUES (${placeholders})`).bind(...values)
         );
       }
       if (stmts.length > 0) {
@@ -340,30 +487,26 @@ export async function handleCoreNotesMirror(request, env, corsHeaders, claims) {
       if (!patch) return postgrestResponse({ ok: false, error: 'Missing patch' }, 400, corsHeaders);
 
       const searchParams = new URLSearchParams(queryStr.startsWith('?') ? queryStr.slice(1) : queryStr);
-      const built = buildWhereFromSearchParams(searchParams, claims, false);
+      const built = buildWhereFromSearchParams(tableName, schema, searchParams, claims, false);
       if (built.unsupported) {
         return postgrestResponse({ ok: false, error: built.reason }, 400, corsHeaders);
       }
 
       const setClauses = [];
       const setParams = [];
-      for (const col of ['title', 'content', 'updated_at']) {
-        if (Object.prototype.hasOwnProperty.call(patch, col)) {
-          setClauses.push(`${col} = ?`);
-          setParams.push(patch[col] !== null && patch[col] !== undefined ? String(patch[col]) : null);
-        }
+      for (const [col, val] of Object.entries(patch)) {
+        if (!colSet.has(col) || col === schema.pk) continue;
+        if (col === schema.shopCol && !isPrimary) continue;
+        setClauses.push(`${col} = ?`);
+        setParams.push(serializeValueForSqlite(schema, col, val));
       }
-      if (isPrimary && Object.prototype.hasOwnProperty.call(patch, 'shop_id')) {
-        setClauses.push('shop_id = ?');
-        setParams.push(patch.shop_id !== null && patch.shop_id !== undefined ? String(patch.shop_id) : null);
-      }
-      if (!Object.prototype.hasOwnProperty.call(patch, 'updated_at')) {
+      if (colSet.has('updated_at') && !Object.prototype.hasOwnProperty.call(patch, 'updated_at')) {
         setClauses.push('updated_at = ?');
         setParams.push(nowIso);
       }
       if (setClauses.length === 0) return postgrestResponse({ ok: true, changes: 0 }, 200, corsHeaders);
 
-      const res = await env.CORE_DB.prepare(`UPDATE notes SET ${setClauses.join(', ')} WHERE ${built.whereSql}`)
+      const res = await env.CORE_DB.prepare(`UPDATE ${tableName} SET ${setClauses.join(', ')} WHERE ${built.whereSql}`)
         .bind(...setParams, ...built.params)
         .run();
       return postgrestResponse({ ok: true, changes: Number(res?.meta?.changes || 0) }, 200, corsHeaders);
@@ -372,15 +515,14 @@ export async function handleCoreNotesMirror(request, env, corsHeaders, claims) {
     if (op === 'delete') {
       const queryStr = String(body?.query || '');
       const searchParams = new URLSearchParams(queryStr.startsWith('?') ? queryStr.slice(1) : queryStr);
-      const built = buildWhereFromSearchParams(searchParams, claims, false);
+      const built = buildWhereFromSearchParams(tableName, schema, searchParams, claims, false);
       if (built.unsupported) {
         return postgrestResponse({ ok: false, error: built.reason }, 400, corsHeaders);
       }
-      // Safety guard: never allow unfiltered delete across all notes
       if (built.params.length === 0 && !queryStr.includes('=')) {
         return postgrestResponse({ ok: false, error: 'Refusing unfiltered delete' }, 400, corsHeaders);
       }
-      const res = await env.CORE_DB.prepare(`DELETE FROM notes WHERE ${built.whereSql}`)
+      const res = await env.CORE_DB.prepare(`DELETE FROM ${tableName} WHERE ${built.whereSql}`)
         .bind(...built.params)
         .run();
       return postgrestResponse({ ok: true, changes: Number(res?.meta?.changes || 0) }, 200, corsHeaders);
@@ -388,7 +530,203 @@ export async function handleCoreNotesMirror(request, env, corsHeaders, claims) {
 
     return postgrestResponse({ ok: false, error: 'Unsupported mirror operation' }, 400, corsHeaders);
   } catch (err) {
-    console.error(JSON.stringify({ event: 'core_notes_mirror_error', op, shop: claims?.shop_id, msg: String(err?.message || err) }));
-    return postgrestResponse({ ok: false, error: 'Core D1 notes mirror failed' }, 500, corsHeaders);
+    console.error(JSON.stringify({ event: 'core_table_mirror_error', tableName, op, shop: claims?.shop_id, msg: String(err?.message || err) }));
+    return postgrestResponse({ ok: false, error: `Core D1 ${tableName} mirror failed` }, 500, corsHeaders);
   }
+}
+
+// ── Phase 4: Public Read-Only RPCs on Cloudflare D1 ─────────────────────────
+
+/**
+ * Exact Cloudflare D1 equivalent of `public.get_public_stock_catalog(p_shop_id)`
+ * Never exposes `cost_price`!
+ */
+export async function handlePublicStockCatalogRpc(request, env, corsHeaders) {
+  if (!env.CORE_DB) {
+    return postgrestResponse({ message: 'CORE_DB not configured' }, 503, corsHeaders);
+  }
+  let body = {};
+  try {
+    body = (await request.json()) || {};
+  } catch {}
+
+  const targetShop = normalizeShopSlug(body?.p_shop_id || 'namfon');
+  try {
+    if (targetShop !== 'namfon') {
+      const acct = await env.CORE_DB.prepare(
+        'SELECT allow_stock_catalog FROM shop_accounts WHERE shop_slug = ? LIMIT 1'
+      )
+        .bind(targetShop)
+        .first();
+      if (!acct || !acct.allow_stock_catalog) {
+        return postgrestResponse([], 200, corsHeaders);
+      }
+    }
+
+    const res = await env.CORE_DB.prepare(
+      'SELECT id, shop_id, item_name, selling_price, image_url, quantity, notes FROM stocks ORDER BY id ASC'
+    ).all();
+    const rows = Array.isArray(res?.results) ? res.results : [];
+
+    const out = [];
+    for (const s of rows) {
+      const noteStr = String(s.notes || '');
+      const shopTagMatch = noteStr.match(/\[SHOP:([a-z0-9_-]+)\]/i);
+      const rawResolved = String(s.shop_id || '').trim() || (shopTagMatch ? shopTagMatch[1] : '') || 'namfon';
+      const resolvedShop = normalizeShopSlug(rawResolved);
+      if (resolvedShop !== targetShop) continue;
+
+      const ordering = noteStr.startsWith('#ORDERING#');
+      const catMatch = noteStr.match(/^#(?:ORDERING|INSTOCK)# \[CAT:([^\]]{1,48})\]/);
+      out.push({
+        id: s.id,
+        item_name: s.item_name,
+        selling_price: Number(s.selling_price || 0),
+        image_url: s.image_url || null,
+        quantity: Number(s.quantity || 0),
+        shop: resolvedShop,
+        ordering,
+        category: catMatch ? catMatch[1] : '',
+      });
+    }
+
+    return postgrestResponse(out, 200, corsHeaders);
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'core_rpc_stock_catalog_error', targetShop, msg: String(err?.message || err) }));
+    return postgrestResponse({ message: 'Stock catalog RPC failed' }, 500, corsHeaders);
+  }
+}
+
+/**
+ * Exact Cloudflare D1 equivalent of `public.get_public_shop_profile(p_shop_id)`
+ * Uses `shop_accounts.phone` authoritatively and never leaks primary admin phone to sub-shops.
+ */
+export async function handlePublicShopProfileRpc(request, env, corsHeaders) {
+  if (!env.CORE_DB) {
+    return postgrestResponse({ message: 'CORE_DB not configured' }, 503, corsHeaders);
+  }
+  let body = {};
+  try {
+    body = (await request.json()) || {};
+  } catch {}
+
+  const slug = normalizeShopSlug(body?.p_shop_id || 'namfon');
+  const isNamfon = slug === 'namfon';
+
+  try {
+    const [acct, prof, notePrimary, noteNamfonAlt] = await Promise.all([
+      env.CORE_DB.prepare('SELECT shop_name, phone, allow_storefront FROM shop_accounts WHERE shop_slug = ? LIMIT 1')
+        .bind(slug)
+        .first(),
+      env.CORE_DB.prepare('SELECT shop_name, shop_phone, shop_logo, allow_storefront, transport_phones FROM public_shop_profiles WHERE shop_id = ? LIMIT 1')
+        .bind(slug)
+        .first(),
+      env.CORE_DB.prepare('SELECT content FROM notes WHERE title = ? LIMIT 1')
+        .bind(isNamfon ? '___SYSTEM_SETTINGS___' : `___SYSTEM_SETTINGS_${slug}___`)
+        .first(),
+      isNamfon
+        ? env.CORE_DB.prepare("SELECT content FROM notes WHERE title = '___SYSTEM_SETTINGS_namfon___' LIMIT 1").first()
+        : Promise.resolve(null),
+    ]);
+
+    let shopName = '';
+    let shopPhone = '';
+    let acctPhone = '';
+    let shopLogo = '';
+    let bcelQr = '';
+    let bcelName = '';
+    let bcelNum = '';
+    let transportPhones = { anousith: '', hal: '' };
+    let allowSf = isNamfon;
+
+    if (acct) {
+      if (String(acct.shop_name || '').trim()) shopName = String(acct.shop_name).trim();
+      acctPhone = String(acct.phone || '').trim();
+      if (acctPhone) shopPhone = acctPhone;
+      allowSf = acct.allow_storefront !== null && acct.allow_storefront !== undefined ? Boolean(acct.allow_storefront) : isNamfon;
+    }
+
+    if (prof) {
+      if (String(prof.shop_name || '').trim()) shopName = String(prof.shop_name).trim();
+      if (!acctPhone && String(prof.shop_phone || '').trim()) {
+        const digits = String(prof.shop_phone).replace(/\D/g, '');
+        if (isNamfon || !PRIMARY_ADMIN_DIGITS.has(digits)) {
+          shopPhone = String(prof.shop_phone).trim();
+        }
+      }
+      if (String(prof.shop_logo || '').trim()) shopLogo = String(prof.shop_logo).trim();
+      if (prof.allow_storefront !== null && prof.allow_storefront !== undefined) {
+        allowSf = Boolean(prof.allow_storefront);
+      }
+      if (prof.transport_phones) {
+        try {
+          const tp = typeof prof.transport_phones === 'string' ? JSON.parse(prof.transport_phones) : prof.transport_phones;
+          if (tp && typeof tp === 'object') {
+            transportPhones = {
+              anousith: String(tp.anousith || '').trim(),
+              hal: String(tp.hal || '').trim(),
+            };
+          }
+        } catch {}
+      }
+    }
+
+    const noteContent = String(notePrimary?.content || noteNamfonAlt?.content || '').trim();
+    if (noteContent.startsWith('{')) {
+      try {
+        const s = JSON.parse(noteContent);
+        if (String(s?.shopName || '').trim()) shopName = String(s.shopName).trim();
+        if (!acctPhone && String(s?.shopPhone || '').trim()) {
+          const digits = String(s.shopPhone).replace(/\D/g, '');
+          if (isNamfon || !PRIMARY_ADMIN_DIGITS.has(digits)) {
+            shopPhone = String(s.shopPhone).trim();
+          }
+        }
+        if (String(s?.shopLogo || '').trim()) shopLogo = String(s.shopLogo).trim();
+        if (String(s?.bcelQrImage || '').trim()) bcelQr = String(s.bcelQrImage).trim();
+        if (String(s?.bcelAccountName || '').trim()) bcelName = String(s.bcelAccountName).trim();
+        if (String(s?.bcelAccountNumber || '').trim()) bcelNum = String(s.bcelAccountNumber).trim();
+        if (s?.transportPhones && typeof s.transportPhones === 'object') {
+          transportPhones = {
+            anousith: String(s.transportPhones.anousith || '').trim(),
+            hal: String(s.transportPhones.hal || '').trim(),
+          };
+        }
+      } catch {}
+    }
+
+    if (!isNamfon) {
+      const digits = shopPhone.replace(/\D/g, '');
+      if (!digits || PRIMARY_ADMIN_DIGITS.has(digits)) {
+        shopPhone = acctPhone || '';
+      }
+    }
+
+    return postgrestResponse(
+      {
+        shopSlug: slug,
+        shopName: shopName || (isNamfon ? 'ຮ້ານ ນໍ້າຝົນ' : 'PreOrder'),
+        shopPhone: shopPhone || '',
+        shopLogo: shopLogo || '',
+        allowStorefront: isNamfon ? true : allowSf,
+        bcelQrImage: bcelQr || '',
+        bcelAccountName: bcelName || '',
+        bcelAccountNumber: bcelNum || '',
+        transportPhones,
+      },
+      200,
+      corsHeaders
+    );
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'core_rpc_shop_profile_error', slug, msg: String(err?.message || err) }));
+    return postgrestResponse({ message: 'Shop profile RPC failed' }, 500, corsHeaders);
+  }
+}
+
+// Backwards-compatible exports for existing imports/tests
+export function handleCoreNotesGet(request, env, corsHeaders, claims) {
+  return handleCoreTableGet('notes', request, env, corsHeaders, claims);
+}
+export function handleCoreNotesMirror(request, env, corsHeaders, claims) {
+  return handleCoreTableMirror('notes', request, env, corsHeaders, claims);
 }

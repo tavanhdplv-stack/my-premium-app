@@ -9,7 +9,13 @@
  */
 
 import { handleAuthSessionRequest } from './authSession.js';
-import { handleCoreNotesGet, handleCoreNotesMirror } from './coreRest.js';
+import {
+  CORE_REST_TABLES,
+  handleCoreTableGet,
+  handleCoreTableMirror,
+  handlePublicStockCatalogRpc,
+  handlePublicShopProfileRpc,
+} from './coreRest.js';
 
 const ALLOWED_TYPES = {
   'image/jpeg': 'jpg',
@@ -1131,31 +1137,59 @@ export default {
       }
     }
 
-    // ── Phase 3: PostgREST-compatible Core D1 Gateway for `notes` (strict JWT + shop_id) ──
-    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/core/rest/notes') {
-      const originErr = checkAllowedOrigin(request, env, corsHeaders);
-      if (originErr) return originErr;
-      const auth = await verifySessionJwt(request, env);
-      if (!auth.ok) {
-        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+    // ── Phases 3-4: PostgREST-compatible Core D1 Gateway (/core/rest/:table + /core/rpc/:fn) ──
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname.startsWith('/core/rest/')) {
+      const tableName = url.pathname.slice('/core/rest/'.length).replace(/\/+$/, '');
+      const schema = CORE_REST_TABLES[tableName];
+      if (schema) {
+        const originErr = checkAllowedOrigin(request, env, corsHeaders);
+        if (originErr) return originErr;
+
+        let claims = null;
+        const hasAuth = (request.headers.get('Authorization') || '').startsWith('Bearer ');
+        if (!schema.publicRead) {
+          const auth = await verifySessionJwt(request, env);
+          if (!auth.ok) {
+            return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+          }
+          if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
+            return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
+          }
+          claims = auth.claims;
+        } else if (hasAuth) {
+          const auth = await verifySessionJwt(request, env);
+          if (auth.ok) claims = auth.claims;
+        }
+        return handleCoreTableGet(tableName, request, env, corsHeaders, claims);
       }
-      if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
-        return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
-      }
-      return handleCoreNotesGet(request, env, corsHeaders, auth.claims);
     }
 
-    if (request.method === 'POST' && url.pathname === '/core/rest/notes/mirror') {
+    if (request.method === 'POST' && url.pathname.startsWith('/core/rest/') && url.pathname.endsWith('/mirror')) {
+      const tableName = url.pathname.slice('/core/rest/'.length, -'/mirror'.length).replace(/\/+$/, '');
+      if (CORE_REST_TABLES[tableName]) {
+        const originErr = checkAllowedOrigin(request, env, corsHeaders);
+        if (originErr) return originErr;
+        const auth = await verifySessionJwt(request, env);
+        if (!auth.ok) {
+          return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+        }
+        if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
+          return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
+        }
+        return handleCoreTableMirror(tableName, request, env, corsHeaders, auth.claims);
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/core/rpc/get_public_stock_catalog') {
       const originErr = checkAllowedOrigin(request, env, corsHeaders);
       if (originErr) return originErr;
-      const auth = await verifySessionJwt(request, env);
-      if (!auth.ok) {
-        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
-      }
-      if (!['primary_admin', 'shop_owner', 'staff'].includes(auth.claims.app_role || '')) {
-        return jsonResponse({ ok: false, error: 'Insufficient permissions' }, 403, corsHeaders);
-      }
-      return handleCoreNotesMirror(request, env, corsHeaders, auth.claims);
+      return handlePublicStockCatalogRpc(request, env, corsHeaders);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/core/rpc/get_public_shop_profile') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+      return handlePublicShopProfileRpc(request, env, corsHeaders);
     }
 
     // ── Phase 2: Edge Auth & Shop Invite Session Router (D1 CORE_DB + Dual-Write Mirror) ──
