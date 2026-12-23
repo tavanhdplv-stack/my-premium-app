@@ -68,6 +68,68 @@ export const CORE_REST_TABLES = {
     boolCols: new Set(['allow_storefront', 'allow_stock_catalog']),
     numCols: new Set(),
   },
+  orders: {
+    pk: 'id',
+    shopCol: 'shop_id',
+    publicRead: false,
+    columns: [
+      'id', 'shop_id', 'customer_name', 'customer_phone', 'customer_address',
+      'customer_district', 'customer_province', 'price', 'payment_method', 'status',
+      'order_date', 'wallet_id', 'transfer_amount', 'shipping_cost', 'items',
+      'total_cost', 'total_profit', 'image_url', 'agent_id', 'notes',
+      'created_at', 'phone', 'transport', 'village', 'district',
+      'province', 'wallet', 'deposit', 'shipping_fee', 'expenses',
+      'total_expenses', 'is_pre_order', 'ordered_by', 'updated_at', 'product_name',
+      'size', 'total_sales', 'status_updated_at', 'idempotency_key', 'public_token',
+    ],
+    jsonCols: new Set(['items', 'expenses']),
+    boolCols: new Set(['is_pre_order']),
+    numCols: new Set([
+      'price', 'transfer_amount', 'shipping_cost', 'total_cost', 'total_profit',
+      'deposit', 'shipping_fee', 'total_expenses', 'total_sales',
+    ]),
+  },
+  storefront_orders: {
+    pk: 'id',
+    shopCol: 'shop_id',
+    publicRead: false,
+    columns: [
+      'id', 'shop_id', 'customer_name', 'customer_phone', 'province', 'district',
+      'village_and_details', 'shipping_carrier', 'payment_method', 'payment_slip_url',
+      'items', 'subtotal', 'shipping_fee', 'total_amount', 'status', 'status_note',
+      'created_at', 'updated_at', 'idempotency_key',
+    ],
+    jsonCols: new Set(['items']),
+    boolCols: new Set(),
+    numCols: new Set(['subtotal', 'shipping_fee', 'total_amount']),
+  },
+  wallets: {
+    pk: 'id',
+    shopCol: 'shop_id',
+    publicRead: false,
+    columns: ['id', 'shop_id', 'name', 'type', 'share_percent', 'created_at'],
+    jsonCols: new Set(),
+    boolCols: new Set(),
+    numCols: new Set(['share_percent']),
+  },
+  transactions: {
+    pk: 'id',
+    shopCol: 'shop_id',
+    publicRead: false,
+    columns: ['id', 'shop_id', 'wallet_id', 'amount', 'type', 'category', 'date', 'notes', 'order_id', 'created_at'],
+    jsonCols: new Set(),
+    boolCols: new Set(),
+    numCols: new Set(['amount']),
+  },
+  lao_transport_branches: {
+    pk: 'id',
+    shopCol: 'shop_id',
+    publicRead: false,
+    columns: ['id', 'shop_id', 'village', 'district', 'province', 'transport', 'created_at'],
+    jsonCols: new Set(),
+    boolCols: new Set(),
+    numCols: new Set(),
+  },
 };
 
 function isPrimaryRole(claims) {
@@ -368,11 +430,25 @@ export async function handleCoreTableGet(tableName, request, env, corsHeaders, c
     return postgrestResponse({ message: 'Unsupported order clause' }, 501, corsHeaders);
   }
 
-  const parsedLimit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : null;
+  // Parse PostgREST `Range: start-end` header (used by supabase-js `.range(from, to)`)
+  const rangeHeader = (request.headers.get('Range') || '').trim();
+  let rangeOffset = null;
+  let rangeLimit = null;
+  const rangeMatch = rangeHeader.match(/^(\d+)-(\d+)$/);
+  if (rangeMatch) {
+    const start = Number(rangeMatch[1]);
+    const end = Number(rangeMatch[2]);
+    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+      rangeOffset = start;
+      rangeLimit = Math.min(2000, end - start + 1);
+    }
+  }
+
+  const parsedLimit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : rangeLimit;
   const limit = parsedLimit !== null && Number.isFinite(parsedLimit)
-    ? Math.min(1000, Math.max(0, Math.floor(parsedLimit)))
+    ? Math.min(2000, Math.max(0, Math.floor(parsedLimit)))
     : 500;
-  const parsedOffset = url.searchParams.has('offset') ? Number(url.searchParams.get('offset')) : 0;
+  const parsedOffset = url.searchParams.has('offset') ? Number(url.searchParams.get('offset')) : (rangeOffset ?? 0);
   const offset = Number.isFinite(parsedOffset) ? Math.max(0, Math.floor(parsedOffset)) : 0;
 
   const accept = (request.headers.get('Accept') || '').toLowerCase();

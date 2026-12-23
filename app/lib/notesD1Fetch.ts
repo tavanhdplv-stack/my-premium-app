@@ -14,6 +14,8 @@ const CF_CORE_BASE = getCloudflareCoreBaseUrl();
 
 const PUBLIC_READ_TABLES = new Set(['storefront_products', 'storefront_settings', 'public_shop_profiles']);
 const STOREFRONT_TABLES = new Set(['stocks', 'storefront_products', 'storefront_settings', 'public_shop_profiles']);
+const FINANCE_BRANCH_TABLES = new Set(['wallets', 'transactions', 'lao_transport_branches']);
+const ORDER_TABLES = new Set(['orders', 'storefront_orders']);
 const PUBLIC_STOREFRONT_RPCS = new Set(['get_public_stock_catalog', 'get_public_shop_profile']);
 
 let cfCoreUnavailableUntil = 0;
@@ -51,7 +53,12 @@ export function matchCoreRestTarget(
   }
   if (cleanPath.startsWith('/rest/v1/')) {
     const table = cleanPath.slice('/rest/v1/'.length);
-    if (table === 'notes' || STOREFRONT_TABLES.has(table)) {
+    if (
+      table === 'notes' ||
+      STOREFRONT_TABLES.has(table) ||
+      FINANCE_BRANCH_TABLES.has(table) ||
+      ORDER_TABLES.has(table)
+    ) {
       return { kind: 'table', table, url };
     }
   }
@@ -93,6 +100,8 @@ export async function handleCoreFetchWithCloudflareD1(
   options?: {
     notesEnabledOverride?: boolean;
     storefrontEnabledOverride?: boolean;
+    ordersDualWriteOverride?: boolean;
+    ordersPrimaryOverride?: boolean;
     cfCoreBaseOverride?: string;
     baseFetch?: typeof fetch;
   }
@@ -109,6 +118,10 @@ export async function handleCoreFetchWithCloudflareD1(
   const notesEnabled = options?.notesEnabledOverride !== undefined ? options.notesEnabledOverride : FLAGS.notes;
   const storefrontEnabled =
     options?.storefrontEnabledOverride !== undefined ? options.storefrontEnabledOverride : FLAGS.storefront;
+  const ordersDualWrite =
+    options?.ordersDualWriteOverride !== undefined ? options.ordersDualWriteOverride : FLAGS.ordersDualWrite;
+  const ordersPrimary =
+    options?.ordersPrimaryOverride !== undefined ? options.ordersPrimaryOverride : FLAGS.ordersPrimary;
 
   // ── A. Public Storefront / Stock Catalog RPCs -> Cloudflare Edge Worker + D1 ─
   if (target.kind === 'rpc') {
@@ -146,10 +159,32 @@ export async function handleCoreFetchWithCloudflareD1(
     }
   }
 
-  // ── B. Core REST Tables (`notes`, `stocks`, `storefront_products`, `storefront_settings`, `public_shop_profiles`) ─
+  // ── B. Core REST Tables (Phases 3, 4 & 6) ─
   const { table, url: restUrl } = target;
-  const tableEnabled = table === 'notes' ? notesEnabled : storefrontEnabled;
-  if (!tableEnabled) return passThrough();
+  const isFinanceOrBranch = FINANCE_BRANCH_TABLES.has(table);
+  const isOrderTable = ORDER_TABLES.has(table);
+
+  const readFromD1Enabled =
+    table === 'notes'
+      ? notesEnabled
+      : STOREFRONT_TABLES.has(table)
+        ? storefrontEnabled
+        : isFinanceOrBranch
+          ? ordersDualWrite || ordersPrimary
+          : isOrderTable
+            ? ordersPrimary
+            : false;
+
+  const mirrorWritesEnabled =
+    table === 'notes'
+      ? notesEnabled
+      : STOREFRONT_TABLES.has(table)
+        ? storefrontEnabled
+        : isFinanceOrBranch || isOrderTable
+          ? ordersDualWrite || ordersPrimary
+          : false;
+
+  if (!readFromD1Enabled && !mirrorWritesEnabled) return passThrough();
 
   const method = String(
     init?.method || (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET')
@@ -158,8 +193,11 @@ export async function handleCoreFetchWithCloudflareD1(
   const reqHeaders =
     headers || new Headers(init?.headers || (typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined));
 
-  // 1. READ PATH (GET / HEAD) -> Cloudflare Edge Worker + D1
+  // 1. READ PATH (GET / HEAD) -> Cloudflare Edge Worker + D1 (when read enabled for this table)
   if (method === 'GET' || method === 'HEAD') {
+    if (!readFromD1Enabled) {
+      return passThrough();
+    }
     const canReadWithoutJwt = PUBLIC_READ_TABLES.has(table);
     if (!jwt && !canReadWithoutJwt) {
       return passThrough();

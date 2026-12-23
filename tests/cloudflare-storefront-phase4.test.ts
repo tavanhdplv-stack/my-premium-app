@@ -160,13 +160,13 @@ describe('Phase 4: Cloudflare D1 Stock Catalog, Storefront Products & Public Sho
     assert.deepEqual(profile.transportPhones, { anousith: '20111', hal: '20222' });
   });
 
-  it('routes public storefront/RPC requests to Cloudflare D1 without JWT and keeps storefront_orders on Supabase', async () => {
+  it('routes public storefront/RPC requests to Cloudflare D1 without JWT and keeps public storefront_orders on Supabase', async () => {
     assert.deepEqual(
       matchCoreRestTarget('https://proj.supabase.co/rest/v1/rpc/get_public_stock_catalog')?.kind,
       'rpc'
     );
-    assert.equal(matchCoreRestTarget('https://proj.supabase.co/rest/v1/storefront_orders'), null);
-    assert.equal(matchCoreRestTarget('https://proj.supabase.co/rest/v1/orders'), null);
+    assert.equal(matchCoreRestTarget('https://proj.supabase.co/rest/v1/storefront_orders')?.kind, 'table');
+    assert.equal(matchCoreRestTarget('https://proj.supabase.co/rest/v1/orders')?.kind, 'table');
 
     const calledUrls: string[] = [];
     const mockFetch: typeof fetch = async (input) => {
@@ -204,5 +204,15 @@ describe('Phase 4: Cloudflare D1 Stock Catalog, Storefront Products & Public Sho
       { storefrontEnabledOverride: true, cfCoreBaseOverride: 'https://cf.example/core', baseFetch: mockFetch }
     );
     assert.equal(calledUrls[2], 'https://proj.supabase.co/rest/v1/stocks?select=*');
+
+    // Public (jwt = null) storefront_orders checkout POST -> passes straight to Supabase
+    await handleCoreFetchWithCloudflareD1(
+      'https://proj.supabase.co/rest/v1/storefront_orders',
+      { method: 'POST', body: JSON.stringify({ id: 'sf-1' }) },
+      null,
+      undefined,
+      { storefrontEnabledOverride: true, ordersDualWriteOverride: true, cfCoreBaseOverride: 'https://cf.example/core', baseFetch: mockFetch }
+    );
+    assert.equal(calledUrls[3], 'https://proj.supabase.co/rest/v1/storefront_orders');
   });
 });
