@@ -8,6 +8,8 @@
  * - Pre-buffer Content-Length enforcement + binary magic-byte verification
  */
 
+import { handleAuthSessionRequest } from './authSession.js';
+
 const ALLOWED_TYPES = {
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
@@ -288,7 +290,7 @@ function getCorsHeaders(request, env) {
   return {
     'Access-Control-Allow-Origin': isAllowed ? origin : (allowedList[0] || ''),
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Shop-Id, X-Upload-Key, X-Public-Upload-Token',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, apikey, X-Shop-Id, X-Upload-Key, X-Public-Upload-Token',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',
   };
@@ -1125,6 +1127,13 @@ export default {
         console.error(JSON.stringify({ event: 'archive_write_error', shop: auth.claims.shop_id, msg: String(err?.message || err) }));
         return jsonResponse({ ok: false, error: 'Archive write failed' }, 500, corsHeaders);
       }
+    }
+
+    // ── Phase 2: Edge Auth & Shop Invite Session Router (D1 CORE_DB + Dual-Write Mirror) ──
+    if (request.method === 'POST' && url.pathname === '/auth-session') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+      return handleAuthSessionRequest(request, env, corsHeaders);
     }
 
     // ── Phase 1: Core D1 Mirror Status (strict primary_admin JWT, O(1) metadata read) ──

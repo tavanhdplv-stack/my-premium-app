@@ -28,21 +28,52 @@ function isEnabled(val: string | undefined): boolean {
 }
 
 export function getCloudflareMigrationFlags(
-  env: Record<string, string | undefined> = process.env
+  env?: Record<string, string | undefined>
 ): CloudflareMigrationFlags {
+  if (env) {
+    return {
+      auth: isEnabled(env.NEXT_PUBLIC_CF_USE_AUTH),
+      notes: isEnabled(env.NEXT_PUBLIC_CF_USE_NOTES),
+      storefront: isEnabled(env.NEXT_PUBLIC_CF_USE_STOREFRONT),
+      realtime: isEnabled(env.NEXT_PUBLIC_CF_USE_REALTIME),
+      ordersDualWrite: isEnabled(env.NEXT_PUBLIC_CF_ORDERS_DUAL_WRITE),
+      ordersPrimary: isEnabled(env.NEXT_PUBLIC_CF_USE_ORDERS),
+    };
+  }
+  // Literal process.env.NEXT_PUBLIC_* accesses so Next.js webpack statically inlines them into client bundles
   return {
-    auth: isEnabled(env.NEXT_PUBLIC_CF_USE_AUTH),
-    notes: isEnabled(env.NEXT_PUBLIC_CF_USE_NOTES),
-    storefront: isEnabled(env.NEXT_PUBLIC_CF_USE_STOREFRONT),
-    realtime: isEnabled(env.NEXT_PUBLIC_CF_USE_REALTIME),
-    ordersDualWrite: isEnabled(env.NEXT_PUBLIC_CF_ORDERS_DUAL_WRITE),
-    ordersPrimary: isEnabled(env.NEXT_PUBLIC_CF_USE_ORDERS),
+    auth: isEnabled(process.env.NEXT_PUBLIC_CF_USE_AUTH),
+    notes: isEnabled(process.env.NEXT_PUBLIC_CF_USE_NOTES),
+    storefront: isEnabled(process.env.NEXT_PUBLIC_CF_USE_STOREFRONT),
+    realtime: isEnabled(process.env.NEXT_PUBLIC_CF_USE_REALTIME),
+    ordersDualWrite: isEnabled(process.env.NEXT_PUBLIC_CF_ORDERS_DUAL_WRITE),
+    ordersPrimary: isEnabled(process.env.NEXT_PUBLIC_CF_USE_ORDERS),
   };
+}
+
+export function getCloudflareWorkerBaseUrl(
+  env?: Record<string, string | undefined>
+): string {
+  const raw = String(env ? env.NEXT_PUBLIC_R2_UPLOAD_URL || '' : process.env.NEXT_PUBLIC_R2_UPLOAD_URL || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    return parsed.origin;
+  } catch {
+    return raw.replace(/\/upload\/?$/i, '').replace(/\/+$/, '');
+  }
+}
+
+export function getCloudflareAuthSessionUrl(
+  env?: Record<string, string | undefined>
+): string {
+  const base = getCloudflareWorkerBaseUrl(env);
+  return base ? `${base}/auth-session` : '';
 }
 
 export const CLOUDFLARE_MIGRATION_PHASES = [
   { id: 1, key: 'schema_mirror', label: 'D1 Core Schema + Mirror Sync', status: 'completed' },
-  { id: 2, key: 'auth', label: 'Auth Session & Invite Links', status: 'pending' },
+  { id: 2, key: 'auth', label: 'Auth Session & Invite Links', status: 'completed' },
   { id: 3, key: 'notes', label: 'Notes, Settings & Staff Config', status: 'pending' },
   { id: 4, key: 'storefront', label: 'Stock & Storefront Catalog', status: 'pending' },
   { id: 5, key: 'realtime', label: 'Durable Objects WebSocket Realtime', status: 'pending' },

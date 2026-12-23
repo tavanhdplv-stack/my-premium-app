@@ -6,6 +6,7 @@ import { getDefaultPermissionsForRole } from '@/app/lib/staffUtils';
 import { fetchWithTimeout } from '@/app/lib/fetchWithTimeout';
 import { getAdminSessionJwt, setAdminSessionJwt } from '@/app/lib/sessionToken';
 import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
+import { getCloudflareMigrationFlags, getCloudflareAuthSessionUrl } from '@/app/lib/cloudflareBackendFlags';
 import {
   type ShopInviteSummary,
   type PublicInviteDetails,
@@ -29,38 +30,27 @@ const AUTH_SESSION_URL = (() => {
   const base = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '');
   return base ? `${base}/functions/v1/auth-session` : '';
 })();
+const CF_AUTH_SESSION_URL = getCloudflareAuthSessionUrl();
+const USE_CF_AUTH = getCloudflareMigrationFlags().auth && Boolean(CF_AUTH_SESSION_URL);
 const SUPABASE_ANON_KEY = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
 
 let authSessionUnavailableUntil = 0;
+let cfAuthUnavailableUntil = 0;
 
 type EdgeAuthResult<T = any> =
   | { kind: 'ok'; data: T }
   | { kind: 'rejected'; status: number; error: string }
   | { kind: 'unavailable' };
 
-/**
- * Calls the Supabase `auth-session` Edge Function in Dual-Mode:
- * - Returns `ok` when the server accepts the request (and issues/verifies a signed HS256 JWT).
- * - Returns `rejected` on explicit 4xx auth/rate-limit rejections (never bypassed by legacy fallback).
- * - Returns `unavailable` ONLY when the Edge Function is not deployed yet (404/5xx/network error),
- *   allowing zero-downtime fallback to the legacy `notes` table before RLS cutover.
- */
-async function callAuthSessionEdge<T = any>(
+async function postAuthEndpoint<T = any>(
+  endpointUrl: string,
   action: string,
-  payload: Record<string, unknown> = {},
-  opts?: { token?: string | null; bypassUnavailableCache?: boolean }
+  payload: Record<string, unknown>,
+  bearer: string
 ): Promise<EdgeAuthResult<T>> {
-  if (!AUTH_SESSION_URL || !SUPABASE_ANON_KEY) {
-    return { kind: 'unavailable' };
-  }
-  if (!opts?.bypassUnavailableCache && Date.now() < authSessionUnavailableUntil) {
-    return { kind: 'unavailable' };
-  }
-
-  const bearer = opts?.token || getAdminSessionJwt() || SUPABASE_ANON_KEY;
   try {
     const res = await fetchWithTimeout(
-      AUTH_SESSION_URL,
+      endpointUrl,
       {
         method: 'POST',
         headers: {
@@ -74,13 +64,11 @@ async function callAuthSessionEdge<T = any>(
     );
 
     if (res.status === 404 || res.status >= 500) {
-      authSessionUnavailableUntil = Date.now() + 5 * 60_000;
       return { kind: 'unavailable' };
     }
 
     const data = await res.json().catch(() => null);
     if (res.ok && data?.ok) {
-      authSessionUnavailableUntil = 0;
       return { kind: 'ok', data: data as T };
     }
 
@@ -90,9 +78,49 @@ async function callAuthSessionEdge<T = any>(
       error: typeof data?.error === 'string' && data.error ? data.error : 'Authentication rejected',
     };
   } catch {
-    authSessionUnavailableUntil = Date.now() + 5 * 60_000;
     return { kind: 'unavailable' };
   }
+}
+
+/**
+ * Calls the Auth Session endpoint (Phase 2: Cloudflare Worker + D1 when `NEXT_PUBLIC_CF_USE_AUTH=1`,
+ * with automatic zero-downtime fallback to Supabase Edge Function `auth-session`).
+ * - Returns `ok` when the server accepts the request (and issues/verifies a signed HS256 JWT).
+ * - Returns `rejected` on explicit 4xx auth/rate-limit rejections (never bypassed by legacy fallback).
+ * - Returns `unavailable` ONLY when both endpoints are unreachable (404/5xx/network error).
+ */
+async function callAuthSessionEdge<T = any>(
+  action: string,
+  payload: Record<string, unknown> = {},
+  opts?: { token?: string | null; bypassUnavailableCache?: boolean }
+): Promise<EdgeAuthResult<T>> {
+  const bearer = opts?.token || getAdminSessionJwt() || SUPABASE_ANON_KEY;
+
+  // Phase 2: Prefer Cloudflare Edge Worker + D1 when feature flag is enabled
+  if (USE_CF_AUTH && CF_AUTH_SESSION_URL && (opts?.bypassUnavailableCache || Date.now() >= cfAuthUnavailableUntil)) {
+    const cfRes = await postAuthEndpoint<T>(CF_AUTH_SESSION_URL, action, payload, bearer);
+    if (cfRes.kind !== 'unavailable') {
+      cfAuthUnavailableUntil = 0;
+      return cfRes;
+    }
+    // Brief circuit-breaker (60s) on Cloudflare auth before falling back cleanly to Supabase
+    cfAuthUnavailableUntil = Date.now() + 60_000;
+  }
+
+  if (!AUTH_SESSION_URL || !SUPABASE_ANON_KEY) {
+    return { kind: 'unavailable' };
+  }
+  if (!opts?.bypassUnavailableCache && Date.now() < authSessionUnavailableUntil) {
+    return { kind: 'unavailable' };
+  }
+
+  const supaRes = await postAuthEndpoint<T>(AUTH_SESSION_URL, action, payload, bearer);
+  if (supaRes.kind === 'ok') {
+    authSessionUnavailableUntil = 0;
+  } else if (supaRes.kind === 'unavailable') {
+    authSessionUnavailableUntil = Date.now() + 5 * 60_000;
+  }
+  return supaRes;
 }
 
 export type StaffRole = 'sales' | 'warehouse' | 'manager';

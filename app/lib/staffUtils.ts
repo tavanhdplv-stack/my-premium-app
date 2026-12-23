@@ -7,6 +7,7 @@
 import { supabase } from '@/app/lib/supabase';
 import { fetchWithTimeout } from '@/app/lib/fetchWithTimeout';
 import { getAdminSessionJwt } from '@/app/lib/sessionToken';
+import { getCloudflareMigrationFlags, getCloudflareAuthSessionUrl } from '@/app/lib/cloudflareBackendFlags';
 import {
   cleanPhoneNumber,
   hashPin,
@@ -19,6 +20,8 @@ const STAFF_AUTH_URL = (() => {
   const base = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '');
   return base ? `${base}/functions/v1/auth-session` : '';
 })();
+const CF_STAFF_AUTH_URL = getCloudflareAuthSessionUrl();
+const USE_CF_STAFF_AUTH = getCloudflareMigrationFlags().auth && Boolean(CF_STAFF_AUTH_URL);
 const STAFF_ANON_KEY = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
 
 async function callStaffEdge<T = any>(
@@ -26,28 +29,36 @@ async function callStaffEdge<T = any>(
   payload: Record<string, unknown> = {}
 ): Promise<{ kind: 'ok'; data: T } | { kind: 'rejected'; error: string } | { kind: 'unavailable' }> {
   const jwt = getAdminSessionJwt();
-  if (!jwt || !STAFF_AUTH_URL || !STAFF_ANON_KEY) return { kind: 'unavailable' };
-  try {
-    const res = await fetchWithTimeout(
-      STAFF_AUTH_URL,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: STAFF_ANON_KEY,
-          Authorization: `Bearer ${jwt}`,
+  if (!jwt || (!STAFF_AUTH_URL && !CF_STAFF_AUTH_URL) || !STAFF_ANON_KEY) return { kind: 'unavailable' };
+  const endpoints = USE_CF_STAFF_AUTH && CF_STAFF_AUTH_URL
+    ? [CF_STAFF_AUTH_URL, ...(STAFF_AUTH_URL ? [STAFF_AUTH_URL] : [])]
+    : STAFF_AUTH_URL
+      ? [STAFF_AUTH_URL]
+      : [];
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: STAFF_ANON_KEY,
+            Authorization: `Bearer ${jwt}`,
+          },
+          body: JSON.stringify({ action, ...payload }),
         },
-        body: JSON.stringify({ action, ...payload }),
-      },
-      10_000
-    );
-    if (res.status === 404 || res.status >= 500) return { kind: 'unavailable' };
-    const data = await res.json().catch(() => null);
-    if (res.ok && data?.ok) return { kind: 'ok', data: data as T };
-    return { kind: 'rejected', error: data?.error || `HTTP ${res.status}` };
-  } catch {
-    return { kind: 'unavailable' };
+        10_000
+      );
+      if (res.status === 404 || res.status >= 500) continue;
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) return { kind: 'ok', data: data as T };
+      return { kind: 'rejected', error: data?.error || `HTTP ${res.status}` };
+    } catch {
+      continue;
+    }
   }
+  return { kind: 'unavailable' };
 }
 import {
   getCurrentShopSlug,
