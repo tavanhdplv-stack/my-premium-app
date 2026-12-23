@@ -43,6 +43,7 @@ import {
   saveStoredArrivedNotifyTemplates,
 } from '@/app/lib/notifyUtils';
 import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
+import { getAdminBaseUrl, getStorefrontShopUrl } from '@/app/lib/siteUrls';
 import { CategoryTab } from './orderSettingsUi';
 
 export interface OrderSettingsProps {
@@ -1559,8 +1560,8 @@ export function useOrderSettingsState({
       : []),
   ];
 
-  const storefrontUrl = `https://namfon-shop.firebaseapp.com?shop=${shopSlug || 'namfon'}`;
-  const adminAppUrl = 'https://myshop-preorder.firebaseapp.com';
+  const storefrontUrl = getStorefrontShopUrl(shopSlug || 'namfon');
+  const adminAppUrl = getAdminBaseUrl();
 
   const subPageTitles: Record<CategoryTab, string> = {
     hub: 'ຂໍ້ມູນຜູ້ນຳໃຊ້',

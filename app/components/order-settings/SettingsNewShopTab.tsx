@@ -22,6 +22,7 @@ import {
 import { inputCls, lbl, SettingSection, Toggle } from './orderSettingsUi';
 import type { OrderSettingsCtx } from './useOrderSettingsState';
 import { ShopInviteManagerCard } from './ShopInviteManagerCard';
+import { getStorefrontShopUrl } from '@/app/lib/siteUrls';
 
 export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
   const {
@@ -540,7 +541,7 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
                   <p>💾 <strong>ໂຄຕ້າພື້ນທີ່:</strong> ຖານຂໍ້ມູນ {createdShopResult.dbLimitMb} MB | ຮູບພາບ {createdShopResult.imgLimitMb} MB (ເກີນກຳນົດຈ່າຍ {createdShopResult.excessFeeLak.toLocaleString()} ₭)</p>
                   {createdShopResult.allowStorefront ? (
                     <p className="text-teal-600 dark:text-teal-400">
-                      🛍️ <strong>ລິ້ງໜ້າຮ້ານອອນລາຍ:</strong> https://namfon-shop.firebaseapp.com?shop={createdShopResult.shopSlug}
+                      🛍️ <strong>ລິ້ງໜ້າຮ້ານອອນລາຍ:</strong> {getStorefrontShopUrl(createdShopResult.shopSlug)}
                     </p>
                   ) : (
                     <p className="text-slate-500 dark:text-slate-400">
@@ -553,7 +554,7 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
                   type="button"
                   onClick={() => {
                     const sfLine = createdShopResult.allowStorefront
-                      ? `\n🛍️ ລິ້ງໜ້າຮ້ານອອນລາຍ: https://namfon-shop.firebaseapp.com?shop=${createdShopResult.shopSlug}`
+                      ? `\n🛍️ ລິ້ງໜ້າຮ້ານອອນລາຍ: ${getStorefrontShopUrl(createdShopResult.shopSlug)}`
                       : '';
                     const quotaLine = `\n💾 ໂຄຕ້າພື້ນທີ່: ຖານຂໍ້ມູນ ${createdShopResult.dbLimitMb}MB / ຮູບພາບ ${createdShopResult.imgLimitMb}MB (ຖ້າເກີນຈ່າຍເພີ່ມ ${createdShopResult.excessFeeLak.toLocaleString()} ₭)`;
                     const msg = `🎉 ບັນຊີລະບົບຈັດການຮ້ານຄ້າ PreOrder ຂອງທ່ານພ້ອມໃຊ້ງານແລ້ວ!\n\n🏪 ຊື່ຮ້ານຄ້າ: ${createdShopResult.shopName}\n🔗 ລິ້ງເຂົ້າແອັບ: ${adminAppUrl}\n📱 ເບີໂທເຂົ້າລະບົບ: 0${createdShopResult.phone}\n🔑 ລະຫັດ PIN: ${createdShopResult.pin}${quotaLine}${sfLine}`;

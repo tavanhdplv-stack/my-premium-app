@@ -1,9 +1,10 @@
 import Swal from 'sweetalert2';
 import { isNamfonAlias } from './shopFilter';
 import { copyToClipboard } from './clipboard';
+import { getStorefrontBaseUrl } from './siteUrls';
 
 export function catalogUrl(shop: string) {
-  const url = new URL('/stock', 'https://namfon-shop.firebaseapp.com');
+  const url = new URL('/stock', getStorefrontBaseUrl());
   url.searchParams.set('shop', isNamfonAlias(shop) ? 'namfon' : shop);
   return url.href;
 }

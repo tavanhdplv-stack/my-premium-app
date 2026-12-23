@@ -21,6 +21,7 @@ import {
   subscribeToStorefrontRealtime,
 } from '@/app/storefront/storeData';
 import { getCurrentShopSlug } from '@/app/lib/shopFilter';
+import { getAdminBaseUrl, getStorefrontShopUrl } from '@/app/lib/siteUrls';
 import { uploadImageDirect, compressImageToDataUrl, deleteImagesByUrls } from '@/app/lib/uploadImage';
 import Swal from 'sweetalert2';
 
@@ -209,7 +210,7 @@ export function useStorefrontManagerState({
   }, [shopSlug]);
 
   const safeStoreSlug = (shopSlug || 'namfon').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'namfon';
-  const storeUrl = `https://namfon-shop.firebaseapp.com?shop=${encodeURIComponent(safeStoreSlug)}`;
+  const storeUrl = getStorefrontShopUrl(safeStoreSlug);
 
   const escapeHtml = (str: string) =>
     str
@@ -254,9 +255,7 @@ export function useStorefrontManagerState({
     }
   };
 
-  const shopManagerAppUrl = typeof window !== 'undefined'
-    ? `${window.location.origin.replace('.web.app', '.firebaseapp.com')}/shop-manager`
-    : 'https://myshop-preorder.firebaseapp.com/shop-manager';
+  const shopManagerAppUrl = `${getAdminBaseUrl()}/shop-manager`;
 
   const handleInstallApp = async () => {
     if (deferredPrompt) {

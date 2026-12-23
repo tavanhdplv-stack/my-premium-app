@@ -5,6 +5,7 @@
 import { supabase } from '@/app/lib/supabase';
 import { cleanPhoneNumber, hashPin } from '@/app/lib/authUtils';
 import { getCurrentShopSlug, isNamfonAlias } from '@/app/lib/shopFilter';
+import { getStorefrontBaseUrl } from '@/app/lib/siteUrls';
 
 export type AgentLevel = 'General' | 'VIP' | 'VVIP';
 export type AgentStatus = 'pending' | 'active' | 'suspended';
@@ -176,7 +177,7 @@ function getAgentPayoutsNoteKey(shopSlug?: string): string {
 
 export function getAgentPortalLink(shopSlug?: string): string {
   const slug = (shopSlug || getCurrentShopSlug() || 'namfon').trim().toLowerCase();
-  const base = 'https://namfon-shop.firebaseapp.com/agent';
+  const base = `${getStorefrontBaseUrl()}/agent`;
   if (isNamfonAlias(slug)) return base;
   return `${base}?shop=${encodeURIComponent(slug)}`;
 }

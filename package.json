@@ -5,9 +5,12 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build && node -e \"if (require('fs').existsSync('public/version.txt')) require('fs').copyFileSync('public/version.txt', 'out/version.txt');\"",
+    "build:pages": "npx next build --webpack && node prepare_storefront.js",
     "deploy:storefront": "npm run build && node prepare_storefront.js && firebase deploy --only hosting:storefront",
     "deploy:admin": "npm run build && node prepare_storefront.js && firebase deploy --only hosting:admin",
     "deploy:all": "npm run build && node prepare_storefront.js && firebase deploy --only hosting",
+    "deploy:pages:admin": "npm run build:pages && npx wrangler pages deploy out-admin --project-name=myshop-preorder",
+    "deploy:pages:storefront": "npm run build:pages && npx wrangler pages deploy out-storefront --project-name=myshop-store",
     "typecheck": "tsc --noEmit",
     "lint": "eslint",
     "test": "node --import ./tests/ts-loader.mjs --test tests/*.test.ts",

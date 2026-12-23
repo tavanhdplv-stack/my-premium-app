@@ -47,9 +47,33 @@ const RESERVED_SHOP_SLUGS = new Set([
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
+function isOriginAllowed(origin: string): boolean {
+  if (!origin) return false;
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(origin);
+  } catch {
+    return false;
+  }
+  for (const pattern of ALLOWED_ORIGINS) {
+    if (pattern === origin) return true;
+    if (pattern.startsWith("https://*.")) {
+      const suffixHost = pattern.slice("https://*.".length).toLowerCase();
+      const parts = suffixHost.split(".").filter(Boolean);
+      if (parts.length >= 3 && parsedOrigin.protocol === "https:") {
+        const host = parsedOrigin.hostname.toLowerCase();
+        if (host === suffixHost || host.endsWith(`.${suffixHost}`)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function corsHeaders(req: Request) {
   const origin = req.headers.get("Origin") || "";
-  const allowed = origin && ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0] || "*";
+  const allowed = isOriginAllowed(origin) ? origin : ALLOWED_ORIGINS[0] || "*";
   return {
     "Access-Control-Allow-Origin": allowed,
     "Access-Control-Allow-Methods": "POST, OPTIONS",

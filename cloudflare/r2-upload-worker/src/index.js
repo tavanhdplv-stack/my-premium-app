@@ -253,10 +253,36 @@ function getAllowedOrigins(env) {
     .filter(Boolean);
 }
 
+function isOriginAllowed(origin, allowedList) {
+  if (!origin) return false;
+  let parsedOrigin;
+  try {
+    parsedOrigin = new URL(origin);
+  } catch {
+    return false;
+  }
+  for (const pattern of allowedList) {
+    if (pattern === origin) return true;
+    // Allow project-scoped wildcard like "https://*.myshop-preorder.pages.dev"
+    // Require at least 3 hostname labels after "*." (e.g. project.pages.dev) so "*.pages.dev" is never allowed.
+    if (pattern.startsWith('https://*.')) {
+      const suffixHost = pattern.slice('https://*.'.length).toLowerCase();
+      const parts = suffixHost.split('.').filter(Boolean);
+      if (parts.length >= 3 && parsedOrigin.protocol === 'https:') {
+        const host = parsedOrigin.hostname.toLowerCase();
+        if (host === suffixHost || host.endsWith(`.${suffixHost}`)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function getCorsHeaders(request, env) {
   const origin = request.headers.get('Origin') || '';
   const allowedList = getAllowedOrigins(env);
-  const isAllowed = Boolean(origin && allowedList.includes(origin));
+  const isAllowed = isOriginAllowed(origin, allowedList);
   return {
     'Access-Control-Allow-Origin': isAllowed ? origin : (allowedList[0] || ''),
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
@@ -269,7 +295,7 @@ function getCorsHeaders(request, env) {
 function checkAllowedOrigin(request, env, corsHeaders) {
   const origin = request.headers.get('Origin') || '';
   const allowedList = getAllowedOrigins(env);
-  if (allowedList.length > 0 && (!origin || !allowedList.includes(origin))) {
+  if (allowedList.length > 0 && !isOriginAllowed(origin, allowedList)) {
     return jsonResponse({ ok: false, error: 'Origin not allowed' }, 403, corsHeaders);
   }
   return null;

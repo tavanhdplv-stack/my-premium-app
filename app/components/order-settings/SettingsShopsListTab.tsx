@@ -19,6 +19,7 @@ import {
   Crown,
 } from 'lucide-react';
 import { returnToPrimaryAdmin } from '@/app/components/PhoneAuth';
+import { getStorefrontShopUrl } from '@/app/lib/siteUrls';
 import { card, inputCls, lbl } from './orderSettingsUi';
 import type { OrderSettingsCtx } from './useOrderSettingsState';
 
@@ -582,7 +583,7 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
                               type="button"
                               onClick={() => {
                                 const sfLine = hasStorefront
-                                  ? `\n🛍️ ລິ້ງໜ້າຮ້ານ: https://namfon-shop.firebaseapp.com?shop=${acc.shopSlug}`
+                                  ? `\n🛍️ ລິ້ງໜ້າຮ້ານ: ${getStorefrontShopUrl(acc.shopSlug)}`
                                   : '';
                                 const info = `🏪 ຊື່ຮ້ານຄ້າ: ${acc.shopName}\n🔗 ລິ້ງເຂົ້າແອັບ: ${adminAppUrl}\n📱 ເບີໂທເຂົ້າລະບົບ: 0${acc.phone}${sfLine}`;
                                 navigator.clipboard.writeText(info);

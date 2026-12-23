@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import { formatPhoneWithZero } from './phoneUtils';
 import type { TransportPhones } from './transportPhones';
 import { parseOrderDiscount, computeDiscountAmount } from './discountUtils';
+import { getStorefrontDisplayHost } from './siteUrls';
 
 export const ITEMS_LOCKED_TAG = '[ITEMS_LOCKED]';
 export const ITEMS_ALLOWED_TAG = '[ALLOW_CUST_ITEMS]';
@@ -56,13 +57,13 @@ export function isItemArrivedStatus(
 export function getCustomerShippingLink(orderId?: string | null, publicToken?: string | null): string {
   if (!orderId) return '';
   // Format without https:// so WhatsApp keeps message clean without preview card while staying clickable
-  const base = `namfon-shop.firebaseapp.com/shipping?id=${encodeURIComponent(orderId)}`;
+  const base = `${getStorefrontDisplayHost()}/shipping?id=${encodeURIComponent(orderId)}`;
   return publicToken ? `${base}&token=${encodeURIComponent(publicToken)}` : base;
 }
 
 export function getCustomerOrderItemsLink(orderId?: string | null, publicToken?: string | null): string {
   if (!orderId) return '';
-  const base = `namfon-shop.firebaseapp.com/order-items?id=${encodeURIComponent(orderId)}`;
+  const base = `${getStorefrontDisplayHost()}/order-items?id=${encodeURIComponent(orderId)}`;
   return publicToken ? `${base}&token=${encodeURIComponent(publicToken)}` : base;
 }
 
