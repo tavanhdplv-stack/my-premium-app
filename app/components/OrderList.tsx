@@ -174,9 +174,41 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
   const [orders,  setOrders]  = useState<Order[]>([]);
   const ordersRef = useRef<Order[]>([]);
   const itemSaves = useRef(new Map<string, Promise<void>>());
+  const fetchEpochRef = useRef(0);
+  const recentLocalPatchesRef = useRef<Map<string, { patch: Partial<Order>; appliedAt: number }>>(new Map());
   useEffect(() => {
     ordersRef.current = orders;
   }, [orders]);
+
+  const recordLocalOrderPatch = useCallback((orderId: string, patch: Partial<Order>) => {
+    fetchEpochRef.current += 1;
+    recentLocalPatchesRef.current.set(orderId, { patch, appliedAt: Date.now() });
+  }, []);
+
+  const mergeRecentLocalPatches = useCallback((rows: any[]) => {
+    const now = Date.now();
+    const map = recentLocalPatchesRef.current;
+    if (map.size === 0) return rows;
+    for (const [id, entry] of Array.from(map.entries())) {
+      if (now - entry.appliedAt > 8_000) {
+        map.delete(id);
+      }
+    }
+    if (map.size === 0) return rows;
+    return rows.map((row) => {
+      const entry = map.get(String(row?.id || ''));
+      if (!entry) return row;
+      const serverTs = row?.status_updated_at ? new Date(row.status_updated_at).getTime() : 0;
+      const localTs = entry.patch.status_updated_at
+        ? new Date(String(entry.patch.status_updated_at)).getTime()
+        : entry.appliedAt;
+      if (Number.isFinite(serverTs) && serverTs >= localTs && (!entry.patch.status || row?.status === entry.patch.status)) {
+        map.delete(String(row.id));
+        return row;
+      }
+      return { ...row, ...entry.patch };
+    });
+  }, []);
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [stocks, setStocks] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<any[]>([]);
@@ -494,12 +526,13 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
       }
 
       // Optimistic Update
+      recordLocalOrderPatch(orderId, {
+        items: newItems,
+        status: newMainStatus,
+        notes: cleanedNotes ?? undefined,
+        status_updated_at: nowIso,
+      });
       setOrders(prev => prev.map(o => o.id === orderId ? { ...o, items: newItems, status: newMainStatus, notes: cleanedNotes ?? undefined, status_updated_at: nowIso } : o));
-      
-      // Dispatch immediately
-      window.dispatchEvent(new CustomEvent('local_order_updated', { 
-        detail: { type: 'status_update', oldStatus: order.status, newStatus: newMainStatus } 
-      }));
 
       if (newStatus === 'ຍົກເລີກອໍເດີ' && oldStatus !== 'ຍົກເລີກອໍເດີ') {
         const result = await Swal.fire({
@@ -577,6 +610,16 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
       updateData.total_cost = recalcCost;
       updateData.total_profit = recalcProfit;
 
+      recordLocalOrderPatch(orderId, {
+        items: [...newItems],
+        status: newMainStatus,
+        notes: cleanedNotes ?? undefined,
+        status_updated_at: nowIso,
+        total_sales: recalcSales,
+        price: recalcSales,
+        total_cost: recalcCost,
+        total_profit: recalcProfit,
+      });
       // Sync final items & recalculated totals in local state
       setOrders(prev =>
         prev.map(o =>
@@ -598,6 +641,9 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
 
       const { error: updateErr } = await supabase.from('orders').update(updateData).eq('id', orderId);
       if (updateErr) throw updateErr;
+      window.dispatchEvent(new CustomEvent('local_order_updated', {
+        detail: { type: 'status_update', oldStatus: order.status, newStatus: newMainStatus, source: 'order_list' }
+      }));
       if (movedCancelledItemToStock) {
         setToast({ msg: '📦 ນຳສິນຄ້າເຂົ້າສະຕັອກ ແລະ ລຶບອອກຈາກອໍເດີສຳເລັດ', type: 'success' });
       } else {
@@ -605,6 +651,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
       }
     } catch (err) {
       if (process.env.NODE_ENV !== 'production') console.error(err);
+      recentLocalPatchesRef.current.delete(orderId);
       setToast({ msg: '❌ ບໍ່ສາມາດອັບເດດສະຖານະສິນຄ້າໄດ້', type: 'error' });
       fetchOrders();
     }
@@ -947,12 +994,14 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
     // 2) Seamless Background Hydrate: silently loads remaining orders (up to 5,000) so all historical orders,
     //    monthly filters, and status badges stay 100% accurate while Virtual List keeps DOM tiny & 60 FPS.
     const fetchOrders = useCallback(async (cacheTtlMs = 0) => {
+      const startEpoch = fetchEpochRef.current;
       if (loadedAllFromServerRef.current) {
         const { data, error } = await fetchAllOrders(
           cacheTtlMs > 0 ? { cacheTtlMs, maxRows: AUTO_HYDRATE_MAX_ROWS } : { maxRows: AUTO_HYDRATE_MAX_ROWS }
         );
-        if (!error && data) {
-          const allNormalized = normalizeOrderList(data);
+        if (!error && data && fetchEpochRef.current === startEpoch) {
+          const allNormalized = mergeRecentLocalPatches(normalizeOrderList(data));
+          ordersRef.current = allNormalized as any;
           setOrders(allNormalized as any);
           setHasMoreServerOrders(data.length >= AUTO_HYDRATE_MAX_ROWS);
           const d = new Date();
@@ -964,13 +1013,15 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
       }
 
       const pageRes = await fetchOrdersPage({ page: 0, pageSize: SERVER_PAGE_SIZE });
-      if (!pageRes.error && pageRes.data) {
-        const nextArr = normalizeOrderList(pageRes.data);
+      if (!pageRes.error && pageRes.data && fetchEpochRef.current === startEpoch) {
+        const nextArr = mergeRecentLocalPatches(normalizeOrderList(pageRes.data));
         setOrders((prev) => {
-          if (prev.length > SERVER_PAGE_SIZE && !isInitialLoad.current) {
-            return normalizeOrderList([...nextArr, ...prev]) as any;
-          }
-          return nextArr as any;
+          const merged =
+            prev.length > SERVER_PAGE_SIZE && !isInitialLoad.current
+              ? mergeRecentLocalPatches(normalizeOrderList([...nextArr, ...prev]))
+              : nextArr;
+          ordersRef.current = merged as any;
+          return merged as any;
         });
         setServerPage(0);
         setHasMoreServerOrders(pageRes.hasMore);
@@ -981,14 +1032,16 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
 
         // Background hydrate remaining orders so all 1,400+ historical bills appear automatically right after first paint
         if (pageRes.hasMore) {
+          const hydrateEpoch = fetchEpochRef.current;
           void (async () => {
             const { data: fullData, error: fullErr } = await fetchAllOrders({
               cacheTtlMs: Math.max(cacheTtlMs, 10_000),
               maxRows: AUTO_HYDRATE_MAX_ROWS,
             });
-            if (!fullErr && fullData && fullData.length > 0) {
-              const allNormalized = normalizeOrderList(fullData);
+            if (!fullErr && fullData && fullData.length > 0 && fetchEpochRef.current === hydrateEpoch) {
+              const allNormalized = mergeRecentLocalPatches(normalizeOrderList(fullData));
               loadedAllFromServerRef.current = fullData.length < AUTO_HYDRATE_MAX_ROWS;
+              ordersRef.current = allNormalized as any;
               setOrders(allNormalized as any);
               setHasMoreServerOrders(fullData.length >= AUTO_HYDRATE_MAX_ROWS);
               setVisibleCount((prev) => Math.max(prev, allNormalized.length));
@@ -998,7 +1051,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         return;
       }
       setLoading(false);
-    }, [normalizeOrderList]);
+    }, [mergeRecentLocalPatches, normalizeOrderList]);
 
     const loadMoreFromServer = useCallback(async () => {
       if (loadingMoreServer || !hasMoreServerOrders) return;
@@ -1173,7 +1226,10 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         fetchOrders(0);
       };
       let localSyncTimer: ReturnType<typeof setTimeout> | null = null;
-      const handleLocalOrderSync = () => {
+      const handleLocalOrderSync = (ev: Event) => {
+        // OrderList already updates its own optimistic state directly; skip redundant 1,400-row self-refetch
+        const detail = (ev as CustomEvent<{ source?: string }>)?.detail;
+        if (detail?.source === 'order_list') return;
         if (localSyncTimer) clearTimeout(localSyncTimer);
         localSyncTimer = setTimeout(() => {
           localSyncTimer = null;
@@ -1670,10 +1726,15 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
     const nowIso = new Date().toISOString();
 
     const prevOrders = ordersRef.current;
+    const optimisticPatch: Partial<Order> = {
+      status: newStatus,
+      items: updatedItems,
+      notes: finalNotes ?? undefined,
+      status_updated_at: nowIso,
+    };
+    recordLocalOrderPatch(orderId, optimisticPatch);
     const optimisticOrders = prevOrders.map(o =>
-      o.id === orderId
-        ? { ...o, status: newStatus, items: updatedItems, notes: finalNotes ?? undefined, status_updated_at: nowIso }
-        : o
+      o.id === orderId ? { ...o, ...optimisticPatch } : o
     );
     ordersRef.current = optimisticOrders;
     setOrders(optimisticOrders);
@@ -1691,18 +1752,19 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
       if (error) throw error;
 
       window.dispatchEvent(new CustomEvent('local_order_updated', {
-        detail: { type: 'status_update', oldStatus: order.status, newStatus }
+        detail: { type: 'status_update', oldStatus: order.status, newStatus, source: 'order_list' }
       }));
       showUndoToast(customSuccessMsg || `ປ່ຽນສະຖານະເປັນ "${newStatus}" ສຳເລັດ`, [undoSnapshot]);
     } catch (err) {
       if (process.env.NODE_ENV !== 'production') console.error('updateStatus error:', err);
+      recentLocalPatchesRef.current.delete(orderId);
       ordersRef.current = prevOrders;
       setOrders(prevOrders);
       setToast({ msg: 'ບໍ່ສາມາດປ່ຽນສະຖານະໄດ້ ກະລຸນາລອງໃໝ່', type: 'error' });
     } finally {
       setUpdatingId(null);
     }
-  }, [captureOrderSnapshot, openCancelOrderModal, openMoveToStockModal, showUndoToast]);
+  }, [captureOrderSnapshot, openCancelOrderModal, openMoveToStockModal, recordLocalOrderPatch, showUndoToast]);
 
   const confirmCancelOrder = useCallback(async () => {
     if (!cancelModalOrderId || cancellingOrder) return;
@@ -2105,42 +2167,42 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
 
       // Optimistic update for instant 1-tap responsiveness
       const prevOrders = ordersRef.current;
+      const optimisticPatch: Partial<Order> = {
+        items: newItems,
+        status: newMainStatus,
+        notes: cleanedNotes ?? undefined,
+        status_updated_at: nowIso,
+      };
+      recordLocalOrderPatch(orderId, optimisticPatch);
       const nextOrders = prevOrders.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              items: newItems,
-              status: newMainStatus,
-              notes: cleanedNotes ?? undefined,
-              status_updated_at: nowIso,
-            }
-          : o
+        o.id === orderId ? { ...o, ...optimisticPatch } : o
       );
       ordersRef.current = nextOrders;
       setOrders(nextOrders);
-      window.dispatchEvent(
-        new CustomEvent('local_order_updated', {
-          detail: { type: 'status_update', oldStatus: order.status, newStatus: newMainStatus },
-        })
-      );
 
       try {
         const { error } = await supabase.from('orders').update(payload).eq('id', orderId);
         if (error) throw error;
+        window.dispatchEvent(
+          new CustomEvent('local_order_updated', {
+            detail: { type: 'status_update', oldStatus: order.status, newStatus: newMainStatus, source: 'order_list' },
+          })
+        );
         showUndoToast(successMsg, [undoSnapshot]);
       } catch (err) {
         if (process.env.NODE_ENV !== 'production') console.error('quickTransitionItemStatus error:', err);
+        recentLocalPatchesRef.current.delete(orderId);
         ordersRef.current = prevOrders;
         setOrders(prevOrders);
         window.dispatchEvent(
           new CustomEvent('local_order_updated', {
-            detail: { type: 'status_update', oldStatus: newMainStatus, newStatus: order.status },
+            detail: { type: 'status_update', oldStatus: newMainStatus, newStatus: order.status, source: 'order_list' },
           })
         );
         setToast({ msg: '❌ ບໍ່ສາມາດປ່ຽນສະຖານະໄດ້ ກະລຸນາລອງໃໝ່', type: 'error' });
       }
     },
-    [captureOrderSnapshot, showUndoToast]
+    [captureOrderSnapshot, recordLocalOrderPatch, showUndoToast]
   );
 
   const quickMarkItemOrdered = useCallback(

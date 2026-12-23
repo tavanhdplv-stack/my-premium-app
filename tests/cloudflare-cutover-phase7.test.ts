@@ -560,6 +560,57 @@ describe('Phase 7: 100% Cloudflare Cutover (Customer Order RPCs, Public Checkout
     const rows = (await getRes.json()) as Array<{ id: string; status: string }>;
     assert.equal(rows[0].status, 'ສົ່ງບິນແລ້ວ', 'GET MUST wait for D1 mirror write barrier and NEVER return stale status');
 
+    // Also verify a pre-write in-flight GET is NEVER reused by a post-write GET
+    clearCoreD1ReadCache();
+    let d1State2 = 'old_status';
+    const mockFetch2: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = String(init?.method || 'GET').toUpperCase();
+      if (url.includes('/rest/orders') && method === 'GET') {
+        const captured = d1State2;
+        await new Promise((r) => setTimeout(r, captured === 'old_status' ? 60 : 5));
+        return new Response(JSON.stringify([{ id: 'ord-2', status: captured }]), { status: 200 });
+      }
+      if (url.includes('proj.supabase.co/rest/v1/orders') && method === 'PATCH') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/rest/orders/mirror') && method === 'POST') {
+        d1State2 = 'new_status';
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response('[]', { status: 200 });
+    };
+    const opts2 = { ...opts, baseFetch: mockFetch2 };
+
+    // Start slow pre-write GET (captures 'old_status', resolves after 60ms)
+    const staleGetPromise = handleCoreFetchWithCloudflareD1(
+      'https://proj.supabase.co/rest/v1/orders?select=*',
+      { method: 'GET' },
+      'jwt-shop-a',
+      new Headers(),
+      opts2
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    // Commit PATCH while stale GET is still in flight
+    await handleCoreFetchWithCloudflareD1(
+      'https://proj.supabase.co/rest/v1/orders?id=eq.ord-2',
+      { method: 'PATCH', body: JSON.stringify({ status: 'new_status' }) },
+      'jwt-shop-a',
+      new Headers(),
+      opts2
+    );
+    // Post-write GET MUST NOT join staleGetPromise — must fetch 'new_status'
+    const freshGetRes = await handleCoreFetchWithCloudflareD1(
+      'https://proj.supabase.co/rest/v1/orders?select=*',
+      { method: 'GET' },
+      'jwt-shop-a',
+      new Headers(),
+      opts2
+    );
+    await staleGetPromise;
+    const freshRows = (await freshGetRes.json()) as Array<{ id: string; status: string }>;
+    assert.equal(freshRows[0].status, 'new_status', 'Post-write GET must never join a pre-write in-flight GET');
+
     clearCoreD1ReadCache();
   });
 });

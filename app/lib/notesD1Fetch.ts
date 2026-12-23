@@ -111,11 +111,19 @@ export function invalidateCoreD1Cache(table?: string): void {
   bumpTableWriteGen(table);
   if (!table) {
     coreReadCache.clear();
+    coreReadInFlight.clear();
     return;
   }
   for (const [k, entry] of coreReadCache.entries()) {
     if (entry.table === table) {
       coreReadCache.delete(k);
+    }
+  }
+  // Never let post-write GETs attach to an in-flight GET that started BEFORE the write!
+  const getPrefix = `get|${table}|`;
+  for (const k of Array.from(coreReadInFlight.keys())) {
+    if (k.startsWith(getPrefix) || (table === 'orders' && k.startsWith('rpc|get_public_order'))) {
+      coreReadInFlight.delete(k);
     }
   }
 }
@@ -204,26 +212,38 @@ async function mirrorTableToD1(
   jwt: string,
   payload: Record<string, unknown>,
   baseFetch: typeof fetch
-): Promise<void> {
-  try {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      await baseFetch(mirrorUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${jwt}`,
-        },
-        body: JSON.stringify(payload),
-        ...(controller ? { signal: controller.signal } : {}),
-      });
-    } finally {
-      if (timer) clearTimeout(timer);
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+      try {
+        const res = await baseFetch(mirrorUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${jwt}`,
+          },
+          body: JSON.stringify(payload),
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (res.ok) return true;
+        if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+          return false;
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } catch {
+      // Retry once on transient mobile network/timeout error
     }
-  } catch {
-    // Non-fatal: Supabase already committed the authoritative write
+    if (attempt === 0) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
   }
+  // If D1 mirror failed even after retry, briefly fall back reads to Supabase (which has the authoritative write)
+  cfCoreUnavailableUntil = Date.now() + 15_000;
+  return false;
 }
 
 export async function handleCoreFetchWithCloudflareD1(
