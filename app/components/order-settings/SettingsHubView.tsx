@@ -386,50 +386,46 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
             )}
           </div>
 
-          {/* Card 4: Primary Admin Multi-Shop Management & Legacy Image Rescue (Strictly Admin Only) */}
-          {(isPrimaryAdmin || isSuperAdminOrigin) && !isStaffSession && (
+          {/* Card 4: Primary Admin Multi-Shop Management & Legacy Image Rescue (Strictly Primary Admin Shop Only) */}
+          {isPrimaryAdmin && !isStaffSession && (
             <div className="bg-white dark:bg-[#152038] rounded-2xl border border-slate-100 dark:border-white/10 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.05)] divide-y divide-slate-100 dark:divide-white/[0.07] overflow-hidden">
-              {isPrimaryAdmin && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => navigateSettingsTab('shops')}
-                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <Users className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0 ml-0.5" />
-                      <span className="text-[14px] sm:text-[15px] font-medium text-slate-800 dark:text-slate-100 truncate">
-                        ຈັດການບັນຊີຮ້ານຄ້າທັງໝົດ
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 text-[11px] font-extrabold">
-                        {allShops.length} ຮ້ານ
-                      </span>
-                      <ChevronRightIcon />
-                    </div>
-                  </button>
+              <button
+                type="button"
+                onClick={() => navigateSettingsTab('shops')}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <Users className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0 ml-0.5" />
+                  <span className="text-[14px] sm:text-[15px] font-medium text-slate-800 dark:text-slate-100 truncate">
+                    ຈັດການບັນຊີຮ້ານຄ້າທັງໝົດ
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 text-[11px] font-extrabold">
+                    {allShops.length} ຮ້ານ
+                  </span>
+                  <ChevronRightIcon />
+                </div>
+              </button>
 
-                  <button
-                    type="button"
-                    onClick={() => navigateSettingsTab('new_shop')}
-                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <PlusCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 ml-0.5" />
-                      <span className="text-[14px] sm:text-[15px] font-medium text-slate-800 dark:text-slate-100 truncate">
-                        ເພີ່ມຮ້ານຄ້າໃໝ່
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
-                        ADMIN
-                      </span>
-                      <ChevronRightIcon />
-                    </div>
-                  </button>
-                </>
-              )}
+              <button
+                type="button"
+                onClick={() => navigateSettingsTab('new_shop')}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <PlusCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 ml-0.5" />
+                  <span className="text-[14px] sm:text-[15px] font-medium text-slate-800 dark:text-slate-100 truncate">
+                    ເພີ່ມຮ້ານຄ້າໃໝ່
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
+                    ADMIN
+                  </span>
+                  <ChevronRightIcon />
+                </div>
+              </button>
 
               <button
                 type="button"
@@ -566,14 +562,14 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
         </div>
       )}
 
-      {(isPrimaryAdmin || isSuperAdminOrigin) && !isStaffSession && showLegacyRescueModal && (
+      {isPrimaryAdmin && !isStaffSession && showLegacyRescueModal && (
         <LegacyImageRescueModal
           isOpen={showLegacyRescueModal}
           onClose={() => setShowLegacyRescueModal(false)}
         />
       )}
 
-      {(isPrimaryAdmin || isSuperAdminOrigin) && !isStaffSession && showBranchesManagerModal && (
+      {isPrimaryAdmin && !isStaffSession && showBranchesManagerModal && (
         <LaoBranchesManagerModal
           isOpen={showBranchesManagerModal}
           onClose={() => setShowBranchesManagerModal(false)}
