@@ -346,90 +346,17 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
     };
   }, []);
 
-  const restoreOrderSnapshots = useCallback(async (snapshots: OrderUndoSnapshot[]) => {
-    if (!snapshots || snapshots.length === 0) return;
-    const prevOrdersSnapshot = ordersRef.current;
-    const snapMap = new Map(snapshots.map((s) => [s.orderId, s]));
-
-    // Optimistic restore so UI immediately reverts back
-    const restoredOrders = prevOrdersSnapshot.map((o) => {
-      const snap = snapMap.get(o.id);
-      if (!snap) return o;
-      return {
-        ...o,
-        status: snap.status,
-        items: snap.items.map((it) => ({ ...it })),
-        notes: snap.notes ?? undefined,
-        status_updated_at: snap.status_updated_at ?? undefined,
-        ...(snap.deposit !== undefined ? { deposit: snap.deposit } : {}),
-        ...(snap.payment_method !== undefined ? { payment_method: snap.payment_method ?? undefined } : {}),
-        ...(snap.total_sales !== undefined ? { total_sales: snap.total_sales } : {}),
-        ...(snap.price !== undefined ? { price: snap.price } : {}),
-        ...(snap.total_cost !== undefined ? { total_cost: snap.total_cost } : {}),
-        ...(snap.total_profit !== undefined ? { total_profit: snap.total_profit } : {}),
-      };
-    });
-    ordersRef.current = restoredOrders;
-    setOrders(restoredOrders);
-    snapshots.forEach((snap) => {
-      window.dispatchEvent(
-        new CustomEvent('local_order_updated', {
-          detail: { type: 'status_update', oldStatus: '', newStatus: snap.status },
-        })
-      );
-    });
-
-    try {
-      const results = await Promise.all(
-        snapshots.map((snap) => {
-          const payload: Record<string, any> = {
-            status: snap.status,
-            items: snap.items,
-            notes: snap.notes,
-            status_updated_at: snap.status_updated_at,
-          };
-          if (snap.deposit !== undefined) payload.deposit = snap.deposit;
-          if (snap.payment_method !== undefined) payload.payment_method = snap.payment_method;
-          if (snap.total_sales !== undefined) payload.total_sales = snap.total_sales;
-          if (snap.price !== undefined) payload.price = snap.price;
-          if (snap.total_cost !== undefined) payload.total_cost = snap.total_cost;
-          if (snap.total_profit !== undefined) payload.total_profit = snap.total_profit;
-          return supabase.from('orders').update(payload).eq('id', snap.orderId);
-        })
-      );
-      const firstErr = results.find((r) => r.error)?.error;
-      if (firstErr) throw firstErr;
-      setToast({
-        id: Date.now() + Math.random(),
-        msg: '↩ ຍ້ອນກັບສຳເລັດແລ້ວ!',
-        type: 'success',
-        durationMs: 2200,
-      });
-    } catch (err) {
-      if (process.env.NODE_ENV !== 'production') console.error('restoreOrderSnapshots error:', err);
-      ordersRef.current = prevOrdersSnapshot;
-      setOrders(prevOrdersSnapshot);
-      setToast({
-        id: Date.now() + Math.random(),
-        msg: '❌ ບໍ່ສາມາດຍ້ອນກັບໄດ້ ກະລຸນາລອງໃໝ່',
-        type: 'error',
-      });
-    }
-  }, []);
-
   const showUndoToast = useCallback(
-    (msg: string, snapshots: OrderUndoSnapshot[]) => {
+    (msg: string, _snapshots?: OrderUndoSnapshot[]) => {
+      void _snapshots;
       setToast({
         id: Date.now() + Math.random(),
         msg,
         type: 'success',
-        durationMs: 5000,
-        onUndo: () => {
-          void restoreOrderSnapshots(snapshots);
-        },
+        durationMs: 2200,
       });
     },
-    [restoreOrderSnapshots]
+    []
   );
 
   const openMoveToStockModal = useCallback(
@@ -1742,6 +1669,15 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         : resetNotes;
     const nowIso = new Date().toISOString();
 
+    const prevOrders = ordersRef.current;
+    const optimisticOrders = prevOrders.map(o =>
+      o.id === orderId
+        ? { ...o, status: newStatus, items: updatedItems, notes: finalNotes ?? undefined, status_updated_at: nowIso }
+        : o
+    );
+    ordersRef.current = optimisticOrders;
+    setOrders(optimisticOrders);
+
     try {
       const payload: any = {
         status: newStatus,
@@ -1754,20 +1690,14 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
       const { error } = await supabase.from('orders').update(payload).eq('id', orderId);
       if (error) throw error;
 
-      // Commit local state & real-time badge event ONLY after DB write succeeds
-      const nextOrders = ordersRef.current.map(o =>
-        o.id === orderId
-          ? { ...o, status: newStatus, items: updatedItems, notes: finalNotes ?? undefined, status_updated_at: nowIso }
-          : o
-      );
-      ordersRef.current = nextOrders;
-      setOrders(nextOrders);
       window.dispatchEvent(new CustomEvent('local_order_updated', {
         detail: { type: 'status_update', oldStatus: order.status, newStatus }
       }));
       showUndoToast(customSuccessMsg || `ປ່ຽນສະຖານະເປັນ "${newStatus}" ສຳເລັດ`, [undoSnapshot]);
     } catch (err) {
       if (process.env.NODE_ENV !== 'production') console.error('updateStatus error:', err);
+      ordersRef.current = prevOrders;
+      setOrders(prevOrders);
       setToast({ msg: 'ບໍ່ສາມາດປ່ຽນສະຖານະໄດ້ ກະລຸນາລອງໃໝ່', type: 'error' });
     } finally {
       setUpdatingId(null);
