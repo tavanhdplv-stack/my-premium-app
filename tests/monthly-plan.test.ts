@@ -12,6 +12,9 @@ import {
   computePlanExpiryStatus,
   computeRenewedExpiryIso,
   dateInputToVientianeExpiryIso,
+  isPrimaryShopAccount,
+  computeAdminSaasOverview,
+  filterAndSortAdminShops,
 } from '../app/lib/monthlyPlanUtils.ts';
 
 describe('Monthly Order Plan & Daily Cycle Progress Utils', () => {
@@ -155,5 +158,77 @@ describe('Monthly Order Plan & Daily Cycle Progress Utils', () => {
     // Date input converts to 23:59:59+07:00
     assert.equal(dateInputToVientianeExpiryIso('2027-02-01'), new Date('2027-02-01T23:59:59+07:00').toISOString());
     assert.equal(dateInputToVientianeExpiryIso('bad-date'), null);
+  });
+
+  it('computes Admin SaaS overview stats and filters/sorts shops cleanly for SettingsShopsListTab', () => {
+    const now = new Date('2026-12-25T10:00:00Z');
+    assert.equal(isPrimaryShopAccount({ shopSlug: 'Namfon', phone: '2055796816' }), true);
+    assert.equal(isPrimaryShopAccount({ shopSlug: 'other', phone: '020 5579 6816' }), true);
+    assert.equal(isPrimaryShopAccount({ shopSlug: 'thip_shop', phone: '2059441564' }), false);
+
+    const shops = [
+      {
+        shopName: 'Active Shop',
+        shopSlug: 'active_shop',
+        phone: '2051111111',
+        ownerName: 'Somchai',
+        email: 'somchai@gmail.com',
+        monthlyPriceLak: 120000,
+        planExpiresAt: '2027-01-20T16:59:59Z',
+      },
+      {
+        shopName: 'Expiring Soon Shop',
+        shopSlug: 'soon_shop',
+        phone: '2052222222',
+        ownerName: 'Noy',
+        email: 'noy@gmail.com',
+        monthlyPriceLak: 80000,
+        planExpiresAt: '2026-12-27T16:59:59Z',
+      },
+      {
+        shopName: 'Expired Shop',
+        shopSlug: 'expired_shop',
+        phone: '2053333333',
+        ownerName: 'Kham',
+        email: 'kham@gmail.com',
+        monthlyPriceLak: 50000,
+        planExpiresAt: '2026-12-20T16:59:59Z',
+      },
+      {
+        shopName: 'Namfon Admin',
+        shopSlug: 'namfon',
+        phone: '2055796816',
+        monthlyPriceLak: 999999,
+        planExpiresAt: null,
+      },
+    ];
+
+    const overview = computeAdminSaasOverview(shops, now);
+    assert.equal(overview.subShopCount, 3);
+    assert.equal(overview.activeSubShopCount, 2);
+    assert.equal(overview.monthlyRevenueLak, 250000);
+    assert.equal(overview.activeMonthlyRevenueLak, 200000);
+    assert.equal(overview.expiredCount, 1);
+    assert.equal(overview.expiringSoonCount, 1);
+    assert.equal(overview.expiringOrExpiredCount, 2);
+
+    // Default sort: Primary Admin -> Expired -> Expiring Soon -> Active
+    const sorted = filterAndSortAdminShops(shops, { now });
+    assert.deepEqual(
+      sorted.map((s) => s.shopSlug),
+      ['namfon', 'expired_shop', 'soon_shop', 'active_shop']
+    );
+
+    // Expiring-only filter excludes primary admin & active shops
+    const expiringOnly = filterAndSortAdminShops(shops, { filterExpiringOnly: true, now });
+    assert.deepEqual(
+      expiringOnly.map((s) => s.shopSlug),
+      ['expired_shop', 'soon_shop']
+    );
+
+    // Search matches ownerName, email, and formatted phone with leading 0/spaces
+    assert.equal(filterAndSortAdminShops(shops, { searchQuery: 'Somchai', now }).length, 1);
+    assert.equal(filterAndSortAdminShops(shops, { searchQuery: 'noy@gmail.com', now }).length, 1);
+    assert.equal(filterAndSortAdminShops(shops, { searchQuery: '020 5333 3333', now })[0]?.shopSlug, 'expired_shop');
   });
 });

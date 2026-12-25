@@ -212,7 +212,11 @@ export function useOrderSettingsState({
   const [selectedShopPhone, setSelectedShopPhone] = useState<string | null>(null);
 
   const selectedShop = selectedShopPhone
-    ? allShops.find((s) => s.phone === selectedShopPhone) || null
+    ? allShops.find(
+        (s) =>
+          s.phone === selectedShopPhone ||
+          cleanPhoneNumber(s.phone) === cleanPhoneNumber(selectedShopPhone)
+      ) || null
     : null;
 
   const openShopDetail = (acc: UserAccount) => {
@@ -332,6 +336,8 @@ export function useOrderSettingsState({
     try {
       const list = await listAllShopAccounts();
       setAllShops(list);
+    } catch (err: any) {
+      showToast('error', err?.message || 'ໂຫຼດລາຍຊື່ຮ້ານຄ້າບໍ່ສຳເລັດ');
     } finally {
       setLoadingShops(false);
     }

@@ -12,10 +12,17 @@ import {
   X,
   ChevronRight,
   HardDrive,
+  User,
+  Filter,
 } from 'lucide-react';
 import { returnToPrimaryAdmin } from '@/app/components/PhoneAuth';
 import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
-import { computePlanExpiryStatus } from '@/app/lib/monthlyPlanUtils';
+import {
+  computePlanExpiryStatus,
+  computeAdminSaasOverview,
+  filterAndSortAdminShops,
+  isPrimaryShopAccount,
+} from '@/app/lib/monthlyPlanUtils';
 import { ShopDetailView } from './ShopDetailView';
 import type { OrderSettingsCtx } from './useOrderSettingsState';
 
@@ -37,54 +44,40 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterExpiringOnly, setFilterExpiringOnly] = useState(false);
 
-  const saasStats = useMemo(() => {
-    const subShops = allShops.filter((acc) => !(acc.shopSlug === 'namfon' || acc.phone === '2055796816'));
-    let monthlyRevenueLak = 0;
-    let expiringOrExpiredCount = 0;
-    for (const acc of subShops) {
-      monthlyRevenueLak += Math.max(0, Number(acc.monthlyPriceLak || 0));
-      const exp = computePlanExpiryStatus(acc.planExpiresAt);
-      if (exp.isExpired || exp.isExpiringSoon) {
-        expiringOrExpiredCount += 1;
-      }
-    }
-    return {
-      subShopCount: subShops.length,
-      monthlyRevenueLak,
-      expiringOrExpiredCount,
-    };
-  }, [allShops]);
+  const normalizedActiveSlug = String(shopSlug || '').trim().toLowerCase();
 
-  const filteredShops = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return allShops.filter((acc) => {
-      if (filterExpiringOnly) {
-        const isPrimaryAcc = acc.shopSlug === 'namfon' || acc.phone === '2055796816';
-        if (isPrimaryAcc) return false;
-        const exp = computePlanExpiryStatus(acc.planExpiresAt);
-        if (!exp.isExpired && !exp.isExpiringSoon) return false;
-      }
-      if (!q) return true;
-      const name = (acc.shopName || '').toLowerCase();
-      const slug = (acc.shopSlug || '').toLowerCase();
-      const phone = formatPhoneWithZero(acc.phone || '').toLowerCase();
-      return name.includes(q) || slug.includes(q) || phone.includes(q) || (acc.phone || '').includes(q);
-    });
-  }, [allShops, searchQuery, filterExpiringOnly]);
+  const saasStats = useMemo(() => computeAdminSaasOverview(allShops), [allShops]);
+
+  const filteredShops = useMemo(
+    () =>
+      filterAndSortAdminShops(allShops, {
+        searchQuery,
+        filterExpiringOnly,
+      }),
+    [allShops, searchQuery, filterExpiringOnly]
+  );
 
   if (!isPrimaryAdmin || activeTab !== 'shops') {
     return null;
   }
 
-  // Single-page dedicated shop management view
+  // Single-page dedicated shop management view (keyed per shop to prevent stale local form state)
   if (selectedShop) {
-    return <ShopDetailView acc={selectedShop} ctx={ctx} />;
+    return (
+      <ShopDetailView
+        key={`${selectedShop.shopSlug || 'shop'}-${selectedShop.phone}`}
+        acc={selectedShop}
+        ctx={ctx}
+      />
+    );
   }
+
+  const hasActiveFilter = filterExpiringOnly || searchQuery.trim().length > 0;
 
   return (
     <div className="space-y-4 animate-in fade-in duration-150">
       {/* Super Admin Impersonation Banner */}
-      {isSuperAdminOrigin && shopSlug !== 'namfon' && (
+      {isSuperAdminOrigin && normalizedActiveSlug !== 'namfon' && (
         <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 text-white shadow-lg shadow-orange-500/20 flex flex-col sm:flex-row items-center justify-between gap-3 border border-amber-300/40">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur-md flex items-center justify-center shrink-0 text-xl shadow-inner">
@@ -139,7 +132,7 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
             type="button"
             onClick={fetchAllShops}
             disabled={loadingShops}
-            className="w-9 h-9 rounded-xl bg-white dark:bg-[#152038] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-white/10 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors cursor-pointer"
+            className="w-9 h-9 rounded-xl bg-white dark:bg-[#152038] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-white/10 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
             title="ໂຫຼດລາຍຊື່ຮ້ານຄ້າໃໝ່"
           >
             <RefreshCw className={`w-4 h-4 ${loadingShops ? 'animate-spin' : ''}`} />
@@ -151,20 +144,39 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
       {saasStats.subShopCount > 0 && (
         <div className="grid grid-cols-3 gap-2">
           <div className="p-3 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-50/70 dark:from-emerald-950/35 dark:to-teal-950/20 border border-emerald-200/70 dark:border-emerald-500/25">
-            <div className="text-[10px] font-bold text-emerald-700/80 dark:text-emerald-300/80">ຄ່າເຊົ່າລວມ/ເດືອນ</div>
-            <div className="text-sm sm:text-base font-black text-emerald-700 dark:text-emerald-300 tabular-nums mt-0.5 truncate">
-              {saasStats.monthlyRevenueLak.toLocaleString()} ₭
+            <div className="text-[10px] font-bold text-emerald-700/80 dark:text-emerald-300/80">
+              ຄ່າເຊົ່າລວມ/ເດືອນ
             </div>
+            <div className="text-sm sm:text-base font-black text-emerald-700 dark:text-emerald-300 tabular-nums mt-0.5 truncate">
+              {saasStats.activeMonthlyRevenueLak.toLocaleString()} ₭
+            </div>
+            {saasStats.expiredCount > 0 && (
+              <div className="text-[9.5px] font-semibold text-emerald-700/70 dark:text-emerald-300/70 mt-0.5 truncate">
+                ເຄື່ອນໄຫວ {saasStats.activeSubShopCount}/{saasStats.subShopCount} ຮ້ານ
+              </div>
+            )}
           </div>
-          <div className="p-3 rounded-2xl bg-white dark:bg-[#152038] border border-slate-200/80 dark:border-white/10">
+
+          <button
+            type="button"
+            onClick={() => setFilterExpiringOnly(false)}
+            aria-pressed={!filterExpiringOnly}
+            className={`p-3 rounded-2xl border text-left transition-all cursor-pointer active:scale-[0.98] ${
+              !filterExpiringOnly
+                ? 'bg-white dark:bg-[#152038] border-teal-300/80 dark:border-teal-500/35 shadow-2xs'
+                : 'bg-white dark:bg-[#152038] border-slate-200/80 dark:border-white/10 hover:border-slate-300'
+            }`}
+          >
             <div className="text-[10px] font-bold text-slate-400">ຮ້ານເຊົ່າທັງໝົດ</div>
             <div className="text-sm sm:text-base font-black text-slate-900 dark:text-white tabular-nums mt-0.5">
               {saasStats.subShopCount} ຮ້ານ
             </div>
-          </div>
+          </button>
+
           <button
             type="button"
             onClick={() => setFilterExpiringOnly((v) => !v)}
+            aria-pressed={filterExpiringOnly}
             className={`p-3 rounded-2xl border text-left transition-all cursor-pointer active:scale-[0.98] ${
               filterExpiringOnly
                 ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
@@ -195,63 +207,146 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
             >
               {saasStats.expiringOrExpiredCount} ຮ້ານ
             </div>
+            {saasStats.expiringOrExpiredCount > 0 && (
+              <div
+                className={`text-[9.5px] font-bold mt-0.5 truncate ${
+                  filterExpiringOnly ? 'text-rose-100' : 'text-amber-700/80 dark:text-amber-300/80'
+                }`}
+              >
+                {saasStats.expiredCount > 0 ? `ໝົດ ${saasStats.expiredCount}` : ''}
+                {saasStats.expiredCount > 0 && saasStats.expiringSoonCount > 0 ? ' · ' : ''}
+                {saasStats.expiringSoonCount > 0 ? `ໃກ້ໝົດ ${saasStats.expiringSoonCount}` : ''}
+              </div>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Active Expiring Filter Bar */}
+      {filterExpiringOnly && (
+        <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200/80 dark:border-rose-500/30 flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-1.5 text-rose-700 dark:text-rose-300 font-bold min-w-0">
+            <Filter className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              ກຳລັງກອງສະເພາະຮ້ານໃກ້ໝົດ / ໝົດອາຍຸ ({filteredShops.length} ຮ້ານ)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFilterExpiringOnly(false)}
+            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-extrabold hover:bg-rose-100/60 shrink-0 cursor-pointer"
+          >
+            ສະແດງທັງໝົດ
           </button>
         </div>
       )}
 
       {/* Quick Search Bar */}
       {allShops.length > 1 && (
-        <div className="relative">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="ຄົ້ນຫາຊື່ຮ້ານ, @slug ຫຼື ເບີໂທ..."
-            className="w-full h-10 pl-10 pr-9 rounded-xl bg-white dark:bg-[#152038] border border-slate-200/80 dark:border-white/10 text-sm font-medium text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-500/15 transition-all"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="w-6 h-6 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 flex items-center justify-center absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer"
-              title="ລ້າງຄຳຄົ້ນຫາ"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+        <div className="space-y-1">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="ຄົ້ນຫາຊື່ຮ້ານ, ເຈົ້າຂອງ, @slug, ເບີໂທ ຫຼື Gmail..."
+              className="w-full h-10 pl-10 pr-9 rounded-xl bg-white dark:bg-[#152038] border border-slate-200/80 dark:border-white/10 text-sm font-medium text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-500/15 transition-all"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="w-6 h-6 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 flex items-center justify-center absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                title="ລ້າງຄຳຄົ້ນຫາ"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          {hasActiveFilter && filteredShops.length > 0 && (
+            <div className="px-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+              ສະແດງ {filteredShops.length} ຈາກ {allShops.length} ຮ້ານ
+            </div>
           )}
         </div>
       )}
 
       {/* Compact Tappable Shop List */}
-      {loadingShops ? (
+      {loadingShops && allShops.length === 0 ? (
         <div className="py-12 flex flex-col items-center justify-center gap-2 text-slate-400 bg-white dark:bg-[#152038] rounded-2xl border border-slate-200/75 dark:border-white/10">
           <Loader2 className="w-6 h-6 animate-spin text-teal-500" />
           <span className="text-xs font-medium">ກຳລັງໂຫຼດລາຍຊື່ຮ້ານຄ້າ...</span>
         </div>
       ) : filteredShops.length === 0 ? (
-        <div className="py-10 text-center text-xs text-slate-400 bg-white dark:bg-[#152038] rounded-2xl border border-slate-200/75 dark:border-white/10">
-          {searchQuery ? `ບໍ່ພົບຮ້ານຄ້າທີ່ກົງກັບ "${searchQuery}"` : 'ຍັງບໍ່ມີຂໍ້ມູນຮ້ານຄ້າໃນລະບົບ'}
+        <div className="py-10 px-4 text-center space-y-2.5 bg-white dark:bg-[#152038] rounded-2xl border border-slate-200/75 dark:border-white/10">
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+            {filterExpiringOnly && searchQuery.trim()
+              ? `ບໍ່ພົບຮ້ານໃກ້ໝົດ / ໝົດອາຍຸ ທີ່ກົງກັບ "${searchQuery.trim()}"`
+              : filterExpiringOnly
+                ? '✅ ຍັງບໍ່ມີຮ້ານທີ່ໃກ້ໝົດອາຍຸ ຫຼື ໝົດອາຍຸໃນຕອນນີ້'
+                : searchQuery.trim()
+                  ? `ບໍ່ພົບຮ້ານຄ້າທີ່ກົງກັບ "${searchQuery.trim()}"`
+                  : 'ຍັງບໍ່ມີຂໍ້ມູນຮ້ານຄ້າໃນລະບົບ'}
+          </p>
+          {hasActiveFilter ? (
+            <button
+              type="button"
+              onClick={() => {
+                setFilterExpiringOnly(false);
+                setSearchQuery('');
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 text-xs font-extrabold hover:bg-teal-100/80 transition-colors cursor-pointer"
+            >
+              <span>ສະແດງຮ້ານທັງໝົດ</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => navigateSettingsTab('new_shop')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-extrabold hover:bg-teal-700 transition-colors cursor-pointer"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              <span>ເພີ່ມຮ້ານໃໝ່</span>
+            </button>
+          )}
         </div>
       ) : (
-        <div className="bg-white dark:bg-[#152038] rounded-2xl border border-slate-200/75 dark:border-white/10 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] divide-y divide-slate-100 dark:divide-white/[0.07] overflow-hidden">
+        <div
+          className={`bg-white dark:bg-[#152038] rounded-2xl border border-slate-200/75 dark:border-white/10 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] divide-y divide-slate-100 dark:divide-white/[0.07] overflow-hidden transition-opacity ${
+            loadingShops ? 'opacity-70' : 'opacity-100'
+          }`}
+        >
           {filteredShops.map((acc) => {
-            const isPrimary = acc.shopSlug === 'namfon' || acc.phone === '2055796816';
-            const isCurrentActive = acc.shopSlug === shopSlug;
+            const isPrimary = isPrimaryShopAccount(acc);
+            const accSlugNorm = String(acc.shopSlug || '').trim().toLowerCase();
+            const isCurrentActive = Boolean(accSlugNorm) && accSlugNorm === normalizedActiveSlug;
             const hasStorefront = isPrimary || acc.allowStorefront === true;
             const hasStockCatalog = isPrimary || acc.allowStockCatalog === true;
             const hasChat = isPrimary || acc.allowChatRoom === true;
-            const displayPhone = formatPhoneWithZero(acc.phone);
+            const displayPhone = formatPhoneWithZero(acc.phone || '');
+            const displayName = (acc.shopName || '').trim() || acc.shopSlug || displayPhone || 'ຮ້ານຄ້າ';
+            const avatarInitial = (displayName.charAt(0) || '?').toUpperCase();
+            const displayOwner = (acc.ownerName || '').trim();
+            const orderLimitNum = Number.isFinite(Number(acc.monthlyOrderLimit))
+              ? Math.max(0, Math.round(Number(acc.monthlyOrderLimit)))
+              : 0;
+            const monthlyPriceNum = Number.isFinite(Number(acc.monthlyPriceLak))
+              ? Math.max(0, Math.round(Number(acc.monthlyPriceLak)))
+              : 0;
+            const exp = isPrimary ? null : computePlanExpiryStatus(acc.planExpiresAt);
 
             return (
               <button
-                key={acc.phone}
+                key={`${accSlugNorm || 'shop'}-${acc.phone}`}
                 type="button"
                 onClick={() => openShopDetail(acc)}
                 className={`w-full px-4 py-3.5 flex items-center gap-3.5 text-left transition-colors cursor-pointer active:bg-slate-100/80 dark:active:bg-white/[0.06] ${
-                  isCurrentActive
-                    ? 'bg-teal-50/45 hover:bg-teal-50/80 dark:bg-teal-500/[0.08] dark:hover:bg-teal-500/[0.12]'
-                    : 'hover:bg-slate-50/90 dark:hover:bg-white/[0.04]'
+                  exp?.isExpired
+                    ? 'bg-rose-50/45 hover:bg-rose-50/80 dark:bg-rose-950/20 dark:hover:bg-rose-950/35'
+                    : isCurrentActive
+                      ? 'bg-teal-50/45 hover:bg-teal-50/80 dark:bg-teal-500/[0.08] dark:hover:bg-teal-500/[0.12]'
+                      : 'hover:bg-slate-50/90 dark:hover:bg-white/[0.04]'
                 }`}
               >
                 {/* Avatar */}
@@ -260,10 +355,12 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
                     className={`w-11 h-11 rounded-2xl flex items-center justify-center font-black text-base shadow-xs ${
                       isPrimary
                         ? 'bg-gradient-to-br from-violet-600 to-indigo-600 text-white'
-                        : 'bg-gradient-to-br from-teal-500 to-emerald-600 text-white'
+                        : exp?.isExpired
+                          ? 'bg-gradient-to-br from-rose-500 to-red-600 text-white'
+                          : 'bg-gradient-to-br from-teal-500 to-emerald-600 text-white'
                     }`}
                   >
-                    {acc.shopName.charAt(0).toUpperCase()}
+                    {avatarInitial}
                   </div>
                   {isCurrentActive && (
                     <span
@@ -277,7 +374,7 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-[14.5px] font-extrabold text-slate-900 dark:text-white truncate max-w-[160px] sm:max-w-[240px]">
-                      {acc.shopName}
+                      {displayName}
                     </span>
                     <span className="text-[10.5px] font-mono font-bold px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-teal-700 dark:text-teal-400">
                       @{acc.shopSlug}
@@ -294,11 +391,20 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2.5 text-[11.5px] text-slate-500 dark:text-slate-400 flex-wrap">
+                  <div className="flex items-center gap-2 text-[11.5px] text-slate-500 dark:text-slate-400 flex-wrap">
                     <span className="inline-flex items-center gap-1 font-mono">
                       <Phone className="w-3 h-3 text-slate-400" />
                       {displayPhone}
                     </span>
+                    {displayOwner && (
+                      <>
+                        <span className="text-slate-300 dark:text-slate-600">•</span>
+                        <span className="inline-flex items-center gap-1 truncate max-w-[130px] sm:max-w-[180px]">
+                          <User className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span className="truncate">{displayOwner}</span>
+                        </span>
+                      </>
+                    )}
                     <span className="text-slate-300 dark:text-slate-600">•</span>
                     {isPrimary ? (
                       <span className="inline-flex items-center gap-1 text-violet-600 dark:text-violet-400 font-semibold">
@@ -307,21 +413,21 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
                       </span>
                     ) : (
                       <span className="font-semibold text-slate-600 dark:text-slate-300">
-                        {Number(acc.monthlyOrderLimit || 0) > 0
-                          ? `${Number(acc.monthlyOrderLimit).toLocaleString()} ອໍເດີ/ເດືອນ`
-                          : `DB ${acc.dbLimitMb || 50}MB · ຮູບ ${acc.imgLimitMb || 100}MB`}
-                        {Number(acc.monthlyPriceLak || 0) > 0 && (
+                        {orderLimitNum > 0
+                          ? `${orderLimitNum.toLocaleString()} ອໍເດີ/ເດືອນ`
+                          : monthlyPriceNum > 0
+                            ? 'ບໍ່ຈຳກັດອໍເດີ'
+                            : `DB ${acc.dbLimitMb || 50}MB · ຮູບ ${acc.imgLimitMb || 100}MB`}
+                        {monthlyPriceNum > 0 && (
                           <span className="text-teal-600 dark:text-teal-400 font-bold">
-                            {' '}· {Number(acc.monthlyPriceLak).toLocaleString()} ₭
+                            {' '}· {monthlyPriceNum.toLocaleString()} ₭
                           </span>
                         )}
                       </span>
                     )}
                   </div>
 
-                  {!isPrimary && (() => {
-                    const exp = computePlanExpiryStatus(acc.planExpiresAt);
-                    return (
+                  {!isPrimary && exp && (
                     <div className="flex items-center gap-1.5 pt-0.5 flex-wrap">
                       {exp.hasExpiry && (
                         <span
@@ -334,7 +440,7 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
                           }`}
                         >
                           {exp.isExpired
-                            ? '🔴 ໝົດອາຍຸ'
+                            ? `🔴 ໝົດອາຍຸ (${exp.expiresLabel})`
                             : exp.isExpiringSoon
                               ? `⚠️ ເຫຼືອ ${exp.daysRemaining} ມື້`
                               : `📅 ໝົດ ${exp.expiresLabel}`}
@@ -368,8 +474,7 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
                         {hasChat ? '💬 ແຊັດເປີດ' : '🔒 ແຊັດລັອກ'}
                       </span>
                     </div>
-                    );
-                  })()}
+                  )}
                 </div>
 
                 {/* Right Chevron */}

@@ -393,6 +393,148 @@ export function dateInputToVientianeExpiryIso(dateStr?: string | null): string |
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
+export interface AdminShopSummaryLike {
+  shopName?: string | null;
+  shopSlug?: string | null;
+  phone?: string | null;
+  ownerName?: string | null;
+  email?: string | null;
+  monthlyPriceLak?: number | null;
+  planExpiresAt?: string | null;
+}
+
+export interface AdminSaasOverview {
+  subShopCount: number;
+  activeSubShopCount: number;
+  monthlyRevenueLak: number;
+  activeMonthlyRevenueLak: number;
+  expiredCount: number;
+  expiringSoonCount: number;
+  expiringOrExpiredCount: number;
+}
+
+export function isPrimaryShopAccount(acc?: { shopSlug?: string | null; phone?: string | null } | null): boolean {
+  if (!acc) return false;
+  const slug = String(acc.shopSlug || '').trim().toLowerCase();
+  const digits = String(acc.phone || '').replace(/\D/g, '');
+  return (
+    slug === 'namfon' ||
+    digits === '2055796816' ||
+    digits === '02055796816' ||
+    digits === '8562055796816'
+  );
+}
+
+export function computeAdminSaasOverview(
+  shops: AdminShopSummaryLike[],
+  now: Date = new Date()
+): AdminSaasOverview {
+  let subShopCount = 0;
+  let activeSubShopCount = 0;
+  let monthlyRevenueLak = 0;
+  let activeMonthlyRevenueLak = 0;
+  let expiredCount = 0;
+  let expiringSoonCount = 0;
+
+  for (const acc of shops || []) {
+    if (isPrimaryShopAccount(acc)) continue;
+    subShopCount += 1;
+    const rawPrice = Number(acc.monthlyPriceLak);
+    const price = Number.isFinite(rawPrice) && rawPrice > 0 ? Math.round(rawPrice) : 0;
+    monthlyRevenueLak += price;
+
+    const exp = computePlanExpiryStatus(acc.planExpiresAt, now);
+    if (exp.isExpired) {
+      expiredCount += 1;
+    } else {
+      activeSubShopCount += 1;
+      activeMonthlyRevenueLak += price;
+      if (exp.isExpiringSoon) {
+        expiringSoonCount += 1;
+      }
+    }
+  }
+
+  return {
+    subShopCount,
+    activeSubShopCount,
+    monthlyRevenueLak,
+    activeMonthlyRevenueLak,
+    expiredCount,
+    expiringSoonCount,
+    expiringOrExpiredCount: expiredCount + expiringSoonCount,
+  };
+}
+
+export function filterAndSortAdminShops<T extends AdminShopSummaryLike>(
+  shops: T[],
+  options: {
+    searchQuery?: string;
+    filterExpiringOnly?: boolean;
+    now?: Date;
+  } = {}
+): T[] {
+  const { searchQuery = '', filterExpiringOnly = false, now = new Date() } = options;
+  const q = searchQuery.trim().toLowerCase();
+  const qDigits = q.replace(/\D/g, '');
+
+  const indexed = (shops || [])
+    .map((acc, idx) => {
+      const isPrimary = isPrimaryShopAccount(acc);
+      const exp = isPrimary ? null : computePlanExpiryStatus(acc.planExpiresAt, now);
+      return { acc, idx, isPrimary, exp };
+    })
+    .filter(({ acc, isPrimary, exp }) => {
+      if (filterExpiringOnly) {
+        if (isPrimary || !exp) return false;
+        if (!exp.isExpired && !exp.isExpiringSoon) return false;
+      }
+      if (!q) return true;
+
+      const name = String(acc.shopName || '').toLowerCase();
+      const slug = String(acc.shopSlug || '').toLowerCase();
+      const owner = String(acc.ownerName || '').toLowerCase();
+      const email = String(acc.email || '').toLowerCase();
+      const rawPhone = String(acc.phone || '').toLowerCase();
+      const phoneDigits = rawPhone.replace(/\D/g, '');
+      const phoneWithZero = phoneDigits.startsWith('20') ? `0${phoneDigits}` : phoneDigits;
+
+      if (
+        name.includes(q) ||
+        slug.includes(q) ||
+        owner.includes(q) ||
+        email.includes(q) ||
+        rawPhone.includes(q)
+      ) {
+        return true;
+      }
+      if (qDigits.length >= 3 && (phoneDigits.includes(qDigits) || phoneWithZero.includes(qDigits))) {
+        return true;
+      }
+      return false;
+    });
+
+  // Sort: Primary Admin first -> Expired -> Expiring Soon (fewest days left) -> Original order
+  const rankOf = (item: { isPrimary: boolean; exp: PlanExpiryStatus | null }): number => {
+    if (item.isPrimary) return 0;
+    if (item.exp?.isExpired) return 1;
+    if (item.exp?.isExpiringSoon) return 2;
+    return 3;
+  };
+
+  indexed.sort((a, b) => {
+    const ra = rankOf(a);
+    const rb = rankOf(b);
+    if (ra !== rb) return ra - rb;
+    if (ra === 2 && a.exp && b.exp && a.exp.daysRemaining !== b.exp.daysRemaining) {
+      return a.exp.daysRemaining - b.exp.daysRemaining;
+    }
+    return a.idx - b.idx;
+  });
+
+  return indexed.map((item) => item.acc);
+}
+
 export function buildDailySeries(
   cycle: MonthlyCycleProgress,
   dailyCounts: Record<number, number>,

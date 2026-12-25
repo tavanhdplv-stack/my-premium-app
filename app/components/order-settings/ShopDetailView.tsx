@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Phone,
   Loader2,
@@ -109,11 +109,15 @@ export function ShopDetailView({
   const expiryInfo = computePlanExpiryStatus(acc.planExpiresAt);
   const [customExpiryDate, setCustomExpiryDate] = useState<string>(expiryInfo.expiresDateInput);
 
+  useEffect(() => {
+    setCustomExpiryDate(computePlanExpiryStatus(acc.planExpiresAt).expiresDateInput);
+  }, [acc.planExpiresAt, acc.phone]);
+
   const handleUpdatePlanExpiry = async (nextIso: string | null, successMsg: string) => {
     setRenewingPlan(true);
     try {
-      const orderLimit = Math.max(0, Math.round(Number(editMonthlyOrderLimit || acc.monthlyOrderLimit) || 0));
-      const monthlyPrice = Math.max(0, Number(editMonthlyPriceLak || acc.monthlyPriceLak) || 0);
+      const orderLimit = Math.max(0, Math.round(Number(acc.monthlyOrderLimit) || 0));
+      const monthlyPrice = Math.max(0, Number(acc.monthlyPriceLak) || 0);
       const storage = estimateStorageFromOrderLimit(orderLimit);
       const res = await adminUpdateShopQuota({
         targetPhoneRaw: acc.phone,
@@ -198,7 +202,7 @@ export function ShopDetailView({
                 : 'bg-gradient-to-br from-teal-500 to-emerald-600 text-white'
             }`}
           >
-            {acc.shopName.charAt(0).toUpperCase()}
+            {((acc.shopName || acc.shopSlug || '?').trim().charAt(0) || '?').toUpperCase()}
           </div>
 
           <div className="min-w-0 flex-1">
@@ -717,7 +721,7 @@ export function ShopDetailView({
         ) : (
           <form onSubmit={handleSaveShopQuotaSubmit} className={`${groupCardCls} p-4 space-y-3.5`}>
             {/* Quick Order Plan Presets */}
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
               {ORDER_PLAN_PRESETS.map((preset) => {
                 const isSelected =
                   editMonthlyOrderLimit === preset.orders &&
