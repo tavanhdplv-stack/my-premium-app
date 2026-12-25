@@ -20,6 +20,7 @@ import {
   handlePublicStorefrontOrderMirror,
 } from './coreRest.js';
 import { ShopRealtimeRoom, publishShopRealtimeEvent } from './shopRealtimeRoom.js';
+import { checkSessionNotRevoked } from './sessionRevocation.js';
 
 export { ShopRealtimeRoom };
 
@@ -70,6 +71,52 @@ function checkRateLimit(request, action, maxRequests, windowMs = 60_000) {
   history.push(now);
   rateLimitStore.set(key, history);
   return { allowed: true, retryAfterSec: 0 };
+}
+
+/**
+ * Escalates burst abuse on sensitive endpoints to a persistent D1 lockout (`auth_rate_limits`)
+ * so abusive IPs stay blocked across ALL Cloudflare edge isolates (not only the current isolate RAM).
+ */
+async function checkRateLimitPersistent(request, env, action, maxRequests, windowMs = 60_000, persistLockMs = 300_000) {
+  const ip =
+    request.headers.get('CF-Connecting-IP') ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown';
+  const mem = checkRateLimit(request, action, maxRequests, windowMs);
+  if (!env?.CORE_DB || ip === 'unknown') return mem;
+
+  const rateKey = `ip_rl:${action}:${ip}`;
+  const now = Date.now();
+  if (!mem.allowed) {
+    // Persist cross-isolate burst lockout in D1 auth_rate_limits
+    try {
+      await env.CORE_DB.prepare(
+        `INSERT OR REPLACE INTO auth_rate_limits (rate_key, failed_attempts, locked_until, updated_at)
+         VALUES (?, ?, ?, ?)`
+      )
+        .bind(rateKey, maxRequests, now + persistLockMs, new Date(now).toISOString())
+        .run();
+    } catch {}
+    return { allowed: false, retryAfterSec: Math.max(mem.retryAfterSec, Math.ceil(persistLockMs / 1000)) };
+  }
+
+  // Only check D1 persistent lockout on the first request of an isolate window or periodically (every 5th req)
+  const historyLen = (rateLimitStore.get(`${action}:${ip}`) || []).length;
+  if (historyLen === 1 || historyLen % 5 === 0) {
+    try {
+      const row = await env.CORE_DB.prepare(
+        'SELECT locked_until FROM auth_rate_limits WHERE rate_key = ? LIMIT 1'
+      )
+        .bind(rateKey)
+        .first();
+      const lockedUntil = Number(row?.locked_until || 0);
+      if (lockedUntil > now) {
+        return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((lockedUntil - now) / 1000)) };
+      }
+    } catch {}
+  }
+
+  return mem;
 }
 
 function base64UrlToUint8Array(b64url) {
@@ -137,7 +184,12 @@ async function verifySessionJwt(request, env) {
     if (!shopId) {
       return { ok: false, status: 403, error: 'Missing shop scope in session' };
     }
-    return { ok: true, claims: { ...claims, shop_id: shopId } };
+    const normalizedClaims = { ...claims, shop_id: shopId };
+    const revCheck = await checkSessionNotRevoked(normalizedClaims, env);
+    if (!revCheck.ok) {
+      return { ok: false, status: revCheck.status || 401, error: revCheck.error || 'Session revoked' };
+    }
+    return { ok: true, claims: normalizedClaims };
   } catch {
     return { ok: false, status: 401, error: 'Session verification failed' };
   }
@@ -1183,7 +1235,7 @@ export default {
         return jsonResponse({ ok: false, error: 'Realtime Durable Object not configured' }, 503, corsHeaders);
       }
 
-      const rl = checkRateLimit(request, 'realtime_ws_ip', 30, 60_000);
+      const rl = await checkRateLimitPersistent(request, env, 'realtime_ws_ip', 30, 60_000);
       if (!rl.allowed) {
         return jsonResponse(
           { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
@@ -1389,7 +1441,7 @@ export default {
     if (request.method === 'POST' && url.pathname === '/core/public/mirror-order') {
       const originErr = checkAllowedOrigin(request, env, corsHeaders);
       if (originErr) return originErr;
-      const rl = checkRateLimit(request, 'pub_mirror_order', 15, 60_000);
+      const rl = await checkRateLimitPersistent(request, env, 'pub_mirror_order', 15, 60_000);
       if (!rl.allowed) return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsHeaders, { 'Retry-After': String(rl.retryAfterSec) });
       return handlePublicOrderMirror(request, env, corsHeaders);
     }
@@ -1397,7 +1449,7 @@ export default {
     if (request.method === 'POST' && url.pathname === '/core/public/mirror-storefront-order') {
       const originErr = checkAllowedOrigin(request, env, corsHeaders);
       if (originErr) return originErr;
-      const rl = checkRateLimit(request, 'pub_mirror_sf_order', 5, 60_000);
+      const rl = await checkRateLimitPersistent(request, env, 'pub_mirror_sf_order', 5, 60_000);
       if (!rl.allowed) return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsHeaders, { 'Retry-After': String(rl.retryAfterSec) });
       return handlePublicStorefrontOrderMirror(request, env, corsHeaders);
     }
@@ -1406,7 +1458,7 @@ export default {
     if (request.method === 'POST' && url.pathname === '/auth-session') {
       const originErr = checkAllowedOrigin(request, env, corsHeaders);
       if (originErr) return originErr;
-      const rl = checkRateLimit(request, 'auth_session_ip', 60, 60_000);
+      const rl = await checkRateLimitPersistent(request, env, 'auth_session_ip', 60, 60_000);
       if (!rl.allowed) {
         return jsonResponse(
           { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },

@@ -207,12 +207,133 @@ export function matchCoreRestTarget(
   return null;
 }
 
+const PENDING_MIRROR_STORAGE_KEY = 'cf_d1_pending_mirrors_v1';
+const MAX_PENDING_MIRRORS = 30;
+const PENDING_MIRROR_TTL_MS = 24 * 60 * 60_000;
+
+interface PendingD1MirrorItem {
+  mirrorUrl: string;
+  payload: Record<string, unknown>;
+  ts: number;
+}
+
+let pendingMirrorFlushInFlight = false;
+let pendingMirrorListenersBound = false;
+
+function readPendingMirrors(): PendingD1MirrorItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(PENDING_MIRROR_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const cutoff = Date.now() - PENDING_MIRROR_TTL_MS;
+    return parsed.filter(
+      (it): it is PendingD1MirrorItem =>
+        Boolean(it && typeof it.mirrorUrl === 'string' && it.payload && typeof it.payload === 'object' && Number(it.ts) > cutoff)
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writePendingMirrors(items: PendingD1MirrorItem[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (items.length === 0) {
+      localStorage.removeItem(PENDING_MIRROR_STORAGE_KEY);
+    } else {
+      localStorage.setItem(PENDING_MIRROR_STORAGE_KEY, JSON.stringify(items.slice(-MAX_PENDING_MIRRORS)));
+    }
+  } catch {}
+}
+
+export function getPendingD1MirrorCount(): number {
+  return readPendingMirrors().length;
+}
+
+export function enqueuePendingD1Mirror(mirrorUrl: string, payload: Record<string, unknown>): void {
+  if (typeof window === 'undefined') return;
+  const list = readPendingMirrors();
+  list.push({ mirrorUrl, payload, ts: Date.now() });
+  writePendingMirrors(list);
+}
+
+export async function flushPendingD1Mirrors(
+  jwt: string | null,
+  baseFetch: typeof fetch = fetch
+): Promise<{ flushed: number; remaining: number }> {
+  if (!jwt || pendingMirrorFlushInFlight) {
+    return { flushed: 0, remaining: readPendingMirrors().length };
+  }
+  const queue = readPendingMirrors();
+  if (queue.length === 0) return { flushed: 0, remaining: 0 };
+
+  pendingMirrorFlushInFlight = true;
+  let flushed = 0;
+  const remaining: PendingD1MirrorItem[] = [];
+  try {
+    for (let i = 0; i < queue.length; i += 1) {
+      const item = queue[i];
+      let ok = false;
+      try {
+        const res = await baseFetch(item.mirrorUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${jwt}`,
+          },
+          body: JSON.stringify(item.payload),
+        });
+        if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429 && res.status !== 401)) {
+          ok = true;
+        }
+      } catch {
+        ok = false;
+      }
+      if (ok) {
+        flushed += 1;
+      } else {
+        remaining.push(...queue.slice(i));
+        break;
+      }
+    }
+    writePendingMirrors(remaining);
+    if (flushed > 0) {
+      invalidateCoreD1Cache();
+    }
+    return { flushed, remaining: remaining.length };
+  } finally {
+    pendingMirrorFlushInFlight = false;
+  }
+}
+
+function ensurePendingMirrorRecoveryListeners(jwt: string | null) {
+  if (pendingMirrorListenersBound || typeof window === 'undefined' || !jwt) return;
+  pendingMirrorListenersBound = true;
+  const triggerFlush = () => {
+    try {
+      const latestJwt = localStorage.getItem('admin_session_jwt_v1');
+      if (latestJwt && readPendingMirrors().length > 0) {
+        void flushPendingD1Mirrors(latestJwt);
+      }
+    } catch {}
+  };
+  window.addEventListener('online', triggerFlush);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') triggerFlush();
+    });
+  }
+}
+
 async function mirrorTableToD1(
   mirrorUrl: string,
   jwt: string,
   payload: Record<string, unknown>,
   baseFetch: typeof fetch
 ): Promise<boolean> {
+  ensurePendingMirrorRecoveryListeners(jwt);
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -241,7 +362,9 @@ async function mirrorTableToD1(
       await new Promise((r) => setTimeout(r, 200));
     }
   }
-  // If D1 mirror failed even after retry, briefly fall back reads to Supabase (which has the authoritative write)
+  // Persist failed mirror locally so it replays automatically when connectivity recovers (prevents D1 drift!)
+  enqueuePendingD1Mirror(mirrorUrl, payload);
+  // Briefly fall back reads to Supabase (which has the authoritative write) until flushed
   cfCoreUnavailableUntil = Date.now() + 15_000;
   return false;
 }
@@ -265,6 +388,10 @@ export async function handleCoreFetchWithCloudflareD1(
 
   const cfCoreBase = options?.cfCoreBaseOverride || CF_CORE_BASE;
   if (!cfCoreBase) return passThrough();
+
+  if (jwt && getPendingD1MirrorCount() > 0) {
+    void flushPendingD1Mirrors(jwt, baseFetch);
+  }
 
   const target = matchCoreRestTarget(input);
   if (!target) return passThrough();

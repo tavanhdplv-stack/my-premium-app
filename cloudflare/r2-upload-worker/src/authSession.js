@@ -6,6 +6,12 @@
 //   checks Supabase once and backfills D1 so no user is ever locked out.
 
 import { publishShopRealtimeEvent } from './shopRealtimeRoom.js';
+import {
+  checkSessionNotRevoked,
+  invalidateRevocationCache,
+  markShopTokensRevoked,
+  markStaffTokensRevoked,
+} from './sessionRevocation.js';
 
 const SESSION_TTL_SEC = 30 * 24 * 60 * 60;
 const MAX_ATTEMPTS = 5;
@@ -129,6 +135,8 @@ async function verifyBearerJwt(request, env) {
     if (!valid) return null;
     const claims = JSON.parse(new TextDecoder().decode(b64UrlDecode(parts[1])));
     if (!claims || typeof claims.exp !== 'number' || claims.exp * 1000 <= Date.now()) return null;
+    const revCheck = await checkSessionNotRevoked(claims, env);
+    if (!revCheck.ok) return null;
     return claims;
   } catch {
     return null;
@@ -475,14 +483,20 @@ async function mirrorMutationToD1(db, action, body, resData, claims, env) {
         .prepare('UPDATE shop_accounts SET pin_hash = ?, updated_at = ? WHERE shop_slug = ?')
         .bind(hashed, nowIso, String(claims.shop_id))
         .run();
+      await markShopTokensRevoked(db, claims.shop_id, nowIso);
       return;
     }
     if (action === 'admin_reset_pin' && body?.phone && body?.newPin) {
       const hashed = await hashPinPbkdf2(normalizeSecret(body.newPin));
+      const cleanP = cleanPhone(body.phone);
+      const targetRow = await db.prepare('SELECT shop_slug FROM shop_accounts WHERE phone = ? LIMIT 1').bind(cleanP).first();
       await db
         .prepare('UPDATE shop_accounts SET pin_hash = ?, updated_at = ? WHERE phone = ?')
-        .bind(hashed, nowIso, cleanPhone(body.phone))
+        .bind(hashed, nowIso, cleanP)
         .run();
+      if (targetRow?.shop_slug) {
+        await markShopTokensRevoked(db, targetRow.shop_slug, nowIso);
+      }
       return;
     }
     if (action === 'change_phone' && claims?.shop_id && resData.account?.phone) {
@@ -495,6 +509,7 @@ async function mirrorMutationToD1(db, action, body, resData, claims, env) {
         await db.prepare('DELETE FROM shop_accounts WHERE phone = ?').bind(oldPhone).run();
       }
       await upsertShopAccountIntoD1(db, resData.account, existing?.pin_hash || '');
+      await markShopTokensRevoked(db, claims.shop_id, nowIso);
       return;
     }
     if (action === 'create_shop' && resData.account) {
@@ -624,7 +639,10 @@ async function mirrorMutationToD1(db, action, body, resData, claims, env) {
       return;
     }
     if (action === 'delete_shop' && (body?.targetPhone || body?.phone)) {
-      await db.prepare('DELETE FROM shop_accounts WHERE phone = ?').bind(cleanPhone(body.targetPhone || body.phone)).run();
+      const cleanTarget = cleanPhone(body.targetPhone || body.phone);
+      const delRow = await db.prepare('SELECT shop_slug FROM shop_accounts WHERE phone = ? LIMIT 1').bind(cleanTarget).first();
+      await db.prepare('DELETE FROM shop_accounts WHERE phone = ?').bind(cleanTarget).run();
+      if (delRow?.shop_slug) invalidateRevocationCache(delRow.shop_slug, null);
       return;
     }
     if (action === 'staff_save' && resData.staff) {
@@ -659,13 +677,24 @@ async function mirrorMutationToD1(db, action, body, resData, claims, env) {
           nowIso
         )
         .run();
+      if (body?.pin || (s.status && String(s.status).toLowerCase() !== 'active')) {
+        await markStaffTokensRevoked(db, s.id, nowIso);
+      } else {
+        invalidateRevocationCache(null, s.id);
+      }
       return;
     }
     if (action === 'staff_toggle' && body?.staffId && claims?.shop_id) {
+      const nextStatus = body.status === 'paused' ? 'paused' : 'active';
       await db
         .prepare('UPDATE staff_accounts SET status = ?, updated_at = ? WHERE id = ? AND shop_slug = ?')
-        .bind(body.status === 'paused' ? 'paused' : 'active', nowIso, String(body.staffId), String(claims.shop_id))
+        .bind(nextStatus, nowIso, String(body.staffId), String(claims.shop_id))
         .run();
+      if (nextStatus !== 'active') {
+        await markStaffTokensRevoked(db, body.staffId, nowIso);
+      } else {
+        invalidateRevocationCache(null, body.staffId);
+      }
       return;
     }
     if (action === 'staff_reset_pin' && body?.staffId && body?.newPin && claims?.shop_id) {
@@ -674,6 +703,7 @@ async function mirrorMutationToD1(db, action, body, resData, claims, env) {
         .prepare('UPDATE staff_accounts SET pin_hash = ?, updated_at = ? WHERE id = ? AND shop_slug = ?')
         .bind(hashed, nowIso, String(body.staffId), String(claims.shop_id))
         .run();
+      await markStaffTokensRevoked(db, body.staffId, nowIso);
       return;
     }
     if (action === 'staff_delete' && body?.staffId && claims?.shop_id) {
@@ -681,6 +711,7 @@ async function mirrorMutationToD1(db, action, body, resData, claims, env) {
         .prepare('DELETE FROM staff_accounts WHERE id = ? AND shop_slug = ?')
         .bind(String(body.staffId), String(claims.shop_id))
         .run();
+      invalidateRevocationCache(null, body.staffId);
     }
   } catch (err) {
     console.error(JSON.stringify({ event: 'auth_d1_mirror_warn', action, msg: String(err?.message || err) }));
