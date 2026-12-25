@@ -18,6 +18,7 @@
 /out/
 /out-admin/
 /out-storefront/
+/out-contact/
 
 # production
 /build

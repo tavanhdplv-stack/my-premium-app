@@ -38,6 +38,7 @@ import {
   TransportPhones,
   getLocalTransportPhones,
   saveLocalTransportPhones,
+  sanitizeTransportPhones,
   resolveSenderPhoneForTransport,
 } from '@/app/lib/transportPhones';
 import { BaseModal } from '@/app/components/BaseModal';
@@ -309,10 +310,7 @@ export default function OtherServicesSection({
             resolvedPhone = formatPhoneWithZero(sObj.shopPhone);
           }
           if (sObj?.transportPhones && typeof sObj.transportPhones === 'object') {
-            resolvedTp = {
-              anousith: typeof sObj.transportPhones.anousith === 'string' ? sObj.transportPhones.anousith.trim() : '',
-              hal: typeof sObj.transportPhones.hal === 'string' ? sObj.transportPhones.hal.trim() : '',
-            };
+            resolvedTp = sanitizeTransportPhones(sObj.transportPhones);
             saveLocalTransportPhones(resolvedTp, shopSlug);
           }
         } catch {}

@@ -637,9 +637,6 @@ serve(async (req: Request) => {
       }
       const { data: owner } = await supabase.from("shop_accounts").select("*").eq("phone", claims.phone).maybeSingle();
       if (!owner) return json({ ok: false, error: "Account not found" }, 404, req);
-      if (owner.shop_slug === DEMO_SHOP_SLUG) {
-        return json({ ok: false, error: "ບັນຊີທົດລອງ (Demo) ບໍ່ອະນຸຍາດໃຫ້ປ່ຽນລະຫັດຜ່ານ" }, 403, req);
-      }
       const check = await verifyStoredPin(oldPin, owner.pin_hash, [`preorder_salt_${owner.phone}_`, "preorder_salt_"]);
       if (!check.valid) return json({ ok: false, error: "ລະຫັດຜ່ານ/PIN ປັດຈຸບັນບໍ່ຖືກຕ້ອງ" }, 401, req);
       const nextHash = await hashPinPbkdf2(newPin);
@@ -663,9 +660,6 @@ serve(async (req: Request) => {
       }
       const { data: owner } = await supabase.from("shop_accounts").select("*").eq("phone", claims.phone).maybeSingle();
       if (!owner) return json({ ok: false, error: "Account not found" }, 404, req);
-      if (owner.shop_slug === DEMO_SHOP_SLUG) {
-        return json({ ok: false, error: "ບັນຊີທົດລອງ (Demo) ບໍ່ອະນຸຍາດໃຫ້ປ່ຽນເບີໂທ" }, 403, req);
-      }
       const check = await verifyStoredPin(currentPin, owner.pin_hash, [`preorder_salt_${owner.phone}_`, "preorder_salt_"]);
       if (!check.valid) return json({ ok: false, error: "ລະຫັດຜ່ານ/PIN ປັດຈຸບັນບໍ່ຖືກຕ້ອງ" }, 401, req);
       const { data: conflict } = await supabase.from("shop_accounts").select("phone").eq("phone", newPhone).maybeSingle();
@@ -1176,321 +1170,11 @@ serve(async (req: Request) => {
       if (action === "delete_shop") {
         const targetPhone = cleanPhone(String(body?.targetPhone || ""));
         if (targetPhone === PRIMARY_ADMIN_PHONE) return json({ ok: false, error: "Cannot delete primary admin" }, 400, req);
-        if (targetPhone === DEMO_SHOP_PHONE) {
-          return json({ ok: false, error: "ບໍ່ສາມາດລຶບບັນຊີທົດລອງ (Demo) ໄດ້ — ໃຊ້ປຸ່ມຣີເຊັດຂໍ້ມູນແທນ" }, 400, req);
-        }
         await supabase.from("shop_accounts").delete().eq("phone", targetPhone);
         return json({ ok: true }, 200, req);
       }
       if (action === "setup_or_reset_demo_shop") {
-        const nowIso = new Date().toISOString();
-        const vientianeDate = new Date(Date.now() + 7 * 60 * 60_000).toISOString().slice(0, 10);
-        const yesterdayDate = new Date(Date.now() + 7 * 60 * 60_000 - 24 * 60 * 60_000).toISOString().slice(0, 10);
-        const demoPinHash = await hashPinPbkdf2(DEMO_SHOP_PIN);
-
-        // 1. Upsert protected Demo Shop account (never touches any other shop)
-        const { data: existingDemo } = await supabase
-          .from("shop_accounts")
-          .select("*")
-          .or(`shop_slug.eq.${DEMO_SHOP_SLUG},phone.eq.${DEMO_SHOP_PHONE}`)
-          .limit(1)
-          .maybeSingle();
-
-        let demoAccountRow: any = null;
-        if (existingDemo) {
-          const { data: updatedDemo, error: updDemoErr } = await supabase
-            .from("shop_accounts")
-            .update({
-              phone: DEMO_SHOP_PHONE,
-              shop_slug: DEMO_SHOP_SLUG,
-              shop_name: DEMO_SHOP_NAME,
-              owner_name: DEMO_OWNER_NAME,
-              email: DEMO_SHOP_EMAIL,
-              pin_hash: demoPinHash,
-              app_role: "shop_owner",
-              allow_storefront: true,
-              allow_stock_catalog: true,
-              allow_chat_room: false,
-              db_limit_mb: 50,
-              img_limit_mb: 100,
-              excess_fee_lak: 0,
-              monthly_order_limit: 0,
-              monthly_price_lak: 0,
-              updated_at: nowIso,
-            })
-            .eq("shop_slug", existingDemo.shop_slug)
-            .select("*")
-            .single();
-          if (updDemoErr || !updatedDemo) {
-            return json({ ok: false, error: "ອັບເດດບັນຊີ Demo ບໍ່ສຳເລັດ" }, 500, req);
-          }
-          demoAccountRow = updatedDemo;
-        } else {
-          const { data: insertedDemo, error: insDemoErr } = await supabase
-            .from("shop_accounts")
-            .insert({
-              phone: DEMO_SHOP_PHONE,
-              shop_slug: DEMO_SHOP_SLUG,
-              shop_name: DEMO_SHOP_NAME,
-              owner_name: DEMO_OWNER_NAME,
-              email: DEMO_SHOP_EMAIL,
-              pin_hash: demoPinHash,
-              app_role: "shop_owner",
-              allow_storefront: true,
-              allow_stock_catalog: true,
-              allow_chat_room: false,
-              db_limit_mb: 50,
-              img_limit_mb: 100,
-              excess_fee_lak: 0,
-              monthly_order_limit: 0,
-              monthly_price_lak: 0,
-              created_at: nowIso,
-              updated_at: nowIso,
-            })
-            .select("*")
-            .single();
-          if (insDemoErr || !insertedDemo) {
-            return json({ ok: false, error: "ສ້າງບັນຊີ Demo ບໍ່ສຳເລັດ" }, 500, req);
-          }
-          demoAccountRow = insertedDemo;
-        }
-
-        // 2. Sync public_shop_profiles & storefront_settings for demo_shop
-        await supabase.from("public_shop_profiles").upsert(
-          {
-            shop_id: DEMO_SHOP_SLUG,
-            shop_name: DEMO_SHOP_NAME,
-            shop_phone: DEMO_SHOP_PHONE,
-            allow_storefront: true,
-            allow_stock_catalog: true,
-            updated_at: nowIso,
-          },
-          { onConflict: "shop_id" }
-        );
-        await supabase.from("storefront_settings").upsert(
-          {
-            id: DEMO_SHOP_SLUG,
-            shop_name: DEMO_SHOP_NAME,
-            shop_phone: "020 9999 0000",
-            shop_notice: "ຍິນດີຕ້ອນຮັບສູ່ຮ້ານທົດລອງ (Demo) — ສາມາດທົດລອງສັ່ງຊື້ໄດ້ເລີຍ!",
-            updated_at: nowIso,
-          },
-          { onConflict: "id" }
-        );
-
-        // 3. Wipe ONLY demo_shop operational tables
-        for (const tbl of ["orders", "storefront_orders", "stocks", "wallets", "transactions", "notes"]) {
-          await supabase.from(tbl).delete().eq("shop_id", DEMO_SHOP_SLUG);
-        }
-        await supabase.from("notes").delete().eq("title", `___SYSTEM_SETTINGS_${DEMO_SHOP_SLUG}___`);
-
-        // 4. Seed clean, realistic sample data for demo_shop
-        const walletId = crypto.randomUUID();
-        const seededWallets = [
-          {
-            id: walletId,
-            shop_id: DEMO_SHOP_SLUG,
-            name: "ກະເປົາຫຼັກ (Demo)",
-            type: "company",
-            share_percent: 100,
-            created_at: nowIso,
-          },
-        ];
-        await supabase.from("wallets").insert(seededWallets);
-
-        const seededStocks = [
-          {
-            id: crypto.randomUUID(),
-            shop_id: DEMO_SHOP_SLUG,
-            item_name: "ເສື້ອຢືດ Oversize (ສີຂາວ)",
-            quantity: 15,
-            cost_price: 45000,
-            selling_price: 89000,
-            image_url: "",
-            notes: `[SHOP:${DEMO_SHOP_SLUG}] #INSTOCK# ພ້ອມສົ່ງ`,
-            created_at: nowIso,
-          },
-          {
-            id: crypto.randomUUID(),
-            shop_id: DEMO_SHOP_SLUG,
-            item_name: "ກະເປົາສະພາຍຂ້າງ Minimal",
-            quantity: 8,
-            cost_price: 85000,
-            selling_price: 159000,
-            image_url: "",
-            notes: `[SHOP:${DEMO_SHOP_SLUG}] #INSTOCK# ສິນຄ້າຂາຍດີ`,
-            created_at: nowIso,
-          },
-          {
-            id: crypto.randomUUID(),
-            shop_id: DEMO_SHOP_SLUG,
-            item_name: "ຄຣີມກັນແດດ SPF50+",
-            quantity: 20,
-            cost_price: 55000,
-            selling_price: 99000,
-            image_url: "",
-            notes: `[SHOP:${DEMO_SHOP_SLUG}] #INSTOCK#`,
-            created_at: nowIso,
-          },
-        ];
-        await supabase.from("stocks").insert(seededStocks);
-
-        const seededOrders = [
-          {
-            id: crypto.randomUUID(),
-            shop_id: DEMO_SHOP_SLUG,
-            customer_name: "ນາງ ມະລິ (ຕົວຢ່າງ)",
-            phone: "2055112233",
-            customer_phone: "2055112233",
-            product_name: "ເສື້ອຢືດ Oversize (ສີຂາວ)",
-            size: "M",
-            price: 89000,
-            total_sales: 89000,
-            total_cost: 45000,
-            total_profit: 44000,
-            deposit: 20000,
-            shipping_fee: 0,
-            total_expenses: 0,
-            expenses: [],
-            payment_method: "ປາຍທາງ (COD)",
-            status: "ເຄື່ອງມາຮອດແລ້ວ",
-            order_date: yesterdayDate,
-            wallet: "ກະເປົາຫຼັກ (Demo)",
-            transport: "ອານຸສິດ",
-            village: "ໂພນສະຫວັນ",
-            district: "ໄຊເສດຖາ",
-            province: "ນະຄອນຫຼວງວຽງຈັນ",
-            image_url: "",
-            is_pre_order: false,
-            ordered_by: "Demo Shop",
-            notes: `[SHOP:${DEMO_SHOP_SLUG}]`,
-            public_token: generateRandomHex(16),
-            items: [
-              {
-                name: "ເສື້ອຢືດ Oversize (ສີຂາວ)",
-                price: 89000,
-                cost: 45000,
-                qty: 1,
-                description: "ໄຊ້ M",
-                imageUrl: "",
-                status: "ເຄື່ອງມາຮອດແລ້ວ",
-              },
-            ],
-            created_at: nowIso,
-            updated_at: nowIso,
-            status_updated_at: nowIso,
-          },
-          {
-            id: crypto.randomUUID(),
-            shop_id: DEMO_SHOP_SLUG,
-            customer_name: "ທ້າວ ສົມຊາຍ (ຕົວຢ່າງ)",
-            phone: "2099223344",
-            customer_phone: "2099223344",
-            product_name: "ກະເປົາສະພາຍຂ້າງ Minimal",
-            size: "",
-            price: 159000,
-            total_sales: 159000,
-            total_cost: 85000,
-            total_profit: 74000,
-            deposit: 0,
-            shipping_fee: 0,
-            total_expenses: 0,
-            expenses: [],
-            payment_method: "ປາຍທາງ (COD)",
-            status: "ຮັບອໍເດີແລ້ວ",
-            order_date: vientianeDate,
-            wallet: "ກະເປົາຫຼັກ (Demo)",
-            transport: "ຮຸ່ງອາລຸນ",
-            village: "ດົງໂດກ",
-            district: "ໄຊທານີ",
-            province: "ນະຄອນຫຼວງວຽງຈັນ",
-            image_url: "",
-            is_pre_order: false,
-            ordered_by: "Demo Shop",
-            notes: `[SHOP:${DEMO_SHOP_SLUG}]`,
-            public_token: generateRandomHex(16),
-            items: [
-              {
-                name: "ກະເປົາສະພາຍຂ້າງ Minimal",
-                price: 159000,
-                cost: 85000,
-                qty: 1,
-                description: "ສີດຳ",
-                imageUrl: "",
-                status: "ຮັບອໍເດີແລ້ວ",
-              },
-            ],
-            created_at: nowIso,
-            updated_at: nowIso,
-            status_updated_at: nowIso,
-          },
-          {
-            id: crypto.randomUUID(),
-            shop_id: DEMO_SHOP_SLUG,
-            customer_name: "ນາງ ພອນທິບ (ຕົວຢ່າງ)",
-            phone: "2077334455",
-            customer_phone: "2077334455",
-            product_name: "ຄຣີມກັນແດດ SPF50+",
-            size: "",
-            price: 198000,
-            total_sales: 198000,
-            total_cost: 110000,
-            total_profit: 88000,
-            deposit: 198000,
-            shipping_fee: 0,
-            total_expenses: 0,
-            expenses: [],
-            payment_method: "ຈ່າຍແລ້ວ",
-            status: "ກຽມສົ່ງເຄື່ອງ",
-            order_date: vientianeDate,
-            wallet: "ກະເປົາຫຼັກ (Demo)",
-            transport: "ອານຸສິດ",
-            village: "ທ່າຫຼວງ",
-            district: "ຈັນທະບູລີ",
-            province: "ນະຄອນຫຼວງວຽງຈັນ",
-            image_url: "",
-            is_pre_order: false,
-            ordered_by: "Demo Shop",
-            notes: `[SHOP:${DEMO_SHOP_SLUG}]`,
-            public_token: generateRandomHex(16),
-            items: [
-              {
-                name: "ຄຣີມກັນແດດ SPF50+",
-                price: 99000,
-                cost: 55000,
-                qty: 2,
-                description: "ແພັກຄູ່",
-                imageUrl: "",
-                status: "ກຽມສົ່ງເຄື່ອງ",
-              },
-            ],
-            created_at: nowIso,
-            updated_at: nowIso,
-            status_updated_at: nowIso,
-          },
-        ];
-        await supabase.from("orders").insert(seededOrders);
-
-        return json(
-          {
-            ok: true,
-            account: sanitizeOwnerResponse({ ...demoAccountRow, app_role: "shop_owner" }),
-            seeded: {
-              wallets: seededWallets,
-              stocks: seededStocks,
-              orders: seededOrders,
-            },
-            credentials: {
-              shopSlug: DEMO_SHOP_SLUG,
-              shopName: DEMO_SHOP_NAME,
-              phone: DEMO_SHOP_PHONE,
-              displayPhone: "020 9999 0000",
-              pin: DEMO_SHOP_PIN,
-            },
-          },
-          200,
-          req
-        );
+        return json({ ok: false, error: "Auto-Demo is disabled. Create Demo accounts manually." }, 410, req);
       }
       if (action === "admin_otp_email_status") {
         const { providers, warnings } = resolveOtpProviderOrder(OTP_EMAIL_ENV);
@@ -2484,9 +2168,6 @@ serve(async (req: Request) => {
         return json({ ok: false, error: "Unauthorized" }, 401, req);
       }
       const shopSlug = String(claims.shop_id).trim().toLowerCase();
-      if (shopSlug === DEMO_SHOP_SLUG) {
-        return json({ ok: false, error: "ບັນຊີທົດລອງ (Demo) ບໍ່ຕ້ອງອັບເດດຂໍ້ມູນຄວາມປອດໄພ" }, 403, req);
-      }
       const email = normalizeEmail(String(body?.email || ""));
       if (!isValidEmail(email)) {
         return json({ ok: false, error: "ກະລຸນາໃສ່ອີເມວ Gmail ໃຫ້ຖືກຕ້ອງ" }, 400, req);
@@ -2566,9 +2247,6 @@ serve(async (req: Request) => {
         return json({ ok: false, error: "Unauthorized" }, 401, req);
       }
       const shopSlug = String(claims.shop_id).trim().toLowerCase();
-      if (shopSlug === DEMO_SHOP_SLUG) {
-        return json({ ok: false, error: "ບັນຊີທົດລອງ (Demo) ບໍ່ຕ້ອງອັບເດດຂໍ້ມູນຄວາມປອດໄພ" }, 403, req);
-      }
       const email = normalizeEmail(String(body?.email || ""));
       const otp = String(body?.otp || "").replace(/\D/g, "");
       if (!isValidEmail(email)) {
@@ -2633,9 +2311,6 @@ serve(async (req: Request) => {
         return json({ ok: false, error: "Unauthorized" }, 401, req);
       }
       const shopSlug = String(claims.shop_id).trim().toLowerCase();
-      if (shopSlug === DEMO_SHOP_SLUG) {
-        return json({ ok: false, error: "ບັນຊີທົດລອງ (Demo) ບໍ່ຕ້ອງອັບເດດຂໍ້ມູນຄວາມປອດໄພ" }, 403, req);
-      }
       const ownerName = String(body?.ownerName || "").trim().slice(0, 80);
       const requestedShopName = String(body?.shopName || "").trim().slice(0, 80);
       const email = normalizeEmail(String(body?.email || ""));

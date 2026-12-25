@@ -25,6 +25,7 @@ const eslintConfig = defineConfig([
     'out/**',
     'out-admin/**',
     'out-storefront/**',
+    'out-contact/**',
     'build/**',
     'next-env.d.ts',
     'supabase/functions/**',

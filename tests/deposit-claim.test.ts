@@ -161,6 +161,26 @@ describe('Customer deposit claim notes tag & approval math', () => {
       slipUrl: '',
     });
     assert.equal(optionalEmpty.valid, true);
+
+    // Enforces minimum deposit and full-transfer amounts when carrier rule requires it
+    const belowDeposit = validateCustomerDepositInput({
+      mandatory: true,
+      amount: 10000,
+      slipUrl: 'https://pub-1888cf4e11cb486781c3f90e3a3f38a3.r2.dev/slip.jpg',
+      minAmount: 20000,
+      paymentMode: 'deposit',
+    });
+    assert.equal(belowDeposit.valid, false);
+    assert.equal(belowDeposit.reason, 'below_minimum');
+
+    const meetsFull = validateCustomerDepositInput({
+      mandatory: true,
+      amount: 100000,
+      slipUrl: 'https://pub-1888cf4e11cb486781c3f90e3a3f38a3.r2.dev/slip.jpg',
+      minAmount: 100000,
+      paymentMode: 'full',
+    });
+    assert.equal(meetsFull.valid, true);
   });
 
   it('deducts locked deposit claim cleanly from remaining COD without going negative', () => {

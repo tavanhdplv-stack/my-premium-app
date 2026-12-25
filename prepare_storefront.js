@@ -5,8 +5,9 @@ const crypto = require('crypto');
 const outDir = path.join(__dirname, 'out');
 const storefrontTargetDir = path.join(__dirname, 'out-storefront');
 const adminTargetDir = path.join(__dirname, 'out-admin');
+const contactTargetDir = path.join(__dirname, 'out-contact');
 
-console.log('Preparing deployment directories (out-storefront & out-admin)...');
+console.log('Preparing deployment directories (out-storefront, out-admin & out-contact)...');
 
 function setupShopManagerDirectory(targetDir) {
   const shopManagerHtml = path.join(targetDir, 'shop-manager.html');
@@ -61,6 +62,17 @@ function setupShopManagerDirectory(targetDir) {
     }
     fs.copyFileSync(stockHtml, path.join(stockDir, 'index.html'));
     console.log(`✓ Copied stock.html to ${path.relative(__dirname, stockDir)}/index.html`);
+  }
+
+  // Also setup public per-shop Contact Link directory (/contact & /contact/<shopSlug>)
+  const contactHtml = path.join(targetDir, 'contact.html');
+  const contactDir = path.join(targetDir, 'contact');
+  if (fs.existsSync(contactHtml)) {
+    if (!fs.existsSync(contactDir)) {
+      fs.mkdirSync(contactDir, { recursive: true });
+    }
+    fs.copyFileSync(contactHtml, path.join(contactDir, 'index.html'));
+    console.log(`✓ Copied contact.html to ${path.relative(__dirname, contactDir)}/index.html`);
   }
 
   // Also setup single-use shop invite registration directory (admin target only)
@@ -149,6 +161,41 @@ fs.cpSync(outDir, adminTargetDir, { recursive: true, force: true, filter: safeFi
 setupShopManagerDirectory(adminTargetDir);
 console.log('✓ Successfully created clean out-admin for admin deployment');
 
+// 2.2 Prepare out-contact (dedicated short Contact Link site: https://contact-la.pages.dev/<shopSlug>)
+cleanTargetDir(contactTargetDir);
+fs.cpSync(outDir, contactTargetDir, { recursive: true, force: true, filter: safeFilter });
+const contactPageHtml = path.join(outDir, 'contact.html');
+if (fs.existsSync(contactPageHtml)) {
+  fs.copyFileSync(contactPageHtml, path.join(contactTargetDir, 'index.html'));
+  console.log('✓ Successfully set contact.html as index.html in out-contact');
+}
+for (const unusedArtifact of [
+  'orders.html',
+  'orders.txt',
+  'shop-manager.html',
+  'shop-manager.txt',
+  'register.html',
+  'register.txt',
+  'agent.html',
+  'agent.txt',
+  'shipping.html',
+  'shipping.txt',
+  'order-items.html',
+  'order-items.txt',
+  'storefront.html',
+  'storefront.txt',
+  'stock.html',
+  'stock.txt',
+]) {
+  const p = path.join(contactTargetDir, unusedArtifact);
+  if (fs.existsSync(p)) fs.unlinkSync(p);
+}
+for (const unusedDir of ['shop-manager', 'orders', 'register', 'agent', 'shipping', 'order-items', 'storefront', 'stock']) {
+  const d = path.join(contactTargetDir, unusedDir);
+  if (fs.existsSync(d)) fs.rmSync(d, { recursive: true, force: true });
+}
+console.log('✓ Successfully created clean out-contact for Contact Link deployment');
+
 // 2.5 Sync version.txt across public/out/out-admin/out-storefront with exact EMBEDDED_BUILD_ID in index.html
 function syncVersionTxtFromEmbeddedBuildId() {
   const adminIndexPath = path.join(adminTargetDir, 'index.html');
@@ -165,12 +212,13 @@ function syncVersionTxtFromEmbeddedBuildId() {
     path.join(outDir, 'version.txt'),
     path.join(adminTargetDir, 'version.txt'),
     path.join(storefrontTargetDir, 'version.txt'),
+    path.join(contactTargetDir, 'version.txt'),
   ]) {
     if (fs.existsSync(path.dirname(targetFile))) {
       fs.writeFileSync(targetFile, embeddedBuildId, 'utf8');
     }
   }
-  console.log(`✓ Synced version.txt to exact EMBEDDED_BUILD_ID (${embeddedBuildId}) across admin & storefront`);
+  console.log(`✓ Synced version.txt to exact EMBEDDED_BUILD_ID (${embeddedBuildId}) across admin, storefront & contact`);
 }
 
 syncVersionTxtFromEmbeddedBuildId();
@@ -206,7 +254,7 @@ function collectInlineScriptHashes(rootDir) {
 function buildStrictCsp(scriptHashes, target) {
   const scriptSrc = ["'self'", ...scriptHashes].join(' ');
   const connectSrc =
-    target === 'storefront'
+    target === 'storefront' || target === 'contact'
       ? "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.workers.dev wss://*.workers.dev https://*.r2.dev"
       : "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.workers.dev wss://*.workers.dev https://*.r2.dev https://graph.facebook.com https://*.facebook.com https://open.tiktokapis.com";
   return [
@@ -253,15 +301,23 @@ function writeCloudflarePagesFiles(target, dir, strictCsp) {
   fs.writeFileSync(path.join(dir, '_headers'), headersLines.join('\n'), 'utf8');
 
   // Cloudflare Pages _worker.js (Advanced Mode) for true HTTP 200 internal rewrites on
-  // short links (/s/<code>, /i/<code>, /r/<code>) while preserving strict security/CSP headers.
+  // short links (/s/<code>, /i/<code>, /r/<code>, /contact/<shop>, /c/<shop>) while preserving strict security/CSP headers.
   const workerRoutes =
-    target === 'admin'
+    target === 'contact'
+      ? `    if (/^\\/(?:(?:contact|c)\\/)?[0-9a-zA-Z_-]+\\/?$/.test(p) && !p.startsWith('/_next/')) {
+      res = await env.ASSETS.fetch(new Request(new URL('/', url), request));
+    } else {
+      res = await env.ASSETS.fetch(request);
+    }`
+      : target === 'admin'
       ? `    if (/^\\/s\\/[0-9a-zA-Z_-]+\\/?$/.test(p)) {
       res = await env.ASSETS.fetch(new Request(new URL('/shipping', url), request));
     } else if (/^\\/i\\/[0-9a-zA-Z_-]+\\/?$/.test(p)) {
       res = await env.ASSETS.fetch(new Request(new URL('/order-items', url), request));
     } else if (/^\\/r\\/[0-9a-zA-Z_-]+\\/?$/.test(p)) {
       res = await env.ASSETS.fetch(new Request(new URL('/register', url), request));
+    } else if (/^\\/(?:contact|c)\\/[0-9a-zA-Z_-]+\\/?$/.test(p)) {
+      res = await env.ASSETS.fetch(new Request(new URL('/contact', url), request));
     } else {
       res = await env.ASSETS.fetch(request);
     }`
@@ -269,6 +325,8 @@ function writeCloudflarePagesFiles(target, dir, strictCsp) {
       res = await env.ASSETS.fetch(new Request(new URL('/shipping', url), request));
     } else if (/^\\/i\\/[0-9a-zA-Z_-]+\\/?$/.test(p)) {
       res = await env.ASSETS.fetch(new Request(new URL('/order-items', url), request));
+    } else if (/^\\/(?:contact|c)\\/[0-9a-zA-Z_-]+\\/?$/.test(p)) {
+      res = await env.ASSETS.fetch(new Request(new URL('/contact', url), request));
     } else {
       res = await env.ASSETS.fetch(request);
     }`;
@@ -324,6 +382,7 @@ function syncStrictCspAndPagesConfig() {
   const targetDirs = {
     admin: adminTargetDir,
     storefront: storefrontTargetDir,
+    contact: contactTargetDir,
   };
   const cspByTarget = {};
 

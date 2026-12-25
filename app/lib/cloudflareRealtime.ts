@@ -25,7 +25,8 @@ type RealtimeListener = (event: CloudflareRealtimeEvent) => void;
 const USE_CF_REALTIME = getCloudflareMigrationFlags().realtime;
 const CF_WS_URL = getCloudflareRealtimeWsUrl();
 const HEARTBEAT_MS = 25_000;
-const MAX_RECONNECT_MS = 15_000;
+const MAX_RECONNECT_MS = 30_000;
+const MAX_CONSECUTIVE_FAILURES = 8;
 
 let activeSocket: WebSocket | null = null;
 let activeToken: string | null = null;
@@ -33,8 +34,30 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectAttempt = 0;
 let manualClosed = false;
+let lifecycleListenersBound = false;
 
 const listeners = new Map<symbol, { tables: Set<string> | null; fn: RealtimeListener }>();
+
+export function isRealtimeJwtExpired(token: string | null): boolean {
+  if (!token) return true;
+  const parts = token.split('.');
+  if (parts.length !== 3) return true;
+  try {
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const json =
+      typeof atob === 'function'
+        ? atob(padded)
+        : Buffer.from(padded, 'base64').toString('utf8');
+    const payload = JSON.parse(json) as { exp?: unknown };
+    if (typeof payload?.exp === 'number' && Number.isFinite(payload.exp)) {
+      return payload.exp * 1000 <= Date.now();
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 function clearTimers() {
   if (heartbeatTimer) {
@@ -59,22 +82,70 @@ export function disconnectCloudflareRealtime(): void {
   }
 }
 
+function bindLifecycleListeners() {
+  if (lifecycleListenersBound || typeof window === 'undefined') return;
+  lifecycleListenersBound = true;
+
+  const tryResume = () => {
+    if (manualClosed) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const latestToken = getActiveSessionJwt() || activeToken;
+    if (!latestToken || isRealtimeJwtExpired(latestToken)) {
+      disconnectCloudflareRealtime();
+      return;
+    }
+    if (!activeSocket || activeSocket.readyState >= WebSocket.CLOSING) {
+      activeToken = latestToken;
+      reconnectAttempt = 0;
+      openSocket(latestToken);
+    }
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        tryResume();
+      }
+    });
+  }
+  window.addEventListener('online', tryResume);
+}
+
 function scheduleReconnect() {
   if (manualClosed || !activeToken || typeof window === 'undefined') return;
   if (reconnectTimer) return;
-  const delay = Math.min(MAX_RECONNECT_MS, 1000 * Math.pow(2, Math.min(4, reconnectAttempt)));
+  // Never loop reconnects if JWT expired or too many consecutive failures while offline/hidden
+  const currentToken = getActiveSessionJwt() || activeToken;
+  if (!currentToken || isRealtimeJwtExpired(currentToken)) {
+    disconnectCloudflareRealtime();
+    return;
+  }
+  if (reconnectAttempt >= MAX_CONSECUTIVE_FAILURES) {
+    // Pause background retries; visibilitychange / online will resume automatically
+    return;
+  }
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    return;
+  }
+  const baseDelay = Math.min(MAX_RECONNECT_MS, 1000 * Math.pow(2, Math.min(5, reconnectAttempt)));
+  // Add +/-25% jitter to avoid thundering-herd reconnect spikes
+  const jitter = baseDelay * (0.75 + Math.random() * 0.5);
+  const delay = Math.round(Math.min(MAX_RECONNECT_MS, jitter));
   reconnectAttempt += 1;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
-    if (activeToken && !manualClosed) {
-      openSocket(activeToken);
+    const freshToken = getActiveSessionJwt() || activeToken;
+    if (freshToken && !manualClosed && !isRealtimeJwtExpired(freshToken)) {
+      activeToken = freshToken;
+      openSocket(freshToken);
     }
   }, delay);
 }
 
 function openSocket(token: string) {
   if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return;
-  if (!CF_WS_URL || !token) return;
+  if (!CF_WS_URL || !token || isRealtimeJwtExpired(token)) return;
+  bindLifecycleListeners();
 
   clearTimers();
   if (activeSocket) {
@@ -94,6 +165,10 @@ function openSocket(token: string) {
       clearTimers();
       heartbeatTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
+          if (isRealtimeJwtExpired(activeToken)) {
+            disconnectCloudflareRealtime();
+            return;
+          }
           try {
             ws.send('ping');
           } catch {}
@@ -120,10 +195,14 @@ function openSocket(token: string) {
       } catch {}
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (activeSocket === ws) {
         activeSocket = null;
         clearTimers();
+        if (ev?.code === 4001 || ev?.code === 4003 || isRealtimeJwtExpired(activeToken)) {
+          disconnectCloudflareRealtime();
+          return;
+        }
         scheduleReconnect();
       }
     };

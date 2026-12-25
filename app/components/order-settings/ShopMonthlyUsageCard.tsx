@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, TrendingUp, Loader2, Crown, Sparkles, ExternalLink } from 'lucide-react';
+import { Calendar, TrendingUp, Loader2, Crown, Sparkles, ExternalLink, ChevronRight } from 'lucide-react';
 import { fetchShopMonthlyOrderStats, getShopQuotaConfig } from '@/app/lib/authUtils';
 import {
   buildDailySeries,
@@ -27,6 +27,7 @@ interface ShopMonthlyUsageCardProps {
   isPrimary?: boolean;
   compact?: boolean;
   showUpgradeCard?: boolean;
+  onOpenPackagesPage?: () => void;
 }
 
 export function ShopMonthlyUsageCard({
@@ -36,6 +37,7 @@ export function ShopMonthlyUsageCard({
   monthlyPriceLak,
   isPrimary = false,
   showUpgradeCard = false,
+  onOpenPackagesPage,
 }: ShopMonthlyUsageCardProps) {
   const [loadedSlug, setLoadedSlug] = useState<string>('');
   const [todayOrders, setTodayOrders] = useState(0);
@@ -323,9 +325,43 @@ export function ShopMonthlyUsageCard({
         )}
       </div>
 
-      {/* Upgrade Package Section + WhatsApp Contact Admin */}
+      {/* Upgrade Package Section — Dedicated Page CTA when onOpenPackagesPage is provided */}
       {showUpgradeCard && !isPrimary && (
         <div className="pt-2 border-t border-slate-100 dark:border-white/[0.06]">
+          {onOpenPackagesPage ? (
+            <button
+              type="button"
+              onClick={onOpenPackagesPage}
+              className="w-full text-left rounded-2xl bg-gradient-to-r from-emerald-50/95 via-teal-50/85 to-cyan-50/75 dark:from-emerald-950/35 dark:via-teal-950/25 dark:to-slate-900/70 hover:brightness-[0.99] border border-emerald-200/85 dark:border-emerald-500/30 p-3.5 flex items-center justify-between gap-3 transition-all cursor-pointer active:scale-[0.99] group shadow-2xs"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-sm shadow-emerald-500/25 shrink-0">
+                  <Crown className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <h4 className="text-[14px] font-black text-slate-900 dark:text-white leading-tight truncate">
+                      ອັບເກຣດແພັກເກດ
+                    </h4>
+                    <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 font-medium leading-snug mt-0.5 truncate">
+                    ເບິ່ງແພັກເກດທັງໝົດ, ລາຄາ &amp; ກົດລະບຽບການໃຊ້ງານ
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!quota.isUnlimited && (
+                  <span className="px-2 py-0.5 rounded-full bg-white/90 dark:bg-slate-900/80 border border-emerald-200/80 dark:border-emerald-500/30 text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                    {quota.limit}
+                  </span>
+                )}
+                <span className="w-7 h-7 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-xs group-hover:translate-x-0.5 transition-transform">
+                  <ChevronRight className="w-4 h-4 stroke-[2.6]" />
+                </span>
+              </div>
+            </button>
+          ) : (
           <div className="rounded-2xl bg-gradient-to-br from-emerald-50/95 via-teal-50/75 to-cyan-50/60 dark:from-emerald-950/35 dark:via-teal-950/25 dark:to-slate-900/70 border border-emerald-200/80 dark:border-emerald-500/25 p-3.5 space-y-3">
             <div className="flex items-start justify-between gap-2.5">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -395,6 +431,7 @@ export function ShopMonthlyUsageCard({
               <ExternalLink className="w-3.5 h-3.5 opacity-80 shrink-0" />
             </a>
           </div>
+          )}
         </div>
       )}
     </div>

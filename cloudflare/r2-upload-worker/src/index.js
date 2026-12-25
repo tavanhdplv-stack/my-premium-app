@@ -790,6 +790,33 @@ export default {
         const payloadBytes = Number(row?.payload_bytes || 0);
         const estimatedBytes = payloadBytes + totalOrders * 256;
 
+        // Also include live `preorder-core` D1 stats so StorageUsage shows actual Cloudflare D1 usage
+        let coreOrderCount = 0;
+        let coreDbBytes = 0;
+        if (env.CORE_DB) {
+          try {
+            const isPrimary = auth.claims.app_role === 'primary_admin' && shopId === 'namfon';
+            const orderRow =
+              shopId === 'namfon'
+                ? await env.CORE_DB.prepare(
+                    "SELECT COUNT(*) AS cnt FROM orders WHERE shop_id IN ('namfon', '2055796816', '02055796816', '') OR shop_id IS NULL"
+                  ).first()
+                : await env.CORE_DB.prepare('SELECT COUNT(*) AS cnt FROM orders WHERE shop_id = ?')
+                    .bind(shopId)
+                    .first();
+            coreOrderCount = Number(orderRow?.cnt || 0);
+            if (isPrimary) {
+              const sizeRow = await env.CORE_DB.prepare(
+                'SELECT (SELECT page_count FROM pragma_page_count()) * (SELECT page_size FROM pragma_page_size()) AS db_bytes'
+              ).first();
+              coreDbBytes = Number(sizeRow?.db_bytes || 0);
+            }
+            if (!coreDbBytes && coreOrderCount > 0) {
+              coreDbBytes = coreOrderCount * 2048;
+            }
+          } catch {}
+        }
+
         return jsonResponse(
           {
             ok: true,
@@ -797,6 +824,8 @@ export default {
             totalOrders,
             payloadBytes,
             estimatedBytes,
+            coreOrderCount,
+            coreDbBytes,
             oldestOrderDate: row?.oldest_order_date || null,
             newestOrderDate: row?.newest_order_date || null,
             lastArchivedAt: row?.last_archived_at || null,
@@ -1148,19 +1177,25 @@ export default {
 
     // ── Phase 5: Cloudflare Durable Objects WebSocket Realtime (per-shop room) ──
     if (request.method === 'GET' && url.pathname === '/realtime/ws') {
-      const origin = request.headers.get('Origin') || '';
-      if (origin) {
-        const originErr = checkAllowedOrigin(request, env, corsHeaders);
-        if (originErr) return originErr;
-      }
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
       if (!env.SHOP_REALTIME) {
         return jsonResponse({ ok: false, error: 'Realtime Durable Object not configured' }, 503, corsHeaders);
       }
 
-      // Support JWT via:
-      // 1) Sec-WebSocket-Protocol: preorder-rt, bearer.<jwt> (recommended — never appears in URL/proxy logs!)
+      const rl = checkRateLimit(request, 'realtime_ws_ip', 30, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      // Accept JWT ONLY via:
+      // 1) Sec-WebSocket-Protocol: preorder-rt, bearer.<jwt> (never appears in URL/proxy logs)
       // 2) Authorization: Bearer <jwt>
-      // 3) Legacy `?token=<jwt>` query param
       const rawProtos = (request.headers.get('Sec-WebSocket-Protocol') || '')
         .split(',')
         .map((s) => s.trim())
@@ -1168,14 +1203,12 @@ export default {
       const protoBearer = rawProtos.find((p) => p.startsWith('bearer.'));
       const protoToken = protoBearer ? protoBearer.slice('bearer.'.length).trim() : '';
       const selectedProto = rawProtos.includes('preorder-rt') ? 'preorder-rt' : '';
-      const queryToken = (url.searchParams.get('token') || '').trim();
-      const extractedToken = protoToken || queryToken;
 
-      const authReq = extractedToken
+      const authReq = protoToken
         ? new Request(request.url, {
             headers: {
               ...Object.fromEntries(request.headers.entries()),
-              Authorization: `Bearer ${extractedToken}`,
+              Authorization: `Bearer ${protoToken}`,
             },
           })
         : request;
@@ -1195,6 +1228,9 @@ export default {
       const forwardHeaders = new Headers(request.headers);
       forwardHeaders.set('X-Room-Shop-Id', auth.claims.shop_id);
       forwardHeaders.set('X-Room-Role', auth.claims.app_role || 'shop_owner');
+      if (typeof auth.claims.exp === 'number' && Number.isFinite(auth.claims.exp)) {
+        forwardHeaders.set('X-Room-Exp', String(auth.claims.exp));
+      }
       if (selectedProto) {
         forwardHeaders.set('X-Room-Selected-Protocol', selectedProto);
       }

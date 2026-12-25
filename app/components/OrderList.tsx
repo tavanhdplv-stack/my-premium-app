@@ -49,7 +49,17 @@ import {
   saveStoredArrivedNotifyTemplates,
   normalizeArrivedNotifyTemplates,
 } from '@/app/lib/notifyUtils';
-import { CLOSED_ORDER_STATUSES, getCustomerOrderItemsLink, getCustomerShippingLink, isOrderCustomerItemsAllowed, setOrderCustomerItemsAllowedInNotes } from '@/app/lib/orderLinkUtils';
+import {
+  CLOSED_ORDER_STATUSES,
+  getCustomerOrderItemsLink,
+  getCustomerShippingLink,
+  getStoredShippingLinkLabel,
+  getStoredWaShippingFooter,
+  saveStoredShippingLinkLabel,
+  saveStoredWaShippingFooter,
+  isOrderCustomerItemsAllowed,
+  setOrderCustomerItemsAllowedInNotes,
+} from '@/app/lib/orderLinkUtils';
 import { parseOrderAgentMeta } from '@/app/lib/agentUtils';
 import { parseOrderDiscount, computeDiscountAmount, getDiscountLabel } from '@/app/lib/discountUtils';
 import {
@@ -65,7 +75,7 @@ import {
   parseAmountSearchQuery,
   type OrderAmountMatch,
 } from '@/app/lib/orderAmountSearch';
-import { TransportPhones, getLocalTransportPhones, saveLocalTransportPhones, resolveSenderPhoneForTransport } from '@/app/lib/transportPhones';
+import { TransportPhones, getLocalTransportPhones, saveLocalTransportPhones, sanitizeTransportPhones, resolveSenderPhoneForTransport } from '@/app/lib/transportPhones';
 const OrderBatchCostModal = dynamic(
   () => import('./OrderBatchCostModal').then((m) => m.OrderBatchCostModal),
   { ssr: false }
@@ -155,6 +165,7 @@ import {
 } from '@/app/lib/orderToStock';
 import { InlineCostInput, InlineTotalSalesCell, QuickPriceModal } from './order-list/PriceControls';
 const OrderActionModal = dynamic(() => import('./order-list/OrderActionModal').then((m) => m.OrderActionModal), { ssr: false });
+const ArrivedNotifyModal = dynamic(() => import('./order-list/ArrivedNotifyModal').then((m) => m.ArrivedNotifyModal), { ssr: false });
 const SplitOrderModal = dynamic(() => import('./order-list/SplitOrderModal').then((m) => m.SplitOrderModal), { ssr: false });
 import { canSplitOrder, type SplitOrderPlan } from '@/app/lib/splitOrder';
 import { buildMergeOrderPlan } from '@/app/lib/mergeOrder';
@@ -341,6 +352,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
   const [cancelKeepDeposit, setCancelKeepDeposit] = useState(true);
   const [cancellingOrder, setCancellingOrder] = useState(false);
   const [splitModalOrderId, setSplitModalOrderId] = useState<string | null>(null);
+  const [arrivedNotifyOrderId, setArrivedNotifyOrderId] = useState<string | null>(null);
   const splitInFlightRef = useRef<Set<string>>(new Set());
   const recentSplitIdsRef = useRef<Set<string>>(new Set());
 
@@ -385,7 +397,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         id: Date.now() + Math.random(),
         msg,
         type: 'success',
-        durationMs: 2200,
+        durationMs: 1600,
       });
     },
     []
@@ -645,9 +657,12 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         detail: { type: 'status_update', oldStatus: order.status, newStatus: newMainStatus, source: 'order_list' }
       }));
       if (movedCancelledItemToStock) {
-        setToast({ msg: '📦 ນຳສິນຄ້າເຂົ້າສະຕັອກ ແລະ ລຶບອອກຈາກອໍເດີສຳເລັດ', type: 'success' });
+        setToast({ msg: 'ຍ້າຍເຂົ້າສະຕັອກແລ້ວ', type: 'success' });
       } else {
-        showUndoToast('ອັບເດດສະຖານະສິນຄ້າສຳເລັດ', [undoSnapshot]);
+        showUndoToast(newStatus, [undoSnapshot]);
+      }
+      if (newStatus === 'ເຄື່ອງມາຮອດແລ້ວ' || newStatus === 'ຂອງມາຮອດແລ້ວ') {
+        setArrivedNotifyOrderId(orderId);
       }
     } catch (err) {
       if (process.env.NODE_ENV !== 'production') console.error(err);
@@ -776,6 +791,12 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
   const [arrivedNotifyTemplates, setArrivedNotifyTemplates] = useState<string[]>(() =>
     getStoredArrivedNotifyTemplates()
   );
+  const [waShippingFooter, setWaShippingFooter] = useState<string>(() =>
+    getStoredWaShippingFooter()
+  );
+  const [shippingLinkLabel, setShippingLinkLabel] = useState<string>(() =>
+    getStoredShippingLinkLabel()
+  );
 
   const handleCopyCustomerName = (e: React.MouseEvent, id: string, name: string) => {
     e.stopPropagation();
@@ -863,6 +884,8 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
       setShopPhone(phone);
       setTransportPhones(getLocalTransportPhones(localSlug));
       setArrivedNotifyTemplates(getStoredArrivedNotifyTemplates(localSlug));
+      setWaShippingFooter(getStoredWaShippingFooter(localSlug));
+      setShippingLinkLabel(getStoredShippingLinkLabel(localSlug));
       setOverdueThresholds(getOverdueThresholds(currentUser?.shopSlug || getCurrentShopSlug()));
 
       const settingKey = isNamfon ? '___SYSTEM_SETTINGS___' : `___SYSTEM_SETTINGS_${localSlug}___`;
@@ -876,10 +899,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
             try {
               const obj = JSON.parse(data.content);
               if (obj?.transportPhones && typeof obj.transportPhones === 'object') {
-                const loaded: TransportPhones = {
-                  anousith: typeof obj.transportPhones.anousith === 'string' ? obj.transportPhones.anousith.trim() : '',
-                  hal: typeof obj.transportPhones.hal === 'string' ? obj.transportPhones.hal.trim() : '',
-                };
+                const loaded: TransportPhones = sanitizeTransportPhones(obj.transportPhones);
                 setTransportPhones(loaded);
                 saveLocalTransportPhones(loaded, localSlug);
               }
@@ -887,6 +907,16 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
                 const loadedArrived = normalizeArrivedNotifyTemplates(obj.arrivedNotifyTemplates);
                 setArrivedNotifyTemplates(loadedArrived);
                 saveStoredArrivedNotifyTemplates(loadedArrived, localSlug);
+              }
+              if (typeof obj?.waShippingFooter === 'string') {
+                const loadedFooter = obj.waShippingFooter.trim().slice(0, 500);
+                setWaShippingFooter(loadedFooter);
+                saveStoredWaShippingFooter(loadedFooter, localSlug);
+              }
+              if (typeof obj?.shippingLinkLabel === 'string') {
+                const loadedLabel = obj.shippingLinkLabel.trim().slice(0, 200);
+                setShippingLinkLabel(loadedLabel);
+                saveStoredShippingLinkLabel(loadedLabel, localSlug);
               }
             } catch {}
           }
@@ -1754,7 +1784,10 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
       window.dispatchEvent(new CustomEvent('local_order_updated', {
         detail: { type: 'status_update', oldStatus: order.status, newStatus, source: 'order_list' }
       }));
-      showUndoToast(customSuccessMsg || `ປ່ຽນສະຖານະເປັນ "${newStatus}" ສຳເລັດ`, [undoSnapshot]);
+      showUndoToast(customSuccessMsg || newStatus, [undoSnapshot]);
+      if (newStatus === 'ເຄື່ອງມາຮອດແລ້ວ' || newStatus === 'ຂອງມາຮອດແລ້ວ') {
+        setArrivedNotifyOrderId(orderId);
+      }
     } catch (err) {
       if (process.env.NODE_ENV !== 'production') console.error('updateStatus error:', err);
       recentLocalPatchesRef.current.delete(orderId);
@@ -2189,6 +2222,9 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
           })
         );
         showUndoToast(successMsg, [undoSnapshot]);
+        if (targetStatus === 'ເຄື່ອງມາຮອດແລ້ວ' || targetStatus === 'ຂອງມາຮອດແລ້ວ') {
+          setArrivedNotifyOrderId(orderId);
+        }
       } catch (err) {
         if (process.env.NODE_ENV !== 'production') console.error('quickTransitionItemStatus error:', err);
         recentLocalPatchesRef.current.delete(orderId);
@@ -2212,7 +2248,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         itemIdx,
         'ຮັບອໍເດີແລ້ວ',
         'ສັ່ງເຄື່ອງແລ້ວ',
-        '🛒 ປ່ຽນເປັນ "ສັ່ງເຄື່ອງແລ້ວ" ສຳເລັດ!'
+        'ສັ່ງເຄື່ອງແລ້ວ'
       ),
     [quickTransitionItemStatus]
   );
@@ -2224,7 +2260,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         itemIdx,
         'ສັ່ງເຄື່ອງແລ້ວ',
         'ເຄື່ອງມາຮອດແລ້ວ',
-        '📥 ປ່ຽນເປັນ "ເຄື່ອງມາຮອດແລ້ວ" ສຳເລັດ!'
+        'ເຄື່ອງມາຮອດແລ້ວ'
       ),
     [quickTransitionItemStatus]
   );
@@ -2236,7 +2272,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         itemIdx,
         'ເຄື່ອງມາຮອດແລ້ວ',
         'ກຽມສົ່ງເຄື່ອງ',
-        '📦 ປ່ຽນເປັນ "ກຽມສົ່ງເຄື່ອງ" ສຳເລັດ!'
+        'ກຽມສົ່ງເຄື່ອງ'
       ),
     [quickTransitionItemStatus]
   );
@@ -2248,7 +2284,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         itemIdx,
         'ກຽມສົ່ງເຄື່ອງ',
         'ສົ່ງເຄື່ອງແລ້ວ',
-        '🚚 ປ່ຽນເປັນ "ສົ່ງເຄື່ອງແລ້ວ" ສຳເລັດ!'
+        'ສົ່ງເຄື່ອງແລ້ວ'
       ),
     [quickTransitionItemStatus]
   );
@@ -2260,7 +2296,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         itemIdx,
         'ສົ່ງເຄື່ອງແລ້ວ',
         'ສົ່ງບິນແລ້ວ',
-        '📄 ປ່ຽນເປັນ "ສົ່ງບິນແລ້ວ" ສຳເລັດ!'
+        'ສົ່ງບິນແລ້ວ'
       ),
     [quickTransitionItemStatus]
   );
@@ -2272,9 +2308,65 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         itemIdx,
         'ແຈ້ງລູກຄ້າແລ້ວ',
         'ໄດ້ຮັບເງິນແລ້ວ',
-        '💰 ປ່ຽນເປັນ "ໄດ້ຮັບເງິນແລ້ວ" ສຳເລັດ!'
+        'ໄດ້ຮັບເງິນແລ້ວ'
       ),
     [quickTransitionItemStatus]
+  );
+
+  const handleSaveShippingLinkMessages = useCallback(
+    async ({ linkLabel, footerText }: { linkLabel?: string; footerText?: string }) => {
+      const localSlug = (currentUser?.shopSlug || getCurrentShopSlug() || 'namfon').trim().toLowerCase();
+      const isNamfon = localSlug === 'namfon' || localSlug === '2055796816' || localSlug === '02055796816';
+      const nextPatch: Record<string, string> = {};
+      if (linkLabel !== undefined) {
+        const cleanLabel = String(linkLabel || '').trim().slice(0, 200);
+        setShippingLinkLabel(cleanLabel);
+        saveStoredShippingLinkLabel(cleanLabel, localSlug);
+        nextPatch.shippingLinkLabel = cleanLabel;
+      }
+      if (footerText !== undefined) {
+        const cleanFooter = String(footerText || '').trim().slice(0, 500);
+        setWaShippingFooter(cleanFooter);
+        saveStoredWaShippingFooter(cleanFooter, localSlug);
+        nextPatch.waShippingFooter = cleanFooter;
+      }
+
+      try {
+        const settingKey = isNamfon ? '___SYSTEM_SETTINGS___' : `___SYSTEM_SETTINGS_${localSlug}___`;
+        const { data: existing } = await supabase
+          .from('notes')
+          .select('id, content')
+          .eq('title', settingKey)
+          .maybeSingle();
+        let existingObj: Record<string, unknown> = {};
+        if (existing?.content) {
+          try {
+            const parsed = JSON.parse(existing.content);
+            if (parsed && typeof parsed === 'object') existingObj = parsed as Record<string, unknown>;
+          } catch {}
+        }
+        const merged = {
+          ...existingObj,
+          ...nextPatch,
+          updatedAt: new Date().toISOString(),
+        };
+        if (existing?.id) {
+          await supabase.from('notes').update({ content: JSON.stringify(merged) }).eq('id', existing.id);
+        } else {
+          await supabase.from('notes').insert([{ title: settingKey, content: JSON.stringify(merged), shop_id: isNamfon ? 'namfon' : localSlug }]);
+        }
+      } catch (err) {
+        if (process.env.NODE_ENV !== 'production') console.error('Failed to sync shipping link messages:', err);
+      }
+    },
+    [currentUser?.shopSlug]
+  );
+
+  const handleSaveWaShippingFooter = useCallback(
+    async (nextFooterRaw: string) => {
+      await handleSaveShippingLinkMessages({ footerText: nextFooterRaw });
+    },
+    [handleSaveShippingLinkMessages]
   );
 
   const handleQuickArrivedNotify = useCallback(
@@ -2904,13 +2996,14 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         const succeededSnapshots = undoSnapshots.filter((s) => succeededMap.has(s.orderId));
         if (succeededSnapshots.length > 0) {
           showUndoToast(
-            `✅ ອັບເດດສະຖານະ ${succeededMap.size} ອໍເດີເປັນ "${newStatus}" ສຳເລັດ!`,
+            `${newStatus} (${succeededMap.size})`,
             succeededSnapshots
           );
         } else {
           setToast({
-            msg: `✅ ອັບເດດສະຖານະ ${succeededMap.size} ອໍເດີເປັນ "${newStatus}" ສຳເລັດ!`,
+            msg: `${newStatus} (${succeededMap.size})`,
             type: 'success',
+            durationMs: 1600,
           });
         }
       } else {
@@ -6009,12 +6102,35 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
                 onSavePhones={handleQuickUpdatePhones}
                 onSaveDeposit={handleQuickUpdateDeposit}
                 canEditPhones={canEditAction}
+                waFooterText={waShippingFooter}
+                shippingLinkLabel={shippingLinkLabel}
+                onSaveLinkMessages={handleSaveShippingLinkMessages}
               />
             );
           })()}
           </>
         )}
       </motion.div>
+
+      {/* ══ Arrived Order Center Notification Modal (Quick WhatsApp Send) ══ */}
+      {arrivedNotifyOrderId && (() => {
+        const arrivedOrder = orders.find((o) => o.id === arrivedNotifyOrderId);
+        if (!arrivedOrder) return null;
+        const canEditArrived = canUserEditOrder(arrivedOrder, currentUser);
+        return (
+          <ArrivedNotifyModal
+            key={`arrived-${arrivedOrder.id}`}
+            order={arrivedOrder}
+            isOpen={true}
+            onClose={() => setArrivedNotifyOrderId(null)}
+            onSavePhones={handleQuickUpdatePhones}
+            canEditPhones={canEditArrived}
+            waFooterText={waShippingFooter}
+            shippingLinkLabel={shippingLinkLabel}
+            onSaveWaFooter={handleSaveWaShippingFooter}
+          />
+        );
+      })()}
 
       {/* ══ Split Order Modal (Outside nested portal/AnimatePresence so close always works cleanly) ══ */}
       {splitModalOrderId && (() => {

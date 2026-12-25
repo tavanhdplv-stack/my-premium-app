@@ -14,7 +14,17 @@ import {
   PlusCircle,
   Users,
 } from 'lucide-react';
-import { TransportPhones, getLocalTransportPhones, saveLocalTransportPhones } from '@/app/lib/transportPhones';
+import {
+  TransportPhones,
+  getLocalTransportPhones,
+  saveLocalTransportPhones,
+  sanitizeTransportPhones,
+} from '@/app/lib/transportPhones';
+import {
+  type ShopBankAccount,
+  resolveShopBankAccounts,
+  sanitizeBankAccounts,
+} from '@/app/lib/bankAccounts';
 import { uploadImageDirect, deleteImageByUrl } from '@/app/lib/uploadImage';
 import { useTheme } from '@/app/components/ThemeProvider';
 import { fetchStaffRoster } from '@/app/lib/staffUtils';
@@ -46,7 +56,12 @@ import {
 } from '@/app/lib/notifyUtils';
 import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
 import { getShopStorefrontUrl } from '@/app/lib/orderLinkUtils';
-import { getAdminBaseUrl } from '@/app/lib/siteUrls';
+import { getAdminBaseUrl, getShopContactUrl } from '@/app/lib/siteUrls';
+import {
+  DEFAULT_SHOP_CONTACT_LINKS,
+  type ShopContactLinks,
+  sanitizeShopContactLinks,
+} from '@/app/lib/contactLinks';
 import { estimateStorageFromOrderLimit } from '@/app/lib/monthlyPlanUtils';
 import { CategoryTab } from './orderSettingsUi';
 
@@ -86,7 +101,10 @@ export function useOrderSettingsState({
   const [bcelAccountName, setBcelAccountName] = useState('');
   const [bcelAccountNumber, setBcelAccountNumber] = useState('');
   const [bcelQrImage, setBcelQrImage] = useState('');
+  const [bankAccounts, setBankAccounts] = useState<ShopBankAccount[]>([]);
   const [shopNotice, setShopNotice] = useState('');
+  const [contactLinks, setContactLinks] = useState<ShopContactLinks>({ ...DEFAULT_SHOP_CONTACT_LINKS });
+  const [copiedContactLink, setCopiedContactLink] = useState(false);
   const [copiedSlugLink, setCopiedSlugLink] = useState(false);
   const [copiedAppLink, setCopiedAppLink] = useState(false);
   const [exchangeRate, setExchangeRate] = useState('750');
@@ -738,15 +756,26 @@ export function useOrderSettingsState({
           } catch {}
         }
 
+        const resolvedQr =
+          typeof settings.bcelQrImage === 'string' && !settings.bcelQrImage.includes('images.unsplash.com/photo-1595079672139')
+            ? settings.bcelQrImage
+            : '';
         if (settings.bcelAccountName !== undefined) {
           setBcelAccountName(String(settings.bcelAccountName || ''));
         }
         if (settings.bcelAccountNumber !== undefined) {
           setBcelAccountNumber(String(settings.bcelAccountNumber || ''));
         }
-        if (typeof settings.bcelQrImage === 'string' && !settings.bcelQrImage.includes('images.unsplash.com/photo-1595079672139')) {
-          setBcelQrImage(settings.bcelQrImage);
+        if (resolvedQr) {
+          setBcelQrImage(resolvedQr);
         }
+        const resolvedBanks = resolveShopBankAccounts({
+          bankAccounts: settings.bankAccounts,
+          bcelQrImage: resolvedQr,
+          bcelAccountName: settings.bcelAccountName,
+          bcelAccountNumber: settings.bcelAccountNumber,
+        });
+        setBankAccounts(resolvedBanks);
 
         // Order Conditions & Display Preferences (stored inside per-shop settings JSON)
         if (settings.exchangeRate !== undefined) {
@@ -839,18 +868,10 @@ export function useOrderSettingsState({
           setShopLogo(settings.shopLogo || '');
           if (typeof window !== 'undefined') localStorage.setItem('shopLogo', settings.shopLogo || '');
         }
-        const loadedTransportPhones: TransportPhones = {
-          anousith:
-            typeof settings.transportPhones?.anousith === 'string'
-              ? settings.transportPhones.anousith.trim()
-              : '',
-          hal:
-            typeof settings.transportPhones?.hal === 'string'
-              ? settings.transportPhones.hal.trim()
-              : '',
-        };
+        const loadedTransportPhones: TransportPhones = sanitizeTransportPhones(settings.transportPhones);
         setTransportPhones(loadedTransportPhones);
         saveLocalTransportPhones(loadedTransportPhones, loadedSlug);
+        setContactLinks(sanitizeShopContactLinks(settings.contactLinks));
         if (settings.shopSlug) {
           loadedSlug = settings.shopSlug;
           setShopSlug(settings.shopSlug);
@@ -1032,30 +1053,11 @@ export function useOrderSettingsState({
     setMessage({ type: '', text: '' });
     try {
       const cleanSlug = authenticatedShopSlug || 'namfon';
-      const isNamfon = cleanSlug === 'namfon' || cleanSlug === '2055796816';
-      const cleanPhones: TransportPhones = {
-        anousith: transportPhones.anousith.trim(),
-        hal: transportPhones.hal.trim(),
-      };
+      const cleanPhones = sanitizeTransportPhones(transportPhones);
       saveLocalTransportPhones(cleanPhones, cleanSlug);
-
-      const settingKey = isNamfon ? '___SYSTEM_SETTINGS___' : `___SYSTEM_SETTINGS_${cleanSlug}___`;
-      const { data: existingNote } = await supabase.from('notes').select('*').eq('title', settingKey).maybeSingle();
-      let settingsObj: Record<string, any> = {};
-      if (existingNote && existingNote.content) {
-        try {
-          settingsObj = JSON.parse(existingNote.content);
-        } catch {}
-      }
-      settingsObj.transportPhones = cleanPhones;
-
-      if (existingNote) {
-        await supabase.from('notes').update({ content: JSON.stringify(settingsObj) }).eq('id', existingNote.id);
-      } else {
-        await supabase.from('notes').insert([{ title: settingKey, content: JSON.stringify(settingsObj) }]);
-      }
+      await saveShopSystemSettingsPatch({ transportPhones: cleanPhones });
       setTransportPhones(cleanPhones);
-      showToast('success', 'ບັນທຶກເບີໂທບໍລິສັດຂົນສົ່ງສຳເລັດແລ້ວ! ✅');
+      showToast('success', 'ບັນທຶກບໍລິສັດຂົນສົ່ງ ແລະ ເບີຜູ້ຝາກສຳເລັດແລ້ວ! ✅');
     } catch (err: any) {
       showToast('error', `ເກີດຂໍ້ຜິດພາດ: ${err?.message || 'ກະລຸນາລອງໃໝ່'}`);
     } finally {
@@ -1109,33 +1111,33 @@ export function useOrderSettingsState({
         );
       }
       onAccountUpdated?.({ shopName });
-      const settingKey = isNamfon ? '___SYSTEM_SETTINGS___' : `___SYSTEM_SETTINGS_${cleanSlug}___`;
-      const { data: existingNote } = await supabase.from('notes').select('*').eq('title', settingKey).maybeSingle();
-      let settingsObj: Record<string, any> = {};
-      if (existingNote && existingNote.content) {
-        try {
-          settingsObj = JSON.parse(existingNote.content);
-        } catch {}
-      }
-      const cleanTransportPhones: TransportPhones = {
-        anousith: transportPhones.anousith.trim(),
-        hal: transportPhones.hal.trim(),
-      };
-      settingsObj.shopName = shopName;
-      settingsObj.shopPhone = shopPhone;
-      settingsObj.shopLogo = shopLogo;
-      settingsObj.shopSlug = cleanSlug;
-      settingsObj.transportPhones = cleanTransportPhones;
-      settingsObj.bcelAccountName = bcelAccountName.trim();
-      settingsObj.bcelAccountNumber = bcelAccountNumber.trim();
-      settingsObj.bcelQrImage = bcelQrImage.trim();
+      const cleanTransportPhones = sanitizeTransportPhones(transportPhones);
+      const cleanBankAccounts = sanitizeBankAccounts(bankAccounts);
+      const primaryBank = cleanBankAccounts[0];
+      const finalBcelName = primaryBank ? primaryBank.accountName : bcelAccountName.trim();
+      const finalBcelNumber = primaryBank ? primaryBank.accountNumber : bcelAccountNumber.trim();
+      const finalBcelQr = primaryBank ? primaryBank.qrImage : bcelQrImage.trim();
+
+      setBcelAccountName(finalBcelName);
+      setBcelAccountNumber(finalBcelNumber);
+      setBcelQrImage(finalBcelQr);
+      setBankAccounts(cleanBankAccounts);
       saveLocalTransportPhones(cleanTransportPhones, cleanSlug);
 
-      if (existingNote) {
-        await supabase.from('notes').update({ content: JSON.stringify(settingsObj) }).eq('id', existingNote.id);
-      } else {
-        await supabase.from('notes').insert([{ title: settingKey, content: JSON.stringify(settingsObj) }]);
-      }
+      const shopPatch = {
+        shopName,
+        shopPhone,
+        shopLogo,
+        shopSlug: cleanSlug,
+        transportPhones: cleanTransportPhones,
+        bcelAccountName: finalBcelName,
+        bcelAccountNumber: finalBcelNumber,
+        bcelQrImage: finalBcelQr,
+        bankAccounts: cleanBankAccounts,
+        updatedAt: new Date().toISOString(),
+      };
+
+      await saveShopSystemSettingsPatch(shopPatch);
 
       if (supabaseStorefront) {
         try {
@@ -1143,10 +1145,10 @@ export function useOrderSettingsState({
             shop_name: shopName,
             shop_phone: shopPhone,
             shop_notice: shopNotice || `🎉 ຍິນດີຕ້ອນຮັບສູ່ ${shopName}! ຈັດສົ່ງໄວທົ່ວປະເທດ`,
-            bcel_account_name: bcelAccountName,
-            bcel_account_number: bcelAccountNumber,
+            bcel_account_name: finalBcelName,
+            bcel_account_number: finalBcelNumber,
             bcel_qr_image:
-              bcelQrImage ||
+              finalBcelQr ||
               'https://images.unsplash.com/photo-1595079672139-bf120d939a31?auto=format&fit=crop&w=600&q=80',
             updated_at: new Date().toISOString(),
           };
@@ -1187,7 +1189,7 @@ export function useOrderSettingsState({
             }
             const mergedObj = {
               ...existingObj,
-              ...settingsObj,
+              ...shopPatch,
               notifyDelay:
                 existingObj.notifyDelay !== undefined ? existingObj.notifyDelay : parseInt(notifyDelay || '0', 10),
               maxNotifyRounds:
@@ -1228,43 +1230,79 @@ export function useOrderSettingsState({
       : [`___SYSTEM_SETTINGS_${cleanSlug}___`];
     const uniqueNoteTitles = Array.from(new Set(noteTitles));
 
+    let savedCount = 0;
+    let lastError: any = null;
     for (const t of uniqueNoteTitles) {
-      const { data: ex, error: fetchErr } = await supabase
-        .from('notes')
-        .select('*')
-        .eq('title', t)
-        .maybeSingle();
-      if (fetchErr) throw fetchErr;
-
-      let existingObj: Record<string, any> = {};
-      if (ex && ex.content) {
-        try {
-          existingObj = JSON.parse(ex.content) || {};
-        } catch {}
-      }
-
-      const mergedObj = {
-        ...existingObj,
-        shopName: existingObj.shopName || shopName,
-        shopPhone: existingObj.shopPhone || shopPhone,
-        shopLogo: existingObj.shopLogo || shopLogo,
-        shopSlug: existingObj.shopSlug || cleanSlug,
-        ...patch,
-        updatedAt: new Date().toISOString(),
-      };
-
-      if (ex) {
-        const { error: updErr } = await supabase
+      try {
+        const { data: ex, error: fetchErr } = await supabase
           .from('notes')
-          .update({ content: JSON.stringify(mergedObj) })
-          .eq('id', ex.id);
-        if (updErr) throw updErr;
-      } else {
-        const { error: insErr } = await supabase
-          .from('notes')
-          .insert([{ title: t, content: JSON.stringify(mergedObj) }]);
-        if (insErr) throw insErr;
+          .select('*')
+          .eq('title', t)
+          .maybeSingle();
+        if (fetchErr) {
+          lastError = fetchErr;
+          continue;
+        }
+
+        let existingObj: Record<string, any> = {};
+        if (ex && ex.content) {
+          try {
+            existingObj = JSON.parse(ex.content) || {};
+          } catch {}
+        }
+
+        const mergedObj = {
+          ...existingObj,
+          shopName: existingObj.shopName || shopName,
+          shopPhone: existingObj.shopPhone || shopPhone,
+          shopLogo: existingObj.shopLogo || shopLogo,
+          shopSlug: existingObj.shopSlug || cleanSlug,
+          ...patch,
+          updatedAt: new Date().toISOString(),
+        };
+
+        if (ex) {
+          const { error: updErr } = await supabase
+            .from('notes')
+            .update({ content: JSON.stringify(mergedObj) })
+            .eq('id', ex.id);
+          if (updErr) {
+            lastError = updErr;
+            continue;
+          }
+        } else {
+          const { error: insErr } = await supabase
+            .from('notes')
+            .insert([{ title: t, shop_id: cleanSlug, content: JSON.stringify(mergedObj) }]);
+          if (insErr) {
+            lastError = insErr;
+            continue;
+          }
+        }
+        savedCount++;
+      } catch (err) {
+        lastError = err;
       }
+    }
+    if (savedCount === 0 && lastError) {
+      throw lastError;
+    }
+  };
+
+  const handleSaveContactLinks = async (): Promise<boolean> => {
+    setSavingSection('contact_link');
+    setMessage({ type: '', text: '' });
+    try {
+      const cleanLinks = sanitizeShopContactLinks(contactLinks);
+      setContactLinks(cleanLinks);
+      await saveShopSystemSettingsPatch({ contactLinks: cleanLinks });
+      showToast('success', 'ບັນທຶກຂໍ້ມູນ Contact Link ສຳເລັດແລ້ວ!');
+      return true;
+    } catch (err: any) {
+      showToast('error', `ບັນທຶກບໍ່ສຳເລັດ: ${err?.message || 'ລອງໃໝ່ອີກຄັ້ງ'}`);
+      return false;
+    } finally {
+      setSavingSection(null);
     }
   };
 
@@ -1680,17 +1718,20 @@ export function useOrderSettingsState({
   ];
 
   const storefrontUrl = getShopStorefrontUrl(shopSlug || 'namfon');
+  const contactLinkUrl = getShopContactUrl(shopSlug || 'namfon');
   const adminAppUrl = getAdminBaseUrl();
 
   const subPageTitles: Record<CategoryTab, string> = {
     hub: 'ຂໍ້ມູນຜູ້ນຳໃຊ້',
     profile: 'ຂໍ້ມູນບັນຊີ & ໂປຣໄຟລ໌',
     shop: 'ບັນຊີຮັບເງິນ QR & ໜ້າຮ້ານ',
+    contact_link: 'Contact Link (ລິ້ງຕິດຕໍ່ຮ້ານ)',
     staff: 'ຈັດການພະນັກງານ & ສິດ',
     notifications: 'ຕັ້ງຄ່າແຈ້ງເຕືອນລູກຄ້າ',
     pin: 'ປ່ຽນລະຫັດຜ່ານ',
     phone: 'ປ່ຽນເບີໂທ',
     transport_phones: 'ເບີໂທບໍລິສັດຂົນສົ່ງ',
+    packages: 'ແພັກເກດ & ກົດລະບຽບ',
     general: 'ເງື່ອນໄຂຂົນສົ່ງ & ໜ້າຈໍ',
     backup: 'ສຳຮອງຂໍ້ມູນ & ຄູ່ມື',
     security: 'ບັນຊີ & ຄວາມປອດໄພ',
@@ -1719,12 +1760,17 @@ export function useOrderSettingsState({
     availableSizes,
     avatarInputRef,
     banners,
+    bankAccounts,
+    setBankAccounts,
     bcelAccountName,
     bcelAccountNumber,
     bcelQrImage,
     calcStorageImpact,
     confirmNewPin,
+    contactLinks,
+    contactLinkUrl,
     copiedAppLink,
+    copiedContactLink,
     copiedIdPhone,
     copiedNewCredentials,
     copiedSlugLink,
@@ -1752,6 +1798,7 @@ export function useOrderSettingsState({
     handleResetShopPinSubmit,
     handleSaveBanners,
     handleSaveConditions,
+    handleSaveContactLinks,
     handleSaveDisplay,
     handleSaveNotifications,
     handleSaveShopInfo,
@@ -1809,7 +1856,9 @@ export function useOrderSettingsState({
     setBcelAccountNumber,
     setBcelQrImage,
     setConfirmNewPin,
+    setContactLinks,
     setCopiedAppLink,
+    setCopiedContactLink,
     setCopiedNewCredentials,
     setCopiedSlugLink,
     setDarkDefault,

@@ -67,6 +67,8 @@ export interface ArchiveStatsResponse {
   totalOrders: number;
   payloadBytes: number;
   estimatedBytes: number;
+  coreOrderCount?: number;
+  coreDbBytes?: number;
   oldestOrderDate: string | null;
   newestOrderDate: string | null;
   lastArchivedAt: string | null;
@@ -441,6 +443,8 @@ export async function fetchArchiveStats(options?: {
         totalOrders: Number(data.totalOrders || 0),
         payloadBytes: Number(data.payloadBytes || 0),
         estimatedBytes: Number(data.estimatedBytes || 0),
+        ...(data.coreOrderCount !== undefined ? { coreOrderCount: Number(data.coreOrderCount || 0) } : {}),
+        ...(data.coreDbBytes !== undefined ? { coreDbBytes: Number(data.coreDbBytes || 0) } : {}),
         oldestOrderDate: data.oldestOrderDate || null,
         newestOrderDate: data.newestOrderDate || null,
         lastArchivedAt: data.lastArchivedAt || null,

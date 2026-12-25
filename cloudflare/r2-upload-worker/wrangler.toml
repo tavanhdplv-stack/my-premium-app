@@ -37,10 +37,10 @@ new_sqlite_classes = ["ShopRealtimeRoom"]
 
 [vars]
 PUBLIC_URL = "https://pub-1888cf4e11cb486781c3f90e3a3f38a3.r2.dev"
-ALLOWED_ORIGINS = "https://myshop-preorder.web.app,https://myshop-preorder.firebaseapp.com,https://namfon-shop.web.app,https://namfon-shop.firebaseapp.com,https://*.lao-preoder.pages.dev,https://*.lao-preoder-shop.pages.dev"
+ALLOWED_ORIGINS = "https://myshop-preorder.web.app,https://myshop-preorder.firebaseapp.com,https://namfon-shop.web.app,https://namfon-shop.firebaseapp.com,https://*.lao-preoder.pages.dev,https://*.lao-preoder-shop.pages.dev,https://contact-la.pages.dev,https://*.contact-la.pages.dev"
 SUPABASE_AUTH_URL = "https://njfswwlqawjugdzrbwcv.supabase.co/functions/v1/auth-session"
 
 [env.dev.vars]
 PUBLIC_URL = "https://pub-1888cf4e11cb486781c3f90e3a3f38a3.r2.dev"
-ALLOWED_ORIGINS = "https://myshop-preorder.web.app,https://namfon-shop.web.app,https://*.lao-preoder.pages.dev,https://*.lao-preoder-shop.pages.dev,http://localhost:3000,http://127.0.0.1:3000"
+ALLOWED_ORIGINS = "https://myshop-preorder.web.app,https://namfon-shop.web.app,https://*.lao-preoder.pages.dev,https://*.lao-preoder-shop.pages.dev,https://contact-la.pages.dev,https://*.contact-la.pages.dev,http://localhost:3000,http://127.0.0.1:3000"
 SUPABASE_AUTH_URL = "https://njfswwlqawjugdzrbwcv.supabase.co/functions/v1/auth-session"

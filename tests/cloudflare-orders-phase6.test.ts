@@ -218,4 +218,136 @@ describe('Phase 6: Live Orders Dual-Write, Range Pagination, Finance/Branch D1 R
     );
     assert.equal(calls[0].url, 'https://cf.example/core/rest/orders?select=*');
   });
+
+  it('prevents D1 updated_at drift, partial-select column wipe, and 0-row mirror corruption on orders PATCH', async () => {
+    const SECRET = 'phase6-orders-patch-safety-secret32';
+    const ORIGIN = 'https://lao-preoder.pages.dev';
+    const executedSql: Array<{ sql: string; params: unknown[] }> = [];
+
+    const mockCoreDb = {
+      prepare(sql: string) {
+        const q = sql.replace(/\s+/g, ' ').trim();
+        return {
+          bind(...params: unknown[]) {
+            return {
+              _sql: q,
+              _params: params,
+              async run() {
+                executedSql.push({ sql: q, params });
+                return { success: true, meta: { changes: 1 } };
+              },
+            };
+          },
+        };
+      },
+      async batch(stmts: Array<{ _sql: string; _params: unknown[] }>) {
+        for (const s of stmts) executedSql.push({ sql: s._sql, params: s._params });
+        return stmts.map(() => ({ success: true }));
+      },
+    };
+
+    const env = {
+      AUTH_JWT_SECRET: SECRET,
+      ALLOWED_ORIGINS: 'https://*.lao-preoder.pages.dev',
+      CORE_DB: mockCoreDb,
+    };
+
+    const shopAJwt = await signTestJwt(
+      { shop_id: 'shop_a', app_role: 'shop_owner', exp: Math.floor(Date.now() / 1000) + 300 },
+      SECRET
+    );
+
+    // 1. Worker op='update' without updated_at in patch MUST NOT fabricate updated_at in D1
+    executedSql.length = 0;
+    const updRes = await worker.fetch(
+      new Request('https://worker.example/core/rest/orders/mirror', {
+        method: 'POST',
+        headers: { Origin: ORIGIN, Authorization: `Bearer ${shopAJwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ op: 'update', query: '?id=eq.ord-1', patch: { status: 'ສັ່ງເຄື່ອງແລ້ວ' } }),
+      }),
+      env
+    );
+    assert.equal(updRes.status, 200);
+    assert.equal(executedSql.length, 1);
+    assert.equal(executedSql[0].sql.includes('updated_at'), false, 'op=update must not fabricate updated_at');
+
+    // 2. Worker op='upsert' with legacy partial `{ id, updated_at }` payload MUST NOT run INSERT OR REPLACE
+    executedSql.length = 0;
+    const partialRes = await worker.fetch(
+      new Request('https://worker.example/core/rest/orders/mirror', {
+        method: 'POST',
+        headers: { Origin: ORIGIN, Authorization: `Bearer ${shopAJwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          op: 'upsert',
+          rows: [{ id: 'ord-1', updated_at: '2026-12-25T05:00:00.000Z' }],
+        }),
+      }),
+      env
+    );
+    assert.equal(partialRes.status, 200);
+    assert.equal(executedSql.length, 1);
+    assert.ok(
+      executedSql[0].sql.startsWith('UPDATE orders SET updated_at = ?'),
+      `Expected safe UPDATE for partial row, got: ${executedSql[0].sql}`
+    );
+
+    // 3. Frontend adapter: PATCH with partial `?select=id,updated_at` mirrors via op='update' (NOT op='upsert')
+    const mirrorBodies: Array<Record<string, unknown>> = [];
+    const mockFetchPartial: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/mirror')) {
+        mirrorBodies.push(JSON.parse(String(init?.body || '{}')));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify([{ id: 'ord-1', updated_at: '2026-12-25T05:01:00.123456+00:00' }]),
+        { status: 200 }
+      );
+    };
+
+    await handleCoreFetchWithCloudflareD1(
+      'https://proj.supabase.co/rest/v1/orders?id=eq.ord-1&updated_at=eq.old&select=id,updated_at',
+      { method: 'PATCH', body: JSON.stringify({ customer_name: 'Updated Name', updated_at: '2026-12-25T05:01:00.000Z' }) },
+      'jwt-1',
+      new Headers(),
+      {
+        ordersDualWriteOverride: true,
+        ordersPrimaryOverride: true,
+        cfCoreBaseOverride: 'https://cf.example/core',
+        baseFetch: mockFetchPartial,
+      }
+    );
+    assert.equal(mirrorBodies.length, 1);
+    assert.equal(mirrorBodies[0].op, 'update');
+    assert.equal(mirrorBodies[0].query, '?id=eq.ord-1');
+    assert.equal(
+      (mirrorBodies[0].patch as Record<string, unknown>).updated_at,
+      '2026-12-25T05:01:00.123456+00:00'
+    );
+
+    // 4. Frontend adapter: PATCH returning 200 `[]` (0 rows matched / optimistic lock miss) MUST NOT mirror to D1
+    mirrorBodies.length = 0;
+    const mockFetchZeroRows: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/mirror')) {
+        mirrorBodies.push(JSON.parse(String(init?.body || '{}')));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    };
+
+    await handleCoreFetchWithCloudflareD1(
+      'https://proj.supabase.co/rest/v1/orders?id=eq.ord-1&updated_at=eq.stale&select=*',
+      { method: 'PATCH', body: JSON.stringify({ customer_name: 'Should Not Mirror' }) },
+      'jwt-1',
+      new Headers(),
+      {
+        ordersDualWriteOverride: true,
+        ordersPrimaryOverride: true,
+        cfCoreBaseOverride: 'https://cf.example/core',
+        baseFetch: mockFetchZeroRows,
+      }
+    );
+    assert.equal(mirrorBodies.length, 0, '0-row PATCH response must never mirror to D1');
+  });
 });

@@ -71,18 +71,15 @@ describe('Demo Shop Configuration & Protection', () => {
     assert.equal(needsAccountSecurityUpgrade(legacyShop), true);
   });
 
-  it('handles demo_shop setup/reset, flag toggles, stats, and protection natively on Cloudflare Worker + D1', () => {
+  it('keeps manual shop management unrestricted and isolates ?login=1&shop= links from saved Admin sessions', () => {
     const workerSrc = readWorkspaceFile('cloudflare/r2-upload-worker/src/authSession.js');
     const detailSrc = readWorkspaceFile('app/components/order-settings/ShopDetailView.tsx');
-    assert.match(workerSrc, /action === 'setup_or_reset_demo_shop'/);
+    const pageSrc = readWorkspaceFile('app/page.tsx');
     assert.match(workerSrc, /action === 'shop_monthly_order_stats'/);
-    assert.match(workerSrc, /action === 'admin_toggle_flag'/);
-    assert.match(workerSrc, /body\?\.allowChatRoom === 'boolean'/);
-    assert.match(workerSrc, /claims\?\.shop_id === DEMO_SHOP_SLUG/);
-    assert.match(workerSrc, /targetPhone === DEMO_SHOP_PHONE/);
-    assert.match(workerSrc, /publishShopRealtimeEvent\(env, DEMO_SHOP_SLUG/);
-    assert.match(workerSrc, /'cloudflare-d1'/);
+    assert.doesNotMatch(workerSrc, /ບໍ່ສາມາດລຶບບັນຊີທົດລອງ/);
     assert.match(detailSrc, /ລະບົບຫຼັງບ້ານ \(ຈັດການອໍເດີ\)/);
-    assert.match(detailSrc, /adminAppUrl/);
+    assert.match(detailSrc, /\?login=1&shop=/);
+    assert.match(pageSrc, /forceLoginParam/);
+    assert.match(pageSrc, /isMismatchedShop/);
   });
 });

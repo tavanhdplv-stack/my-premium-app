@@ -2,8 +2,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildOrderShippingWhatsAppMessage,
+  formatShippingLinkCopyMessage,
   getCustomerShippingLink,
   getCustomerOrderItemsLink,
+  getShippingTrackingStage,
   isOrderEditableByCustomer,
   isShippingEditableByCustomer,
   mergeCustomerSubmittedItems,
@@ -196,7 +198,7 @@ describe('Customer order links, item locking, and checkout resilience', () => {
         '-----------------------------',
         '⛔️ຄ້າງຈ່າຍ:10,000',
         '-----------------------------',
-        '🔗 ລິ້ງຕື່ມຂໍ້ມູນທີ່ຢູ່ຈັດສົ່ງ:',
+        '🔗 ລິ້ງຕື່ມ/ແກ້ໄຂທີ່ຢູ່ຈັດສົ່ງ & ຕິດຕາມສິນຄ້າ:',
         'lao-preoder-shop.pages.dev/shipping?id=1e908849-7845-424f-805d-c2b7c3e8be89',
       ].join('\n')
     );
@@ -234,5 +236,41 @@ describe('Customer order links, item locking, and checkout resilience', () => {
     assert.match(msg, /💌ໂອນມັດຈຳແລ້ວ:49,000/);
     assert.match(msg, /✅ຊຳລະຄົບແລ້ວ/);
     assert.doesNotMatch(msg, /ຄ້າງຈ່າຍ:/);
+  });
+
+  it('maps order statuses cleanly to 3-step customer tracking stages and formats copyable link message', () => {
+    assert.equal(getShippingTrackingStage('ຮັບອໍເດີແລ້ວ'), 0);
+    assert.equal(getShippingTrackingStage('ສັ່ງເຄື່ອງແລ້ວ'), 0);
+    assert.equal(getShippingTrackingStage('ເຄື່ອງມາຮອດແລ້ວ'), 0);
+    assert.equal(getShippingTrackingStage('ກຽມສົ່ງເຄື່ອງ'), 1);
+    assert.equal(getShippingTrackingStage('ສົ່ງເຄື່ອງແລ້ວ'), 2);
+    assert.equal(getShippingTrackingStage('ສົ່ງເຄື່ອງໃຫ້ລູກຄ້າແລ້ວ'), 2);
+    assert.equal(getShippingTrackingStage('ສົ່ງບິນແລ້ວ'), 3);
+    assert.equal(getShippingTrackingStage('ໄດ້ຮັບເງິນແລ້ວ'), 3);
+    assert.equal(getShippingTrackingStage('ປິດບິນແລ້ວ'), 3);
+    assert.equal(getShippingTrackingStage('ຍົກເລີກອໍເດີ'), -1);
+
+    assert.equal(
+      formatShippingLinkCopyMessage('lao-preoder-shop.pages.dev/s/abc1234567'),
+      '🔗 ລິ້ງຕື່ມ/ແກ້ໄຂທີ່ຢູ່ຈັດສົ່ງ & ຕິດຕາມສິນຄ້າ:\nlao-preoder-shop.pages.dev/s/abc1234567'
+    );
+    assert.equal(
+      formatShippingLinkCopyMessage(
+        'lao-preoder-shop.pages.dev/s/abc1234567',
+        '📦 ກົດລິ້ງເພື່ອກອກທີ່ຢູ່:',
+        'ຂອບໃຈທີ່ອຸດໜຸນ 🙏'
+      ),
+      '📦 ກົດລິ້ງເພື່ອກອກທີ່ຢູ່:\nlao-preoder-shop.pages.dev/s/abc1234567\nຂອບໃຈທີ່ອຸດໜຸນ 🙏'
+    );
+    assert.equal(formatShippingLinkCopyMessage(''), '');
+
+    const customWaMsg = buildOrderShippingWhatsAppMessage({
+      id: 'abc12345-0000-0000-0000-000000000003',
+      items: [{ name: 'ເສື້ອ', qty: 1, price: 89000, status: 'ເຄື່ອງມາຮອດແລ້ວ' }],
+      linkLabel: '📍 ກົດຕື່ມທີ່ຢູ່ບ່ອນນີ້:',
+      footerText: 'ສົ່ງກ່ອນ 16:00 ໂມງ 🚚',
+    });
+    assert.match(customWaMsg, /📍 ກົດຕື່ມທີ່ຢູ່ບ່ອນນີ້:/);
+    assert.match(customWaMsg, /ສົ່ງກ່ອນ 16:00 ໂມງ 🚚/);
   });
 });

@@ -45,11 +45,195 @@ export interface OrderQuotaProgress {
 }
 
 export const ORDER_PLAN_PRESETS = [
+  { id: 'mini', emoji: '🌱', title: 'ປະຢັດ', orders: '50', price: '50000' },
   { id: 'starter', emoji: '📦', title: 'ເລີ່ມຕົ້ນ', orders: '100', price: '80000' },
   { id: 'standard', emoji: '🚀', title: 'ມາດຕະຖານ', orders: '200', price: '120000' },
   { id: 'plus', emoji: '⭐', title: 'ຂາຍດີ', orders: '300', price: '180000' },
   { id: 'pro', emoji: '💎', title: 'ຮ້ານໃຫຍ່', orders: '500', price: '250000' },
 ];
+
+export const SYSTEM_PACKAGES_NOTE_TITLE = '___SYSTEM_PACKAGES___';
+
+export interface ShopPackagePlan {
+  id: string;
+  emoji: string;
+  title: string;
+  subtitle: string;
+  /** Monthly order quota counted per order/bill (Transaction ID); 0 = unlimited */
+  orders: number;
+  /** Monthly subscription fee in LAK */
+  priceLak: number;
+  badge?: string;
+  popular?: boolean;
+  /** Allow admin to temporarily hide a plan without deleting it */
+  hidden?: boolean;
+  features: string[];
+}
+
+export const DEFAULT_SHOP_PACKAGES: ShopPackagePlan[] = [
+  {
+    id: 'mini',
+    emoji: '🌱',
+    title: 'Mini (ປະຢັດ)',
+    subtitle: 'ເລີ່ມຕົ້ນພຽງ 50 ອໍເດີ/ເດືອນ ສຳລັບຮ້ານເປີດໃໝ່',
+    orders: 50,
+    priceLak: 50000,
+    badge: 'ເລີ່ມຕົ້ນ',
+    features: [
+      'ໂຄຕ້າ 50 ອໍເດີ/ເດືອນ (ນັບຕາມເລກບິນ ບໍ່ຈຳກັດຈຳນວນສິນຄ້າໃນບິນ)',
+      'ລິ້ງຕື່ມທີ່ຢູ່ & ຕິດຕາມສິນຄ້າ (/shipping) ອັດຕະໂນມັດ',
+      'Contact Link ລວມຊ່ອງທາງຕິດຕໍ່ຮ້ານ (WhatsApp / FB)',
+      'ປຣິ້ນບິນຂົນສົ່ງ + ແຈ້ງເຕືອນ WhatsApp',
+    ],
+  },
+  {
+    id: 'starter',
+    emoji: '📦',
+    title: 'Starter (ເລີ່ມຕົ້ນ)',
+    subtitle: 'ເໝາະສຳລັບຮ້ານຂາຍປະຈຳ ທີ່ມີອໍເດີທຸກອາທິດ',
+    orders: 100,
+    priceLak: 80000,
+    features: [
+      'ໂຄຕ້າ 100 ອໍເດີ/ເດືອນ (ນັບຕາມເລກບິນ ບໍ່ຈຳກັດຈຳນວນສິນຄ້າໃນບິນ)',
+      'ລິ້ງຕື່ມທີ່ຢູ່ & ຕິດຕາມສິນຄ້າ (/shipping) ອັດຕະໂນມັດ',
+      'Contact Link ລວມຊ່ອງທາງຕິດຕໍ່ຮ້ານ (WhatsApp / FB)',
+      'ປຣິ້ນບິນຂົນສົ່ງ + ແຈ້ງເຕືອນ WhatsApp',
+    ],
+  },
+  {
+    id: 'standard',
+    emoji: '🚀',
+    title: 'Standard (ມາດຕະຖານ)',
+    subtitle: 'ຄຸ້ມຄ່າທີ່ສຸດ ສຳລັບຮ້ານພຣີອໍເດີທີ່ມີອໍເດີຕໍ່ເນື່ອງ',
+    orders: 200,
+    priceLak: 120000,
+    badge: 'ຍອດນິຍົມ',
+    popular: true,
+    features: [
+      'ໂຄຕ້າ 200 ອໍເດີ/ເດືອນ (ນັບຕາມເລກບິນ ບໍ່ຈຳກັດສິນຄ້າໃນບິນ)',
+      'ລະບົບຕື່ມທີ່ຢູ່ + ຫຼາຍທະນາຄານ QR + ຫຼາຍຂົນສົ່ງ',
+      'ສະຫຼຸບຍອດຂາຍ, ຕົ້ນທຶນ & ກຳໄລແບບ Real-time',
+      'ເພີ່ມບັນຊີພະນັກງານ & ກຳນົດສິດເຊື່ອງຕົ້ນທຶນ',
+    ],
+  },
+  {
+    id: 'plus',
+    emoji: '⭐',
+    title: 'Plus (ຂາຍດີ)',
+    subtitle: 'ສຳລັບຮ້ານຂາຍດີ ທີ່ມີທີມງານຊ່ວຍຮັບອໍເດີ',
+    orders: 300,
+    priceLak: 180000,
+    badge: 'ຄຸ້ມຄ່າ',
+    features: [
+      'ໂຄຕ້າ 300 ອໍເດີ/ເດືອນ (ນັບຕາມເລກບິນ ບໍ່ຈຳກັດສິນຄ້າໃນບິນ)',
+      'ຄົບທຸກຟີເຈີຈັດການອໍເດີ, ແຍກບິນ, ລວມບິນ & ປຣິ້ນບິນ',
+      'ເກັບຮູບສິນຄ້າ & ສະລິບຄວາມໄວສູງ ພ້ອມລະບົບຄົ້ນຫາໄວ',
+      'ສະໜັບສະໜູນ ແລະ ຊ່ວຍເຫຼືອດ່ວນຈາກແອັດມິນ',
+    ],
+  },
+  {
+    id: 'pro',
+    emoji: '💎',
+    title: 'Pro (ຮ້ານໃຫຍ່)',
+    subtitle: 'ສຳລັບຮ້ານຂະໜາດໃຫຍ່ ອໍເດີຫຼາຍທຸກມື້ ສະເລ່ຍຕໍ່ອໍເດີຖືກສຸດ',
+    orders: 500,
+    priceLak: 250000,
+    badge: 'ຮ້ານໃຫຍ່',
+    features: [
+      'ໂຄຕ້າ 500 ອໍເດີ/ເດືອນ (ນັບຕາມເລກບິນ ບໍ່ຈຳກັດສິນຄ້າໃນບິນ)',
+      'ຈັດການທີມພະນັກງານ, ສະຕັອກສິນຄ້າ & ໜ້າຮ້ານອອນລາຍ',
+      'ລະບົບສຳຮອງຂໍ້ມູນ & Archive ຍ້ອນຫຼັງຄົບຊຸດ',
+      'ດູແລໃກ້ຊິດໂດຍແອັດມິນ & ປັບແຕ່ງແພັກເກດເພີ່ມໄດ້',
+    ],
+  },
+];
+
+/**
+ * Computes average monthly cost per order (LAK/order) for clear value display.
+ * Returns null for unlimited (orders === 0) or custom-priced (priceLak === 0) plans.
+ */
+export function computeAvgPricePerOrderLak(priceLak: number, orders: number): number | null {
+  const safePrice = Math.max(0, Number(priceLak) || 0);
+  const safeOrders = Math.max(0, Math.round(Number(orders) || 0));
+  if (safePrice <= 0 || safeOrders <= 0) return null;
+  return Math.round(safePrice / safeOrders);
+}
+
+export const SYSTEM_RENTAL_RULES = [
+  {
+    num: 1,
+    key: 'quota',
+    title: 'ການນັບໂຄຕ້າອໍເດີ (Transaction ID)',
+    body: 'ນັບຕາມຈຳນວນອໍເດີ ຫຼື ເລກທີບິນເທົ່ານັ້ນ — ບໍ່ນັບຕາມຈຳນວນລາຍການສິນຄ້າພາຍໃນບິນ (ເຊັ່ນ: 1 ບິນມີ 10 ລາຍການສິນຄ້າ ກໍນັບພຽງ 1 ອໍເດີ).',
+  },
+  {
+    num: 2,
+    key: 'cycle',
+    title: 'ຮອບບິນປະຈຳເດືອນ & ການຕັດຮອບ',
+    body: 'ນັບຮອບຕາມວັນທີເລີ່ມສະໝັກ ແລະ ຕັດຮອບທຸກໆເດືອນ ໂດຍບໍ່ມີການສະສົມໂຄຕ້າທີ່ເຫຼືອໄປເດືອນຖັດໄປ (ໂຄຕ້າຈະຖືກ Reset ໃໝ່ທຸກຮອບບິນ).',
+  },
+  {
+    num: 3,
+    key: 'renewal',
+    title: 'ການຕໍ່ອາຍຸ & ອັບເກຣດແພັກເກດ',
+    body: 'ຕ້ອງຊຳລະຄ່າບໍລິການຕາມແພັກເກດເພື່ອຕໍ່ຮອບບິນໃໝ່ໃຫ້ໃຊ້ງານໄດ້ຕໍ່ເນື່ອງ; ຫາກໂຄຕ້າໃກ້ເຕັມ ສາມາດຕິດຕໍ່ແອັດມິນເພື່ອອັບເກຣດແພັກເກດໄດ້ທຸກເວລາ.',
+  },
+] as const;
+
+export function sanitizeShopPackages(raw: unknown): ShopPackagePlan[] {
+  if (!Array.isArray(raw)) return DEFAULT_SHOP_PACKAGES.map((p) => ({ ...p, features: [...p.features] }));
+  const cleaned: ShopPackagePlan[] = [];
+  for (let i = 0; i < raw.length && cleaned.length < 12; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const title = String(obj.title || '').trim().slice(0, 80);
+    if (!title) continue;
+    const orders = Math.max(0, Math.min(100_000, Math.round(Number(obj.orders) || 0)));
+    const priceLak = Math.max(0, Math.min(100_000_000, Math.round(Number(obj.priceLak) || 0)));
+    const features = Array.isArray(obj.features)
+      ? obj.features
+          .map((f) => String(f || '').trim().slice(0, 180))
+          .filter(Boolean)
+          .slice(0, 8)
+      : [];
+    cleaned.push({
+      id: String(obj.id || `plan-${i + 1}`).trim().slice(0, 40) || `plan-${i + 1}`,
+      emoji: String(obj.emoji || '📦').trim().slice(0, 8) || '📦',
+      title,
+      subtitle: String(obj.subtitle || '').trim().slice(0, 140),
+      orders,
+      priceLak,
+      badge: String(obj.badge || '').trim().slice(0, 30) || undefined,
+      popular: Boolean(obj.popular),
+      ...(obj.hidden ? { hidden: true } : {}),
+      features,
+    });
+  }
+  return cleaned.length > 0 ? cleaned : DEFAULT_SHOP_PACKAGES.map((p) => ({ ...p, features: [...p.features] }));
+}
+
+const SYSTEM_PACKAGES_CACHE_KEY = 'systemPackagesCache_v2';
+
+export function getCachedShopPackages(): ShopPackagePlan[] {
+  if (typeof window === 'undefined') return DEFAULT_SHOP_PACKAGES;
+  try {
+    const raw = localStorage.getItem(SYSTEM_PACKAGES_CACHE_KEY);
+    if (!raw) return DEFAULT_SHOP_PACKAGES;
+    return sanitizeShopPackages(JSON.parse(raw));
+  } catch {
+    return DEFAULT_SHOP_PACKAGES;
+  }
+}
+
+export function saveCachedShopPackages(plans: ShopPackagePlan[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(SYSTEM_PACKAGES_CACHE_KEY, JSON.stringify(sanitizeShopPackages(plans)));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 /**
  * Estimates generous DB & R2 Image storage quotas (in MB) from a monthly order limit

@@ -4,7 +4,12 @@ import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { supabase } from '@/app/lib/supabase';
 import { normalizeLaoPhone, getWhatsAppNumber, formatPhoneWithZero } from '@/app/lib/phoneUtils';
-import { fetchShopBrandingForOrder, isShippingEditableByCustomer } from '@/app/lib/orderLinkUtils';
+import {
+  fetchShopBrandingForOrder,
+  isShippingEditableByCustomer,
+  SHIPPING_TRACKING_STEPS,
+  getShippingTrackingStage,
+} from '@/app/lib/orderLinkUtils';
 import { decodeShortCodeToHexPrefix, extractShortCodeFromPathname } from '@/app/lib/shortLinkUtils';
 import { copyToClipboard } from '@/app/lib/clipboard';
 import { getItemImageUrl, uploadImageDirect } from '@/app/lib/uploadImage';
@@ -24,7 +29,16 @@ import {
   TransportPhones,
   EMPTY_TRANSPORT_PHONES,
   resolveSenderPhoneForTransport,
+  getEnabledTransportCarriers,
+  findTransportCarrier,
+  getCarrierPaymentRule,
+  formatCarrierRuleBadge,
+  computeCarrierRequiredTransfer,
 } from '@/app/lib/transportPhones';
+import {
+  type ShopBankAccount,
+  resolveShopBankAccounts,
+} from '@/app/lib/bankAccounts';
 import {
   OrderDiscount,
   parseOrderDiscount,
@@ -70,10 +84,9 @@ import {
   Loader2,
   ChevronDown,
   ChevronUp,
-  QrCode,
   Download,
-  ZoomIn,
   Sparkles,
+  FileCheck2,
 } from 'lucide-react';
 
 const PROVINCES = [
@@ -95,19 +108,6 @@ const PROVINCES = [
   'ຈຳປາສັກ',
   'ອັດຕະປື',
   'ໄຊສົມບູນ',
-];
-
-const TRANSPORTS = [
-  {
-    id: 'ອານຸສິດ',
-    name: 'ອານຸສິດ',
-    logo: '/anousith_logo.png',
-  },
-  {
-    id: 'ຮຸ່ງອາລຸນ',
-    name: 'ຮຸ່ງອາລຸນ',
-    logo: '/hal_logo_official.jpg',
-  },
 ];
 
 interface OrderItem {
@@ -173,6 +173,8 @@ function ShippingContent() {
   const [shopQrImage, setShopQrImage] = useState<string>('');
   const [shopAccountName, setShopAccountName] = useState<string>('');
   const [shopAccountNumber, setShopAccountNumber] = useState<string>('');
+  const [shopBankAccounts, setShopBankAccounts] = useState<ShopBankAccount[]>([]);
+  const [selectedBankIdx, setSelectedBankIdx] = useState(0);
   const [copiedBankAcct, setCopiedBankAcct] = useState(false);
   const [transportPhones, setTransportPhones] = useState<TransportPhones>(EMPTY_TRANSPORT_PHONES);
 
@@ -369,13 +371,21 @@ function ShippingContent() {
             setShopName(branding.shopName || '');
             setShopPhone(branding.shopPhone || '');
             if (branding.shopName && typeof document !== 'undefined') {
-              document.title = `${branding.shopName} • ຕື່ມຂໍ້ມູນຈັດສົ່ງ`;
+              document.title = `${branding.shopName} • ຕິດຕາມອໍເດີ & ທີ່ຢູ່ຈັດສົ່ງ`;
             }
             if (branding.shopLogo) setShopLogo(branding.shopLogo);
             if (branding.transportPhones) setTransportPhones(branding.transportPhones);
             if (branding.bcelQrImage) setShopQrImage(branding.bcelQrImage);
             if (branding.bcelAccountName) setShopAccountName(branding.bcelAccountName);
             if (branding.bcelAccountNumber) setShopAccountNumber(branding.bcelAccountNumber);
+            const resolvedBanks = resolveShopBankAccounts({
+              bankAccounts: branding.bankAccounts,
+              bcelQrImage: branding.bcelQrImage,
+              bcelAccountName: branding.bcelAccountName,
+              bcelAccountNumber: branding.bcelAccountNumber,
+            });
+            setShopBankAccounts(resolvedBanks);
+            setSelectedBankIdx(0);
           }
         }
       } catch (err: any) {
@@ -451,12 +461,21 @@ function ShippingContent() {
     remainingBeforeClaim: remaining,
     claimedAmount: order?.depositClaim?.amount,
   });
-  // Deposit/transfer is optional so customers can submit as soon as the 5 shipping fields are complete
-  const effectiveShowDeposit = showDepositClaim;
+  const selectedCarrierRule = getCarrierPaymentRule(transportPhones, transport);
+  const carrierPaymentReq = computeCarrierRequiredTransfer({
+    rule: selectedCarrierRule,
+    totalSales,
+    confirmedDeposit: deposit,
+    remaining,
+  });
+  // Auto-expand transfer card when the chosen carrier requires deposit or full transfer
+  const effectiveShowDeposit = showDepositClaim || carrierPaymentReq.mandatory;
   const depositValidation = validateCustomerDepositInput({
-    mandatory: false,
+    mandatory: carrierPaymentReq.mandatory,
     amount: parsedClaimAmount,
     slipUrl: claimedSlipUrl,
+    minAmount: carrierPaymentReq.requiredAmount,
+    paymentMode: carrierPaymentReq.mode,
   });
 
   const baseFieldCount =
@@ -465,8 +484,9 @@ function ShippingContent() {
     (district.trim() ? 1 : 0) +
     (province.trim() ? 1 : 0) +
     (customerPhone.trim() ? 1 : 0);
-  const totalRequiredSteps = 5;
-  const completedFieldCount = baseFieldCount;
+  const totalRequiredSteps = carrierPaymentReq.mandatory ? 6 : 5;
+  const completedFieldCount =
+    baseFieldCount + (carrierPaymentReq.mandatory && depositValidation.valid ? 1 : 0);
   const formProgressPct = Math.round((completedFieldCount / totalRequiredSteps) * 100);
   const isFormComplete = baseFieldCount === 5 && depositValidation.valid;
 
@@ -732,7 +752,10 @@ function ShippingContent() {
 
     if (!depositValidation.valid) {
       setShowDepositClaim(true);
-      if (depositValidation.reason === 'missing_amount') {
+      if (
+        depositValidation.reason === 'missing_amount' ||
+        depositValidation.reason === 'below_minimum'
+      ) {
         const amtEl = document.getElementById('deposit-amount-input');
         if (amtEl) {
           amtEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1009,14 +1032,25 @@ function ShippingContent() {
 
             <div className="flex items-center justify-between gap-3 py-2.5">
               <span className="text-slate-500 font-medium shrink-0">ຂົນສົ່ງ</span>
-              <span className="font-extrabold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-xl border border-emerald-200/80 inline-flex items-center gap-1.5">
-                <img
-                  src={transport === 'ອານຸສິດ' ? '/anousith_logo.png' : '/hal_logo_official.jpg'}
-                  alt={transport}
-                  className={`w-4 h-4 ${transport === 'ຮຸ່ງອາລຸນ' ? 'object-cover rounded-sm' : 'object-contain'}`}
-                />
-                <span>{transport}</span>
-              </span>
+              {(() => {
+                const matchedCarrier = findTransportCarrier(transport);
+                return (
+                  <span className="font-extrabold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-xl border border-emerald-200/80 inline-flex items-center gap-1.5">
+                    {matchedCarrier && (
+                      <img
+                        src={matchedCarrier.logo}
+                        alt={matchedCarrier.name}
+                        className={`w-4 h-4 ${
+                          matchedCarrier.logoFit === 'cover'
+                            ? 'object-cover rounded-sm'
+                            : 'object-contain'
+                        }`}
+                      />
+                    )}
+                    <span>{transport}</span>
+                  </span>
+                );
+              })()}
             </div>
 
             <div className="flex items-start justify-between gap-4 py-2.5">
@@ -1124,8 +1158,8 @@ function ShippingContent() {
               </h1>
               <p className="text-[11px] font-bold text-slate-400 truncate">
                 {isShippingLocked
-                  ? 'ລາຍລະອຽດອໍເດີ ແລະ ຂໍ້ມູນຈັດສົ່ງຍ້ອນຫຼັງ'
-                  : 'ແບບຟອມຕື່ມຂໍ້ມູນຈັດສົ່ງສິນຄ້າ'}
+                  ? 'ຕິດຕາມສະຖານະອໍເດີ & ຂໍ້ມູນຈັດສົ່ງ'
+                  : 'ຕື່ມ/ແກ້ໄຂທີ່ຢູ່ຈັດສົ່ງ & ຕິດຕາມສິນຄ້າ'}
               </p>
             </div>
           </div>
@@ -1165,22 +1199,124 @@ function ShippingContent() {
             </span>
           </div>
 
-          {order.status && (
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-slate-500 font-semibold">ສະຖານະອໍເດີ:</span>
-              <span
-                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${
-                  order.status === 'ຍົກເລີກອໍເດີ'
-                    ? 'bg-rose-50 text-rose-700 border-rose-200'
-                    : isPaidOrder || order.status === 'ສົ່ງເຄື່ອງແລ້ວ' || order.status === 'ສົ່ງເຄື່ອງໃຫ້ລູກຄ້າແລ້ວ'
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-sky-50 text-sky-700 border-sky-200'
-                }`}
-              >
-                {order.status}
-              </span>
-            </div>
-          )}
+          {/* Professional 3-Step Order Tracking Timeline (shown only once order reaches preparing/shipping stage or is cancelled) */}
+          {(() => {
+            const trackingStage = getShippingTrackingStage(order.status);
+            if (trackingStage === 0) return null;
+            const currentStatusText = (order.status || '').trim();
+            if (trackingStage === -1) {
+              return (
+                <div className="rounded-2xl bg-rose-50/90 border border-rose-200/80 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-rose-700 flex items-center gap-1.5">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>ຕິດຕາມສະຖານະອໍເດີ</span>
+                  </span>
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-white text-rose-700 border border-rose-200">
+                    ຍົກເລີກອໍເດີ
+                  </span>
+                </div>
+              );
+            }
+
+            const progressWidth =
+              trackingStage >= 3 ? '100%' : trackingStage === 2 ? '50%' : '0%';
+            const stepIcons = [Package, Truck, FileCheck2];
+
+            return (
+              <div className="rounded-2xl bg-gradient-to-b from-slate-50/95 to-emerald-50/35 border border-slate-200/80 p-3.5 sm:p-4">
+                <div className="flex items-center justify-between gap-2 mb-3.5">
+                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-extrabold text-slate-700">
+                    <span className="relative flex h-2 w-2 shrink-0">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                    </span>
+                    <span>ຕິດຕາມອໍເດີ</span>
+                  </span>
+                  {currentStatusText && (
+                    <span
+                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10.5px] font-extrabold border ${
+                        trackingStage >= 2
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : trackingStage === 1
+                          ? 'bg-teal-50 text-teal-700 border-teal-200'
+                          : 'bg-sky-50 text-sky-700 border-sky-200'
+                      }`}
+                    >
+                      {currentStatusText}
+                    </span>
+                  )}
+                </div>
+
+                {/* 3-Step Horizontal Timeline with Connecting Line */}
+                <div className="relative px-2">
+                  {/* Connecting Track Background */}
+                  <div className="absolute top-[18px] left-[calc(16.666%+12px)] right-[calc(16.666%+12px)] h-[3px] rounded-full bg-slate-200 overflow-hidden">
+                    <div
+                      style={{ width: progressWidth }}
+                      className="h-full rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-500 transition-all duration-500 ease-out"
+                    />
+                  </div>
+
+                  <div className="relative grid grid-cols-3 gap-1">
+                    {SHIPPING_TRACKING_STEPS.map((st, idx) => {
+                      const StepIcon = stepIcons[idx] || Package;
+                      const isCompleted =
+                        trackingStage >= 3 ? true : trackingStage > st.step;
+                      const isCurrent =
+                        trackingStage === st.step && trackingStage < 3;
+
+                      return (
+                        <div
+                          key={st.key}
+                          className="flex flex-col items-center text-center"
+                        >
+                          <div
+                            className={`relative z-10 w-9 h-9 rounded-full flex items-center justify-center transition-all duration-300 ${
+                              isCompleted
+                                ? 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-sm shadow-emerald-500/35 ring-4 ring-emerald-500/12'
+                                : isCurrent
+                                ? 'bg-white text-emerald-600 border-2 border-emerald-500 shadow-sm shadow-emerald-500/20 ring-4 ring-emerald-500/15'
+                                : 'bg-white text-slate-300 border-2 border-slate-200'
+                            }`}
+                          >
+                            {isCompleted ? (
+                              <Check className="w-4 h-4 stroke-[3]" />
+                            ) : (
+                              <StepIcon className="w-4 h-4 stroke-[2.2]" />
+                            )}
+                          </div>
+                          <span
+                            className={`mt-2 text-[11px] sm:text-xs leading-tight whitespace-nowrap ${
+                              isCompleted || isCurrent
+                                ? 'font-extrabold text-slate-900'
+                                : 'font-semibold text-slate-400'
+                            }`}
+                          >
+                            {st.label}
+                          </span>
+                          <span
+                            className={`mt-0.5 text-[9.5px] font-bold ${
+                              isCompleted
+                                ? 'text-emerald-600'
+                                : isCurrent
+                                ? 'text-teal-600'
+                                : 'text-slate-300'
+                            }`}
+                          >
+                            {isCompleted
+                              ? 'ສຳເລັດ'
+                              : isCurrent
+                              ? 'ກຳລັງດຳເນີນການ'
+                              : 'ລໍຖ້າ'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Product Items List */}
           <div className="flex flex-col gap-2">
@@ -1385,21 +1521,24 @@ function ShippingContent() {
 
             {hasSavedShippingInfo ? (
               <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/80 flex flex-col gap-3 text-xs sm:text-sm">
-                {displayTransport && (
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-200">
-                    <span className="text-slate-500 font-semibold">ບໍລິສັດຂົນສົ່ງ:</span>
-                    <span className="font-extrabold text-emerald-800 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200 flex items-center gap-2">
-                      {(displayTransport === 'ອານຸສິດ' || displayTransport === 'ຮຸ່ງອາລຸນ') && (
-                        <img
-                          src={displayTransport === 'ອານຸສິດ' ? '/anousith_logo.png' : '/hal_logo_official.jpg'}
-                          alt={displayTransport}
-                          className={`w-5 h-5 ${displayTransport === 'ຮຸ່ງອາລຸນ' ? 'object-cover rounded-md' : 'object-contain'}`}
-                        />
-                      )}
-                      <span>{displayTransport}</span>
-                    </span>
-                  </div>
-                )}
+                {displayTransport && (() => {
+                  const matchedCarrier = findTransportCarrier(displayTransport);
+                  return (
+                    <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+                      <span className="text-slate-500 font-semibold">ບໍລິສັດຂົນສົ່ງ:</span>
+                      <span className="font-extrabold text-emerald-800 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200 flex items-center gap-2">
+                        {matchedCarrier && (
+                          <img
+                            src={matchedCarrier.logo}
+                            alt={matchedCarrier.name}
+                            className={`w-5 h-5 ${matchedCarrier.logoFit === 'cover' ? 'object-cover rounded-md' : 'object-contain'}`}
+                          />
+                        )}
+                        <span>{displayTransport}</span>
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 {(displayVillage || displayDistrict || displayProvince) && (
                   <div className="flex flex-col gap-1 pb-2 border-b border-slate-200">
@@ -1551,9 +1690,11 @@ function ShippingContent() {
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
-              {TRANSPORTS.map((t) => {
+              {getEnabledTransportCarriers(transportPhones).map((t) => {
                 const isSelected = transport === t.id;
                 const isError = attemptedSubmit && !transport;
+                const rule = getCarrierPaymentRule(transportPhones, t.key);
+                const ruleBadge = !isPaidOrder && remaining > 0 ? formatCarrierRuleBadge(rule) : null;
 
                 return (
                   <button
@@ -1574,23 +1715,36 @@ function ShippingContent() {
                         src={t.logo}
                         alt={t.name}
                         className={`w-full h-full ${
-                          t.id === 'ຮຸ່ງອາລຸນ'
+                          t.logoFit === 'cover'
                             ? 'object-cover rounded-lg'
                             : 'object-contain'
                         }`}
                       />
                     </div>
 
-                    {/* Company Name */}
-                    <span
-                      className={`text-[13px] sm:text-sm tracking-tight text-left truncate flex-1 ${
-                        isSelected
-                          ? 'text-emerald-950 font-black'
-                          : 'text-slate-800 font-bold'
-                      }`}
-                    >
-                      {t.name}
-                    </span>
+                    {/* Company Name + Compact Payment Rule Note */}
+                    <div className="min-w-0 flex-1 text-left">
+                      <span
+                        className={`text-[13px] sm:text-sm tracking-tight block truncate ${
+                          isSelected
+                            ? 'text-emerald-950 font-black'
+                            : 'text-slate-800 font-bold'
+                        }`}
+                      >
+                        {t.name}
+                      </span>
+                      {ruleBadge && (
+                        <span
+                          className={`text-[10px] font-extrabold block truncate leading-tight mt-0.5 ${
+                            ruleBadge.tone === 'rose'
+                              ? 'text-rose-600'
+                              : 'text-amber-600'
+                          }`}
+                        >
+                          {ruleBadge.shortLabel}
+                        </span>
+                      )}
+                    </div>
 
                     {/* Compact Radio / Checkmark */}
                     <div
@@ -1613,7 +1767,7 @@ function ShippingContent() {
             {!transport && attemptedSubmit && (
               <p className="text-xs text-rose-600 font-bold flex items-center gap-1.5 bg-rose-50 border border-rose-200 p-2.5 rounded-xl animate-shake">
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
-                <span>ກະລຸນາກົດເລືອກບໍລິສັດຂົນສົ່ງ (ອານຸສິດ ຫຼື ຮຸ່ງອາລຸນ)</span>
+                <span>ກະລຸນາກົດເລືອກບໍລິສັດຂົນສົ່ງ</span>
               </p>
             )}
           </div>
@@ -2010,232 +2164,241 @@ function ShippingContent() {
             )}
           </div>
 
-          {/* COD Deposit Claim (20,000 ₭) OR Remaining Balance Transfer (when partially deposited) */}
-          {!isPaidOrder && remaining > 0 && (
+          {/* Streamlined Single-Layer Fintech Transfer / Deposit Card */}
+          {!isPaidOrder && remaining > 0 && (() => {
+            const availableBanks = resolveShopBankAccounts({
+              bankAccounts: shopBankAccounts,
+              bcelQrImage: shopQrImage,
+              bcelAccountName: shopAccountName,
+              bcelAccountNumber: shopAccountNumber,
+            });
+            const activeBank = availableBanks[selectedBankIdx] || availableBanks[0] || null;
+
+            const cornerBadge =
+              parsedClaimAmount > 0 && claimedSlipUrl && depositValidation.valid
+                ? {
+                    text: hasExistingDepositClaim ? 'ແຈ້ງໂອນແລ້ວ' : 'ຄົບຖ້ວນແລ້ວ',
+                    cls: 'bg-emerald-600 text-white border-emerald-600 shadow-xs',
+                  }
+                : carrierPaymentReq.mandatory && carrierPaymentReq.mode === 'full'
+                ? {
+                    text: 'ໂອນເຕັມເທົ່ານັ້ນ',
+                    cls: 'bg-rose-600 text-white border-rose-600 shadow-xs',
+                  }
+                : carrierPaymentReq.mandatory
+                ? {
+                    text: 'ບັງຄັບມັດຈຳ',
+                    cls: 'bg-amber-500 text-white border-amber-500 shadow-xs',
+                  }
+                : hasPartialDeposit
+                ? {
+                    text: `ມັດຈຳແລ້ວ ${deposit.toLocaleString()} ₭`,
+                    cls: 'bg-emerald-50 text-emerald-700 border-emerald-300 shadow-2xs',
+                  }
+                : {
+                    text: 'ທາງເລືອກ',
+                    cls: 'bg-slate-100 text-slate-600 border-slate-200 shadow-2xs',
+                  };
+
+            return (
             <div
               id="deposit-claim-section"
-              className={`rounded-2xl border transition-all overflow-hidden ${
+              className={`relative mt-2.5 rounded-2xl border transition-all ${
                 attemptedSubmit && !depositValidation.valid
                   ? 'bg-white border-rose-400 ring-2 ring-rose-500/20 shadow-xs'
-                  : parsedClaimAmount > 0 && claimedSlipUrl
-                  ? 'bg-emerald-50/55 border-emerald-300/90 shadow-2xs'
-                  : hasPartialDeposit
-                  ? effectiveShowDeposit
-                    ? 'bg-gradient-to-br from-white via-teal-50/45 to-emerald-50/30 border-teal-300/90 ring-1 ring-teal-400/20 shadow-xs'
-                    : 'bg-gradient-to-br from-white via-teal-50/35 to-emerald-50/20 border-teal-200/80 hover:border-teal-300/90 shadow-2xs'
+                  : parsedClaimAmount > 0 && claimedSlipUrl && depositValidation.valid
+                  ? 'bg-emerald-50/40 border-emerald-300/90 shadow-2xs'
                   : effectiveShowDeposit
-                  ? 'bg-gradient-to-br from-white via-amber-50/35 to-orange-50/25 border-amber-300/90 ring-1 ring-amber-400/20 shadow-xs'
-                  : 'bg-gradient-to-br from-white via-amber-50/30 to-slate-50/40 border-slate-200/90 hover:border-amber-300/90 shadow-2xs'
+                  ? 'bg-white border-teal-300/90 ring-1 ring-teal-400/15 shadow-sm'
+                  : 'bg-white border-slate-200/90 hover:border-teal-300/90 shadow-2xs'
               }`}
             >
+              {/* Floating Top-Right Status Badge (no checkmark, full deposit amount visible) */}
+              <span
+                className={`absolute -top-2.5 right-3.5 z-10 px-2.5 py-0.5 rounded-full text-[10.5px] font-extrabold border whitespace-nowrap tracking-tight ${cornerBadge.cls}`}
+              >
+                {cornerBadge.text}
+              </span>
+
               <button
                 type="button"
                 onClick={() => setShowDepositClaim((prev) => !prev)}
-                className="w-full px-3.5 py-3 flex items-start justify-between gap-2.5 text-left cursor-pointer"
+                className="w-full px-4 pt-4 pb-3.5 flex items-center justify-between gap-2.5 text-left cursor-pointer"
               >
-                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
                   <span
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 transition-colors ${
-                      parsedClaimAmount > 0 && claimedSlipUrl
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                      parsedClaimAmount > 0 && claimedSlipUrl && depositValidation.valid
                         ? 'bg-emerald-500 text-white shadow-2xs'
-                        : hasPartialDeposit
-                        ? 'bg-gradient-to-br from-teal-50 to-emerald-100 text-teal-700 border border-teal-200/80'
-                        : 'bg-gradient-to-br from-amber-100 to-orange-100 text-amber-700 border border-amber-200/70'
+                        : carrierPaymentReq.mandatory && carrierPaymentReq.mode === 'full'
+                        ? 'bg-rose-50 text-rose-600 border border-rose-200/80'
+                        : 'bg-teal-50 text-teal-700 border border-teal-200/70'
                     }`}
                   >
-                    {parsedClaimAmount > 0 && claimedSlipUrl ? (
-                      <Check className="w-4 h-4 stroke-[3]" />
+                    {parsedClaimAmount > 0 && claimedSlipUrl && depositValidation.valid ? (
+                      <Check className="w-4.5 h-4.5 stroke-[3]" />
                     ) : (
-                      <Wallet className="w-4 h-4" />
+                      <Wallet className="w-4.5 h-4.5" />
                     )}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-[12.5px] font-extrabold text-slate-900 leading-snug">
-                        {hasPartialDeposit ? (
-                          <>
-                            ໂອນຍອດທີ່ເຫຼືອ{' '}
-                            <span className="font-mono text-teal-700">
-                              {remaining.toLocaleString()} ₭
-                            </span>
-                          </>
-                        ) : (
-                          'ປາຍທາງໂອນມັດຈຳ 20,000 ₭ ຫຼື ໂອນເຕັມ'
-                        )}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {parsedClaimAmount > 0 && claimedSlipUrl ? (
-                          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200 whitespace-nowrap">
-                            {hasExistingDepositClaim ? 'ແຈ້ງແລ້ວ ✓' : 'ຄົບແລ້ວ ✓'}
+                    <span className="text-[14px] font-extrabold text-slate-900 leading-snug block">
+                      {carrierPaymentReq.mandatory && carrierPaymentReq.mode === 'full' ? (
+                        <>
+                          ໂອນເຕັມຍອດ{' '}
+                          <span className="font-mono text-rose-600 tabular-nums">
+                            {remaining.toLocaleString()} ₭
                           </span>
-                        ) : hasPartialDeposit ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100/90 text-emerald-700 border border-emerald-200/80 whitespace-nowrap">
-                            ມັດຈຳແລ້ວ ✓
+                        </>
+                      ) : carrierPaymentReq.mandatory && carrierPaymentReq.requiredAmount > 0 ? (
+                        <>
+                          ໂອນມັດຈຳ{' '}
+                          <span className="font-mono text-amber-600 tabular-nums">
+                            {carrierPaymentReq.requiredAmount.toLocaleString()} ₭
                           </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-600 text-white shadow-2xs tracking-wide whitespace-nowrap">
-                            <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                            ຈຳເປັນ
+                        </>
+                      ) : hasPartialDeposit ? (
+                        <>
+                          ໂອນຍອດທີ່ເຫຼືອ{' '}
+                          <span className="font-mono text-teal-700 tabular-nums">
+                            {remaining.toLocaleString()} ₭
                           </span>
-                        )}
-                        <span
-                          className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors ${
-                            parsedClaimAmount > 0 && claimedSlipUrl
-                              ? 'bg-emerald-100/80 text-emerald-700'
-                              : hasPartialDeposit
-                              ? 'bg-teal-100/80 text-teal-700'
-                              : 'bg-slate-100 text-slate-500'
-                          }`}
-                        >
-                          {effectiveShowDeposit ? (
-                            <ChevronUp className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          )}
-                        </span>
-                      </div>
-                    </div>
-                    {parsedClaimAmount > 0 && claimedSlipUrl ? (
-                      <p className="text-[11px] text-emerald-700 font-bold mt-1 leading-snug">
-                        {parsedClaimAmount >= remaining
-                          ? `${hasPartialDeposit ? 'ໂອນປິດຍອດ' : 'ໂອນເຕັມ'} ${parsedClaimAmount.toLocaleString()} ₭ • ແຕະເພື່ອແກ້ໄຂ / ປ່ຽນສະລິບ`
-                          : `${hasPartialDeposit ? 'ໂອນເພີ່ມ' : 'ໂອນມັດຈຳ'} ${parsedClaimAmount.toLocaleString()} ₭ • ແຕະເພື່ອແກ້ໄຂ / ປ່ຽນສະລິບ`}
-                      </p>
-                    ) : hasPartialDeposit ? (
-                      <p className="text-[11px] text-slate-500 font-medium mt-1 leading-snug">
-                        ມັດຈຳແລ້ວ{' '}
-                        <strong className="font-mono text-emerald-700">{deposit.toLocaleString()} ₭</strong>
-                        {' • '}ແຕະເພື່ອໂອນປິດຍອດ ຫຼື ຈ່າຍປາຍທາງ
-                      </p>
-                    ) : (
-                      <p className="text-[11px] text-slate-500 font-medium mt-1 leading-snug">
-                        ແຈ້ງຍອດໂອນ &amp; ແນບສະລິບເພື່ອຢືນຢັນອໍເດີ
-                      </p>
-                    )}
+                        </>
+                      ) : (
+                        'ໂອນມັດຈຳ ຫຼື ໂອນເຕັມ'
+                      )}
+                    </span>
+                    <p className="text-[11px] text-slate-500 font-medium leading-snug mt-0.5">
+                      {parsedClaimAmount > 0 && claimedSlipUrl && !effectiveShowDeposit
+                        ? `ໂອນແລ້ວ ${parsedClaimAmount.toLocaleString()} ₭`
+                        : carrierPaymentReq.mandatory && carrierPaymentReq.mode === 'full'
+                        ? 'ຂົນສົ່ງນີ້ບໍ່ມີປາຍທາງ ກະລຸນາໂອນເຕັມຍອດແລ້ວແນບສະລິບ'
+                        : carrierPaymentReq.mandatory
+                        ? 'ກະລຸນາໂອນມັດຈຳຕາມເງື່ອນໄຂຂົນສົ່ງແລ້ວແນບສະລິບ'
+                        : 'ສະແກນ QR ຫຼື ໂອນຜ່ານເລກບັນຊີ ແລ້ວແນບສະລິບ'}
+                    </p>
                   </div>
                 </div>
+                <span className="w-7 h-7 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+                  {effectiveShowDeposit ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
+                  )}
+                </span>
               </button>
 
               {effectiveShowDeposit && (
-                <div className="px-3.5 pb-3.5 pt-2.5 border-t border-slate-200/70 space-y-3">
-                  {/* Sleek Partial-Deposit Balance Breakdown */}
-                  {hasPartialDeposit && (
-                    <div className="grid grid-cols-2 gap-2 rounded-xl bg-white/90 border border-teal-200/70 p-2.5">
-                      <div className="flex flex-col">
-                        <span className="text-[10px] font-bold text-slate-400">ມັດຈຳແລ້ວ</span>
-                        <span className="text-xs sm:text-[13px] font-mono font-black text-emerald-600 tabular-nums">
-                          {deposit.toLocaleString()} ₭
-                        </span>
-                      </div>
-                      <div className="flex flex-col text-right border-l border-slate-200/70 pl-2">
-                        <span className="text-[10px] font-bold text-slate-400">ຍອດທີ່ເຫຼືອ</span>
-                        <span className="text-xs sm:text-[13px] font-mono font-black text-teal-700 tabular-nums">
-                          {remaining.toLocaleString()} ₭
-                        </span>
+                <div className="px-4 pb-4 pt-3 border-t border-slate-100 space-y-3.5">
+                  {/* Multi-Bank Selector Tabs (automatically shown when shop has 2+ banks) */}
+                  {availableBanks.length > 1 && (
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-bold text-slate-500">
+                        ເລືອກທະນາຄານທີ່ສະດວກໂອນ
+                      </p>
+                      <div className="p-1 rounded-xl bg-slate-100/90 border border-slate-200/70 flex flex-wrap gap-1">
+                        {availableBanks.map((bank, idx) => {
+                          const isSelected = idx === selectedBankIdx;
+                          return (
+                            <button
+                              key={bank.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedBankIdx(idx);
+                                setCopiedBankAcct(false);
+                              }}
+                              className={`flex-1 min-w-[92px] py-2 px-3 rounded-lg text-xs font-extrabold transition-all cursor-pointer active:scale-98 ${
+                                isSelected
+                                  ? 'bg-white text-sky-700 shadow-xs ring-1 ring-slate-200/90'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {bank.bankName}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
 
-                  {/* Shop Payment QR Code & Bank Account Card */}
-                  {(shopQrImage || shopAccountNumber) && (
-                    <div className="rounded-2xl bg-white border border-sky-200/80 p-3 shadow-2xs space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 text-sky-800 text-[11.5px] font-extrabold">
-                          <QrCode className="w-4 h-4 text-sky-600 shrink-0" />
-                          <span>{hasPartialDeposit ? 'ສະແກນ QR ໂອນຍອດທີ່ເຫຼືອ' : 'ສະແກນ QR ໂອນມັດຈຳ'}</span>
-                        </div>
-                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200/80">
-                          {shopName || 'ບັນຊີຮ້ານ'}
-                        </span>
-                      </div>
-
-                      {shopQrImage && (
-                        <div className="flex flex-col items-center gap-2.5 w-full">
+                  {/* Single-Layer QR Code + Unified Account & Save QR Row */}
+                  {activeBank && (
+                    <div className="space-y-2.5">
+                      {activeBank.qrImage && (
+                        <div className="flex flex-col items-center">
                           <button
                             type="button"
                             onClick={() =>
                               setEnlargedImage({
-                                url: shopQrImage,
-                                title: `QR ໂອນເງິນ • ${shopName || 'ຮ້ານຄ້າ'}`,
-                                subtitle: shopAccountName || shopAccountNumber || undefined,
+                                url: activeBank.qrImage,
+                                title: `${activeBank.bankName} • ${shopName || 'ຮ້ານຄ້າ'}`,
+                                subtitle: activeBank.accountName || activeBank.accountNumber || undefined,
                               })
                             }
-                            className="group relative w-full max-w-[320px] sm:max-w-[340px] mx-auto aspect-square rounded-2xl overflow-hidden border-2 border-sky-100 bg-white p-2 shadow-sm cursor-pointer active:scale-[0.99] transition-transform flex items-center justify-center"
-                            title="ແຕະເພື່ອຂະຫຍາຍ QR Code"
+                            className="w-full max-w-[238px] mx-auto cursor-pointer active:scale-[0.99] transition-transform block focus:outline-none"
+                            title="ແຕະເພື່ອຂະຫຍາຍ QR"
                           >
                             <img
-                              src={shopQrImage}
-                              alt="Shop Payment QR Code"
-                              className="w-full h-full object-contain rounded-xl"
+                              src={activeBank.qrImage}
+                              alt={`${activeBank.bankName} QR`}
+                              className="w-full max-h-[255px] object-contain rounded-2xl mx-auto block"
                             />
                           </button>
-
-                          <div className="grid grid-cols-2 gap-2 w-full max-w-[320px] sm:max-w-[340px] mx-auto">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setEnlargedImage({
-                                  url: shopQrImage,
-                                  title: `QR ໂອນເງິນ • ${shopName || 'ຮ້ານຄ້າ'}`,
-                                  subtitle: shopAccountName || shopAccountNumber || undefined,
-                                })
-                              }
-                              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-[11.5px] font-bold cursor-pointer active:scale-95 transition-colors"
-                            >
-                              <ZoomIn className="w-3.5 h-3.5 text-sky-600" />
-                              <span>ຂະຫຍາຍ QR</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDownloadQrImage(shopQrImage)}
-                              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11.5px] font-extrabold shadow-2xs cursor-pointer active:scale-95 transition-colors"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>ບັນທຶກຮູບ QR</span>
-                            </button>
-                          </div>
+                          <span className="text-[10.5px] font-medium text-slate-400 mt-1">
+                            ແຕະຮູບ QR ເພື່ອຂະຫຍາຍ
+                          </span>
                         </div>
                       )}
 
-                      {(shopAccountName || shopAccountNumber) && (
-                        <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            {shopAccountName && (
-                              <p className="text-[11px] font-extrabold text-slate-700 truncate">
-                                {shopAccountName}
+                      {(activeBank.accountName || activeBank.accountNumber || activeBank.qrImage) && (
+                        <div className="rounded-xl bg-slate-50/90 border border-slate-200/80 px-3 py-2.5 flex items-center justify-between gap-2.5">
+                          <div className="min-w-0 flex-1">
+                            {activeBank.accountName && (
+                              <p className="text-[11px] font-bold text-slate-500 truncate leading-tight">
+                                {availableBanks.length > 1 ? `${activeBank.bankName} · ` : ''}
+                                {activeBank.accountName}
                               </p>
                             )}
-                            {shopAccountNumber && (
-                              <p className="text-xs font-mono font-black text-slate-900 tracking-tight truncate">
-                                {shopAccountNumber}
-                              </p>
+                            {activeBank.accountNumber && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void copyToClipboard(activeBank.accountNumber);
+                                  setCopiedBankAcct(true);
+                                  setTimeout(() => setCopiedBankAcct(false), 1800);
+                                }}
+                                aria-label="ຄັດລອກເລກບັນຊີ"
+                                title="ແຕະເພື່ອຄັດລອກເລກບັນຊີ"
+                                className="mt-0.5 inline-flex items-center gap-1.5 max-w-full group cursor-pointer active:scale-98 text-left"
+                              >
+                                <span className="text-[13px] font-mono font-black text-slate-900 tracking-tight truncate">
+                                  {activeBank.accountNumber}
+                                </span>
+                                <span
+                                  className={`shrink-0 inline-flex items-center justify-center w-6 h-6 rounded-md transition-colors ${
+                                    copiedBankAcct
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : 'bg-white text-sky-600 border border-slate-200/90 group-hover:bg-sky-50'
+                                  }`}
+                                >
+                                  {copiedBankAcct ? (
+                                    <Check className="w-3.5 h-3.5 stroke-[2.8]" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </span>
+                              </button>
                             )}
                           </div>
-                          {shopAccountNumber && (
+
+                          {activeBank.qrImage && (
                             <button
                               type="button"
-                              onClick={() => {
-                                void copyToClipboard(shopAccountNumber);
-                                setCopiedBankAcct(true);
-                                setTimeout(() => setCopiedBankAcct(false), 1800);
-                              }}
-                              className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold border transition-colors cursor-pointer active:scale-95 ${
-                                copiedBankAcct
-                                  ? 'bg-emerald-600 text-white border-emerald-600'
-                                  : 'bg-white text-sky-700 border-sky-200 hover:bg-sky-50'
-                              }`}
+                              onClick={() => void handleDownloadQrImage(activeBank.qrImage)}
+                              className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11.5px] font-extrabold shadow-2xs cursor-pointer active:scale-95 transition-colors whitespace-nowrap"
                             >
-                              {copiedBankAcct ? (
-                                <>
-                                  <Check className="w-3 h-3 stroke-[2.8]" />
-                                  <span>ຄັດລອກແລ້ວ</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3 h-3" />
-                                  <span>ຄັດລອກເລກບັນຊີ</span>
-                                </>
-                              )}
+                              <Download className="w-3.5 h-3.5" />
+                              <span>ບັນທຶກ QR</span>
                             </button>
                           )}
                         </div>
@@ -2243,40 +2406,73 @@ function ShippingContent() {
                     </div>
                   )}
 
-                  {/* Deposit Amount Input + 1-Tap Presets */}
+                  {/* Simple Amount Input + Dynamic Quick-Fill Chips */}
                   <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <label className="text-[11px] font-extrabold text-slate-700">
-                        {hasPartialDeposit ? 'ຍອດໂອນປິດບິນ (ກີບ)' : 'ຍອດໂອນ (ກີບ)'}
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11.5px] font-extrabold text-slate-700">
+                        ຍອດໂອນ
                       </label>
                       <div className="flex items-center gap-1.5">
-                        {!hasPartialDeposit && (
-                          <button
-                            type="button"
-                            onClick={() => setClaimedDepositInput('20000')}
-                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border transition-all cursor-pointer active:scale-95 ${
-                              parsedClaimAmount === 20000
-                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                                : 'bg-white text-amber-700 border-amber-300 hover:bg-amber-50'
-                            }`}
-                          >
-                            20,000 ₭
-                          </button>
-                        )}
-                        {remaining > 0 && (hasPartialDeposit || remaining !== 20000) && (
+                        {carrierPaymentReq.mandatory && carrierPaymentReq.mode === 'full' ? (
                           <button
                             type="button"
                             onClick={() => setClaimedDepositInput(String(remaining))}
                             className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border transition-all cursor-pointer active:scale-95 ${
                               parsedClaimAmount === remaining
-                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                                : 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-50'
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white text-rose-700 border-rose-300 hover:bg-rose-50'
                             }`}
                           >
-                            {hasPartialDeposit
-                              ? `ໂອນຍອດທີ່ເຫຼືອ (${remaining.toLocaleString()} ₭)`
-                              : `ໂອນເຕັມ (${remaining.toLocaleString()} ₭)`}
+                            ໂອນເຕັມ {remaining.toLocaleString()} ₭
                           </button>
+                        ) : (
+                          <>
+                            {carrierPaymentReq.mandatory &&
+                            carrierPaymentReq.mode === 'deposit' &&
+                            carrierPaymentReq.requiredAmount > 0 &&
+                            carrierPaymentReq.requiredAmount < remaining ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setClaimedDepositInput(String(carrierPaymentReq.requiredAmount))
+                                }
+                                className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border transition-all cursor-pointer active:scale-95 ${
+                                  parsedClaimAmount === carrierPaymentReq.requiredAmount
+                                    ? 'bg-emerald-600 text-white border-emerald-600'
+                                    : 'bg-white text-amber-700 border-amber-300 hover:bg-amber-50'
+                                }`}
+                              >
+                                {carrierPaymentReq.requiredAmount.toLocaleString()} ₭
+                              </button>
+                            ) : (
+                              !hasPartialDeposit && (
+                                <button
+                                  type="button"
+                                  onClick={() => setClaimedDepositInput('20000')}
+                                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border transition-all cursor-pointer active:scale-95 ${
+                                    parsedClaimAmount === 20000
+                                      ? 'bg-emerald-600 text-white border-emerald-600'
+                                      : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400'
+                                  }`}
+                                >
+                                  20,000 ₭
+                                </button>
+                              )
+                            )}
+                            {remaining > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setClaimedDepositInput(String(remaining))}
+                                className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border transition-all cursor-pointer active:scale-95 ${
+                                  parsedClaimAmount === remaining
+                                    ? 'bg-emerald-600 text-white border-emerald-600'
+                                    : 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-50'
+                                }`}
+                              >
+                                ເຕັມຍອດ
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
@@ -2295,37 +2491,26 @@ function ShippingContent() {
                           setClaimedDepositInput(raw);
                         }}
                         placeholder={
-                          hasPartialDeposit
-                            ? `ຍອດທີ່ເຫຼືອ ${remaining.toLocaleString()} ₭`
-                            : 'ໃສ່ຍອດໂອນຕາມສະດວກ...'
+                          carrierPaymentReq.mandatory && carrierPaymentReq.requiredAmount > 0
+                            ? `${carrierPaymentReq.requiredAmount.toLocaleString()}`
+                            : 'ໃສ່ຈຳນວນເງິນ...'
                         }
                         className={`w-full pl-3.5 pr-11 py-2.5 text-sm rounded-xl border outline-none transition-all font-mono font-extrabold ${
-                          attemptedSubmit &&
-                          (depositValidation.reason === 'missing_amount' ||
-                            depositValidation.reason === 'missing_both')
+                          (attemptedSubmit &&
+                            (depositValidation.reason === 'missing_amount' ||
+                              depositValidation.reason === 'missing_both' ||
+                              depositValidation.reason === 'below_minimum')) ||
+                          depositValidation.reason === 'below_minimum'
                             ? 'bg-rose-50/70 border-rose-400 text-slate-900 focus:ring-2 focus:ring-rose-500/20'
                             : parsedClaimAmount > 0
                             ? 'bg-white border-emerald-400 text-emerald-950 focus:ring-2 focus:ring-emerald-500/20'
-                            : 'bg-white border-slate-200 text-slate-900 focus:border-amber-400 focus:ring-2 focus:ring-amber-400/20'
+                            : 'bg-white border-slate-200 text-slate-900 focus:border-teal-400 focus:ring-2 focus:ring-teal-400/20'
                         }`}
                       />
                       <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-extrabold text-slate-400 pointer-events-none">
                         ₭
                       </span>
                     </div>
-                    {parsedClaimAmount > 0 && (() => {
-                      const previewCod = Math.max(0, remaining - parsedClaimAmount);
-                      return (
-                        <div className="flex items-center justify-between text-[11px] font-bold text-emerald-700 px-1">
-                          <span>{previewCod === 0 ? 'ສະຖານະ:' : 'COD ຄາດຄະເນ:'}</span>
-                          <span className="font-mono font-black">
-                            {previewCod === 0
-                              ? 'ໂອນຄົບແລ້ວ • ປາຍທາງ 0 ₭ ✅'
-                              : `${previewCod.toLocaleString()} ₭`}
-                          </span>
-                        </div>
-                      );
-                    })()}
                   </div>
 
                   {/* Slip Photo Upload */}
@@ -2385,7 +2570,7 @@ function ShippingContent() {
                       ) : (
                         <>
                           <Upload className="w-4 h-4 text-emerald-600" />
-                          <span>ແນບສະລິບໂອນເງິນ</span>
+                          <span>ແນບສະລິບ</span>
                         </>
                       )}
                       <input
@@ -2403,17 +2588,24 @@ function ShippingContent() {
                   {!depositValidation.valid &&
                     (attemptedSubmit ||
                       depositValidation.reason === 'missing_slip' ||
-                      depositValidation.reason === 'missing_amount') &&
+                      depositValidation.reason === 'missing_amount' ||
+                      depositValidation.reason === 'below_minimum') &&
                     depositValidation.errorMessage && (
                       <p className="text-[11px] text-rose-600 font-bold flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-2">
                         <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                         <span>{depositValidation.errorMessage}</span>
                       </p>
                     )}
+
+                  <p className="pt-0.5 text-[10.5px] text-slate-400 font-medium flex items-center justify-center gap-1 text-center">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>ສະລິບຈະຖືກສົ່ງໃຫ້ທາງຮ້ານກວດສອບໂດຍກົງ</span>
+                  </p>
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* Validation Summary Warning (if user clicked save without completing form) */}
           {attemptedSubmit && !isFormComplete && (
@@ -2424,7 +2616,7 @@ function ShippingContent() {
                   ຍັງຕື່ມຂໍ້ມູນບໍ່ຄົບຖ້ວນ ບໍ່ສາມາດບັນທຶກໄດ້:
                 </strong>
                 <ul className="list-disc list-inside space-y-0.5 text-rose-700 font-semibold pl-1">
-                  {!transport && <li>ຍັງບໍ່ໄດ້ເລືອກ ບໍລິສັດຂົນສົ່ງ (ອານຸສິດ ຫຼື ຮຸ່ງອາລຸນ)</li>}
+                  {!transport && <li>ຍັງບໍ່ໄດ້ເລືອກ ບໍລິສັດຂົນສົ່ງ</li>}
                   {!village.trim() && <li>ຍັງບໍ່ໄດ້ປ້ອນ ຊື່ບ້ານ ຫຼື ສາຂາຂົນສົ່ງ</li>}
                   {!district.trim() && <li>ຍັງບໍ່ໄດ້ປ້ອນ ຊື່ເມືອງ</li>}
                   {!province.trim() && <li>ຍັງບໍ່ໄດ້ເລືອກ ແຂວງ</li>}

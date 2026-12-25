@@ -15,12 +15,15 @@ import {
   CloudUpload,
   LayoutGrid,
   Database,
+  Link2,
 } from 'lucide-react';
 import { STAFF_ROLE_META } from '@/app/lib/staffUtils';
+import { countActiveContactChannels } from '@/app/lib/contactLinks';
 import { needsAccountSecurityUpgrade } from '@/app/lib/authUtils';
 import { logoutAdmin, returnToPrimaryAdmin } from '@/app/components/PhoneAuth';
 import WhatsAppIcon from '@/app/storefront/components/WhatsAppIcon';
 import { getWhatsAppUrl } from '@/app/lib/phoneUtils';
+import { getEnabledTransportCarriers, TRANSPORT_CARRIERS } from '@/app/lib/transportPhones';
 import type { OrderSettingsCtx } from './useOrderSettingsState';
 
 const LegacyImageRescueModal = dynamic(
@@ -48,6 +51,7 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
     copiedIdPhone,
     shopName,
     shopLogo,
+    contactLinks,
     transportPhones,
     shopSlug,
     allShops,
@@ -197,6 +201,7 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
               shopName={shopName}
               isPrimary={isPrimaryAdmin}
               showUpgradeCard={!isPrimaryAdmin}
+              onOpenPackagesPage={() => navigateSettingsTab('packages')}
               compact
             />
           )}
@@ -227,6 +232,37 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
                 <span className="px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 text-[11px] font-extrabold tabular-nums">
                   {staffCount} ຄົນ
                 </span>
+                <ChevronRightIcon />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateSettingsTab('contact_link')}
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-teal-50/50 dark:hover:bg-teal-500/10 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-7 h-7 rounded-xl bg-gradient-to-br from-cyan-500 via-teal-500 to-emerald-600 text-white flex items-center justify-center shadow-xs shrink-0">
+                  <Link2 className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 text-left">
+                  <span className="text-[14px] sm:text-[15px] font-bold text-slate-900 dark:text-white truncate block">
+                    Contact Link (ລິ້ງຕິດຕໍ່ຮ້ານ)
+                  </span>
+                  <span className="text-[11px] text-slate-400 dark:text-slate-400 truncate block">
+                    ເບີໂທ • WhatsApp • Facebook • IG • TikTok
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {(() => {
+                  const activeCount = countActiveContactChannels(contactLinks);
+                  return activeCount > 0 ? (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold tabular-nums">
+                      {activeCount} ຊ່ອງທາງ
+                    </span>
+                  ) : null;
+                })()}
                 <ChevronRightIcon />
               </div>
             </button>
@@ -288,19 +324,19 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
                 </svg>
                 <div className="min-w-0 text-left">
                   <span className="text-[14px] sm:text-[15px] font-medium text-slate-800 dark:text-slate-100 truncate block">
-                    ເບີໂທບໍລິສັດຂົນສົ່ງ
+                    ບໍລິສັດຂົນສົ່ງ & ເບີຜູ້ຝາກ
                   </span>
                   <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate block">
-                    ອານຸສິດ • ຮຸ່ງອາລຸນ (ໃຊ້ຕອນປຣິ້ນ/ຄັດລອກບິນ)
+                    {getEnabledTransportCarriers(transportPhones)
+                      .map((c) => c.name)
+                      .join(' • ')}
                   </span>
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {(transportPhones.anousith || transportPhones.hal) && (
-                  <span className="px-2 py-0.5 rounded-full bg-indigo-500/12 text-indigo-600 dark:text-indigo-300 text-[11px] font-bold">
-                    {[transportPhones.anousith, transportPhones.hal].filter(Boolean).length}/2
-                  </span>
-                )}
+                <span className="px-2 py-0.5 rounded-full bg-indigo-500/12 text-indigo-600 dark:text-indigo-300 text-[11px] font-bold">
+                  {getEnabledTransportCarriers(transportPhones).length}/{TRANSPORT_CARRIERS.length}
+                </span>
                 <ChevronRightIcon />
               </div>
             </button>
@@ -489,6 +525,30 @@ export function SettingsHubView({ ctx }: { ctx: OrderSettingsCtx }) {
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-black">
+                    ADMIN
+                  </span>
+                  <ChevronRightIcon />
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateSettingsTab('packages')}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-emerald-50/50 dark:hover:bg-emerald-500/10 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5 min-w-0 text-left">
+                  <Crown className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 ml-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-[14px] sm:text-[15px] font-semibold text-slate-800 dark:text-slate-100 truncate">
+                      ຈັດການແພັກເກດ &amp; ກົດລະບຽບ
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      ຕັ້ງຄ່າລາຄາ, ໂຄຕ້າອໍເດີ &amp; ເບິ່ງໜ້າແພັກເກດຮ້ານຄ້າ
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
                     ADMIN
                   </span>
                   <ChevronRightIcon />

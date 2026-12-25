@@ -230,7 +230,8 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
         ? ` (${createdShopResult.monthlyPriceLak.toLocaleString()} ₭/ເດືອນ)`
         : ''
     }`;
-    return `🎉 ບັນຊີຮ້ານຄ້າ PreOrder ພ້ອມໃຊ້ງານແລ້ວ!\n\n🏪 ຮ້ານ: ${createdShopResult.shopName}\n🔗 ເຂົ້າແອັບ: ${adminAppUrl}\n📱 ເບີໂທ: 0${createdShopResult.phone}\n🔑 PIN: ${createdShopResult.pin}${planLine}${sfLine}`;
+    const loginUrl = `${adminAppUrl}/?login=1&shop=${encodeURIComponent(createdShopResult.shopSlug)}`;
+    return `🎉 ບັນຊີຮ້ານຄ້າ PreOrder ພ້ອມໃຊ້ງານແລ້ວ!\n\n🏪 ຮ້ານ: ${createdShopResult.shopName}\n🔗 ເຂົ້າແອັບ: ${loginUrl}\n📱 ເບີໂທ: 0${createdShopResult.phone}\n🔑 PIN: ${createdShopResult.pin}${planLine}${sfLine}`;
   };
 
   const copyManualCredentials = async () => {
@@ -473,8 +474,8 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
               <span className="text-[11px] text-slate-400">ໃສ່ 0 = ບໍ່ຈຳກັດ</span>
             </div>
 
-            {/* 4 Clean Preset Pills */}
-            <div className="grid grid-cols-4 gap-1.5">
+            {/* Clean Preset Pills (50..500 orders) */}
+            <div className="grid grid-cols-5 gap-1.5">
               {ORDER_PLAN_PRESETS.map((p) => {
                 const active =
                   newShopOrderLimit === p.orders && newShopMonthlyPrice === p.price;
@@ -693,7 +694,7 @@ export function SettingsNewShopTab({ ctx }: { ctx: OrderSettingsCtx }) {
             </div>
 
             <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200/70 dark:border-slate-700 font-mono text-[11.5px] space-y-1 text-slate-700 dark:text-slate-200">
-              <p>🔗 {displayAdminHost}</p>
+              <p className="break-all">🔗 {`${displayAdminHost}/?login=1&shop=${encodeURIComponent(createdShopResult.shopSlug)}`}</p>
               <p>
                 📱 <strong>0{createdShopResult.phone}</strong> · 🔑{' '}
                 <strong>{createdShopResult.pin}</strong>

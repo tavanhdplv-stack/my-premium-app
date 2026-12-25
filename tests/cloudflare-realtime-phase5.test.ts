@@ -57,7 +57,19 @@ describe('Phase 5: Cloudflare Durable Objects WebSocket Realtime (ShopRealtimeRo
 
     const room = new ShopRealtimeRoom(mockCtx, {});
 
-    // 1. Broadcast db_change event
+    // 1. Broadcast db_change event + prune expired session socket
+    let expiredCloseCode = 0;
+    const sockExpired = {
+      send: () => {
+        throw new Error('expired socket must never receive broadcast');
+      },
+      deserializeAttachment: () => ({ shopId: 'namfon', exp: Math.floor(Date.now() / 1000) - 60 }),
+      close: (code: number) => {
+        expiredCloseCode = code;
+      },
+    };
+    sockets.push(sockExpired);
+
     const res = await room.fetch(
       new Request('https://shop-room.internal/broadcast', {
         method: 'POST',
@@ -69,8 +81,9 @@ describe('Phase 5: Cloudflare Durable Objects WebSocket Realtime (ShopRealtimeRo
     const data = (await res.json()) as { ok: boolean; delivered: number; pruned: number };
     assert.equal(data.ok, true);
     assert.equal(data.delivered, 2);
-    assert.equal(data.pruned, 1);
+    assert.equal(data.pruned, 2);
     assert.equal(deadClosed, true);
+    assert.equal(expiredCloseCode, 4001);
 
     assert.equal(receivedA.length, 1);
     assert.equal(receivedB.length, 1);
@@ -79,15 +92,18 @@ describe('Phase 5: Cloudflare Durable Objects WebSocket Realtime (ShopRealtimeRo
     assert.equal(parsedA.table, 'orders');
     assert.equal(parsedA.recordId, 'ord-99');
 
-    // 2. Ping/pong heartbeat
+    // 2. Ping/pong heartbeat & RFC 6455 close code sanitization (1005 -> 1000)
     await room.webSocketMessage(sockA, 'ping');
     assert.equal(receivedA[1], 'pong');
+    let sanitizedCode = 0;
+    await room.webSocketClose({ close: (c: number) => { sanitizedCode = c; } }, 1005, 'No status');
+    assert.equal(sanitizedCode, 1000);
 
     // 3. Status endpoint
     const statusRes = await room.fetch(new Request('https://shop-room.internal/status'));
     const statusData = (await statusRes.json()) as { ok: boolean; connectedClients: number; hibernatable: boolean };
     assert.equal(statusData.ok, true);
-    assert.equal(statusData.connectedClients, 3);
+    assert.equal(statusData.connectedClients, 4);
     assert.equal(statusData.hibernatable, true);
   });
 
@@ -131,18 +147,34 @@ describe('Phase 5: Cloudflare Durable Objects WebSocket Realtime (ShopRealtimeRo
       SECRET
     );
 
-    // 1. Unauthenticated /realtime/ws rejected (401)
+    // 1. Missing Origin rejected (403) and unauthenticated /realtime/ws rejected (401)
+    const noOriginWs = await worker.fetch(
+      new Request('https://worker.example/realtime/ws', { method: 'GET' }),
+      env
+    );
+    assert.equal(noOriginWs.status, 403);
+
     const unauthWs = await worker.fetch(
       new Request('https://worker.example/realtime/ws', { method: 'GET', headers: { Origin: ORIGIN } }),
       env
     );
     assert.equal(unauthWs.status, 401);
 
-    // 2. Non-upgrade GET /realtime/ws with valid JWT returns 426 Upgrade Required
-    const nonUpgrade = await worker.fetch(
+    // 1b. Query-string ?token= is rejected (must use Sec-WebSocket-Protocol or Authorization header)
+    const queryTokenWs = await worker.fetch(
       new Request(`https://worker.example/realtime/ws?token=${shopAJwt}`, {
         method: 'GET',
         headers: { Origin: ORIGIN },
+      }),
+      env
+    );
+    assert.equal(queryTokenWs.status, 401);
+
+    // 2. Non-upgrade GET /realtime/ws with valid Sec-WebSocket-Protocol JWT returns 426 Upgrade Required
+    const nonUpgrade = await worker.fetch(
+      new Request('https://worker.example/realtime/ws', {
+        method: 'GET',
+        headers: { Origin: ORIGIN, 'Sec-WebSocket-Protocol': `preorder-rt, bearer.${shopAJwt}` },
       }),
       env
     );

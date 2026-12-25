@@ -11,6 +11,8 @@ import { SettingsAccountProfileTab } from './order-settings/SettingsAccountProfi
 import { SettingsNewShopTab } from './order-settings/SettingsNewShopTab';
 import { SettingsShopsListTab } from './order-settings/SettingsShopsListTab';
 import { SettingsShopProfileTab } from './order-settings/SettingsShopProfileTab';
+import { SettingsPackagesTab } from './order-settings/SettingsPackagesTab';
+import { SettingsContactLinkTab } from './order-settings/SettingsContactLinkTab';
 import { SettingsNotificationsTab } from './order-settings/SettingsNotificationsTab';
 import { SettingsGeneralTab } from './order-settings/SettingsGeneralTab';
 import { SettingsSecurityTab } from './order-settings/SettingsSecurityTab';
@@ -170,6 +172,8 @@ export default function OrderSettings(props: OrderSettingsProps = {}) {
       <SettingsNewShopTab ctx={ctx} />
       <SettingsShopsListTab ctx={ctx} />
       <SettingsShopProfileTab ctx={ctx} />
+      <SettingsPackagesTab ctx={ctx} />
+      <SettingsContactLinkTab ctx={ctx} />
       <SettingsNotificationsTab ctx={ctx} />
       <SettingsGeneralTab ctx={ctx} />
       <SettingsSecurityTab ctx={ctx} />

@@ -33,6 +33,7 @@ import {
   formatArchiveBytes,
   type ArchiveStatsResponse,
 } from '@/app/lib/archiveUtils';
+import { getCloudflareMigrationFlags } from '@/app/lib/cloudflareBackendFlags';
 
 async function getR2ImageStorageUsage(): Promise<{ bytes: number; files: number }> {
   const uploadUrl = (process.env.NEXT_PUBLIC_R2_UPLOAD_URL || '').trim();
@@ -321,8 +322,14 @@ export default function StorageUsage({ variant = 'header' }: { variant?: 'header
   };
   const imgLabel = imgStorageStatus === 'ready' ? `${imgRemainingPct}%` : imgStorageStatus === 'loading' ? '...' : '—';
 
+  const cfFlags = getCloudflareMigrationFlags();
+  const isCfD1Active = cfFlags.ordersPrimary || cfFlags.notes || cfFlags.storefront;
   const d1LimitBytes = d1Stats?.freeTierLimitBytes || D1_FREE_TIER_LIMIT_BYTES;
-  const d1UsedBytes = d1Stats?.estimatedBytes || 0;
+  const d1CoreBytes = d1Stats?.coreDbBytes || 0;
+  const d1ArchiveBytes = d1Stats?.estimatedBytes || 0;
+  const d1CoreOrders = d1Stats?.coreOrderCount ?? orderCount;
+  const d1ArchiveOrders = d1Stats?.totalOrders || 0;
+  const d1UsedBytes = d1CoreBytes + d1ArchiveBytes;
   const d1RemainingBytes = Math.max(0, d1LimitBytes - d1UsedBytes);
   const d1UsedPct =
     d1Status === 'ready' && d1UsedBytes > 0
@@ -569,7 +576,11 @@ export default function StorageUsage({ variant = 'header' }: { variant?: 'header
                     </div>
                     <p className="text-[9px] text-slate-400">
                       {isPrimary
-                        ? 'Supabase (ງານສົດ & Realtime) · ຟຣີ 500 MB'
+                        ? isCfD1Active
+                          ? 'Cloudflare D1 ຫຼັກ + ສຳຮອງ Supabase · ຟຣີ 500 MB'
+                          : 'Supabase (ງານສົດ & Realtime) · ຟຣີ 500 MB'
+                        : isCfD1Active
+                        ? `Cloudflare D1 · ໂຄຕ້າ ${fmtMb(effDbLimit)}`
                         : `Supabase (ງານສົດ) · ໂຄຕ້າ ${fmtMb(effDbLimit)}`}
                     </p>
                   </div>
@@ -627,13 +638,13 @@ export default function StorageUsage({ variant = 'header' }: { variant?: 'header
                   </div>
                 </div>
 
-                {/* 1b. Cloudflare D1 Archive Storage Card (Free 5 GB) */}
+                {/* 1b. Cloudflare D1 Storage Card (Live preorder-core + Archive, Free 5 GB) */}
                 <div className="p-3 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-500/30 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <Archive className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                       <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
-                        ຄັງປະຫວັດອໍເດີເກົ່າ (Cloudflare D1)
+                        {isCfD1Active ? 'ຖານຂໍ້ມູນ Cloudflare D1 (ຫຼັກ + ຄັງເກົ່າ)' : 'ຄັງປະຫວັດອໍເດີເກົ່າ (Cloudflare D1)'}
                       </span>
                     </div>
                     <span
@@ -672,17 +683,21 @@ export default function StorageUsage({ variant = 'header' }: { variant?: 'header
                   <div className="flex items-center justify-between text-[10px]">
                     <span className="text-slate-500 dark:text-slate-400">
                       {d1Status === 'ready' && d1Stats
-                        ? `ໃຊ້ ${formatArchiveBytes(d1UsedBytes)} · ${d1Stats.totalOrders.toLocaleString()} ອໍເດີ`
+                        ? d1CoreBytes > 0 || d1CoreOrders > 0
+                          ? `ໃຊ້ ${formatArchiveBytes(d1UsedBytes)} · ຫຼັກ ${d1CoreOrders.toLocaleString()} · ຄັງເກົ່າ ${d1ArchiveOrders.toLocaleString()} ອໍເດີ`
+                          : `ໃຊ້ ${formatArchiveBytes(d1ArchiveBytes)} · ${d1ArchiveOrders.toLocaleString()} ອໍເດີ`
                         : d1Status === 'loading'
                         ? 'ກຳລັງອ່ານຂໍ້ມູນ D1...'
-                        : 'ຍັງບໍ່ມີອໍເດີໃນຄັງປະຫວັດ'}
+                        : 'ຍັງບໍ່ມີຂໍ້ມູນ D1'}
                     </span>
                     <span className="font-bold text-emerald-600 dark:text-emerald-400">
                       {d1Status === 'ready' ? `ເຫຼືອ ${formatArchiveBytes(d1RemainingBytes)}` : 'ຟຣີ 5 GB'}
                     </span>
                   </div>
                   <p className="text-[9px] text-slate-400">
-                    Cloudflare D1 Archive · ຟຣີ 5 GB · ຍ້າຍອໍເດີເກົ່າໄດ້ທີ່ ຕັ້ງຄ່າ → ສຳຮອງຂໍ້ມູນ &amp; ຄູ່ມື
+                    {isCfD1Active
+                      ? 'Cloudflare D1 (preorder-core + archive) · ຟຣີ 5 GB · ອ່ານ 100% ຈາກ D1 ຫຼຸດພາລະ Supabase ~90%'
+                      : 'Cloudflare D1 Archive · ຟຣີ 5 GB · ຍ້າຍອໍເດີເກົ່າໄດ້ທີ່ ຕັ້ງຄ່າ → ສຳຮອງຂໍ້ມູນ & ຄູ່ມື'}
                   </p>
                 </div>
 

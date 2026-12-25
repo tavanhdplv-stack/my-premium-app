@@ -45,8 +45,11 @@ import {
 } from '@/app/lib/depositClaimUtils';
 import {
   TransportPhones,
+  TRANSPORT_CARRIERS,
+  getEnabledTransportCarriers,
   getLocalTransportPhones,
   saveLocalTransportPhones,
+  sanitizeTransportPhones,
   resolveSenderPhoneForTransport,
 } from '@/app/lib/transportPhones';
 import { useOrderHighlights, getOrderCardHighlightClasses } from '@/app/lib/useOrderHighlights';
@@ -70,7 +73,7 @@ import {
   getCachedCustomLaoBranches,
   saveCustomLaoBranch,
 } from '@/app/lib/laoBranchesStore';
-import { getCustomerShippingLink } from '@/app/lib/orderLinkUtils';
+import { formatShippingLinkCopyMessage, getCustomerShippingLink } from '@/app/lib/orderLinkUtils';
 import { getItemImageUrl } from '@/app/lib/uploadImage';
 import { BaseModal } from '@/app/components/BaseModal';
 import { ResilientImage } from '@/app/components/ResilientImage';
@@ -118,7 +121,7 @@ interface BillOrder {
 }
 
 const PREPARING_BILL_STATUS = 'ກຽມສົ່ງເຄື່ອງ';
-const STANDARD_TRANSPORTS = ['ອານຸສິດ', 'ຮຸ່ງອາລຸນ'] as const;
+const STANDARD_TRANSPORTS = TRANSPORT_CARRIERS.map((c) => c.id);
 
 function parseCustomSenderPhone(notes?: string): string {
   const m = String(notes || '').match(/\[CUSTOM_SENDER_PHONE:([^\]]+)\]/);
@@ -408,16 +411,7 @@ export default function OrderBills({
               resolvedPhone = formatPhoneWithZero(obj.shopPhone);
             }
             if (obj?.transportPhones && typeof obj.transportPhones === 'object') {
-              resolvedTp = {
-                anousith:
-                  typeof obj.transportPhones.anousith === 'string'
-                    ? obj.transportPhones.anousith.trim()
-                    : '',
-                hal:
-                  typeof obj.transportPhones.hal === 'string'
-                    ? obj.transportPhones.hal.trim()
-                    : '',
-              };
+              resolvedTp = sanitizeTransportPhones(obj.transportPhones);
               saveLocalTransportPhones(resolvedTp, shopSlug);
             }
           } catch {}
@@ -696,12 +690,12 @@ export default function OrderBills({
 
   const handleCopyShippingLink = (order: BillOrder) => {
     const link = getCustomerShippingLink(order.id, order.public_token, shopSlug);
-    if (!link) return;
-    const textToCopy = `🔗 ລິ້ງຕື່ມຂໍ້ມູນທີ່ຢູ່ຈັດສົ່ງ:\n${link}`;
+    const textToCopy = formatShippingLinkCopyMessage(link);
+    if (!textToCopy) return;
     void copyToClipboard(textToCopy);
     setCopiedId(`ship_link_${order.id}`);
     setTimeout(() => setCopiedId((prev) => (prev === `ship_link_${order.id}` ? null : prev)), 1800);
-    setStatusFeedback({ msg: 'ຄັດລອກລິ້ງໃຫ້ລູກຄ້າຕື່ມທີ່ຢູ່ແລ້ວ! ✅', type: 'success' });
+    setStatusFeedback({ msg: 'ຄັດລອກລິ້ງທີ່ຢູ່ & ຕິດຕາມສິນຄ້າແລ້ວ! ✅', type: 'success' });
     setTimeout(() => setStatusFeedback(null), 2200);
   };
 
@@ -2238,26 +2232,29 @@ export default function OrderBills({
             <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200">
               ຂົນສົ່ງ
             </label>
-            <div className="grid grid-cols-3 gap-1.5">
-              {STANDARD_TRANSPORTS.map((t) => {
-                const active = !isCustomTransportMode && editTransport === t;
+            <div className="flex flex-wrap gap-1.5">
+              {getEnabledTransportCarriers(transportPhones).map((c) => {
+                const active = !isCustomTransportMode && editTransport === c.id;
                 return (
                   <button
-                    key={t}
+                    key={c.key}
                     type="button"
                     onClick={() => {
                       setIsCustomTransportMode(false);
-                      setEditTransport(t);
+                      setEditTransport(c.id);
                     }}
-                    className={`h-9 rounded-xl text-xs font-extrabold border transition-all cursor-pointer active:scale-95 ${
+                    className={`h-9 px-3 rounded-xl text-xs font-extrabold border transition-all cursor-pointer active:scale-95 inline-flex items-center gap-1.5 ${
                       active
-                        ? t === 'ອານຸສິດ'
-                          ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                          : 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                        ? c.accent.chipActive
                         : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
                     }`}
                   >
-                    {t}
+                    <img
+                      src={c.logo}
+                      alt={c.name}
+                      className={`w-4 h-4 rounded-sm bg-white ${c.logoFit === 'cover' ? 'object-cover' : 'object-contain'}`}
+                    />
+                    <span>{c.name}</span>
                   </button>
                 );
               })}
@@ -2265,7 +2262,7 @@ export default function OrderBills({
                 type="button"
                 onClick={() => {
                   setIsCustomTransportMode(true);
-                  if (STANDARD_TRANSPORTS.includes(editTransport as (typeof STANDARD_TRANSPORTS)[number])) {
+                  if (STANDARD_TRANSPORTS.includes(editTransport)) {
                     setEditTransport('');
                   }
                   if (!editCustomSenderPhone.trim()) {
@@ -2273,7 +2270,7 @@ export default function OrderBills({
                     setEditCustomSenderPhone(normalizeLaoPhone(fallbackSender));
                   }
                 }}
-                className={`h-9 rounded-xl text-xs font-extrabold border transition-all inline-flex items-center justify-center gap-1 cursor-pointer active:scale-95 ${
+                className={`h-9 px-3 rounded-xl text-xs font-extrabold border transition-all inline-flex items-center justify-center gap-1 cursor-pointer active:scale-95 ${
                   isCustomTransportMode
                     ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
                     : 'bg-violet-50/70 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300 border-violet-200/90 dark:border-violet-500/35 hover:bg-violet-100/80'

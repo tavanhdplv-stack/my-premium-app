@@ -438,8 +438,13 @@ export function StorefrontSettingsTab({ ctx }: { ctx: StorefrontManagerCtx }) {
                     </div>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    ຕົວຢ່າງ: <span className="font-mono text-slate-600 dark:text-slate-300">https://www.facebook.com/yourpagename</span>
+                    ຕົວຢ່າງ: <span className="font-mono text-slate-600 dark:text-slate-300">https://www.facebook.com/profile.php?id=...</span> ຫຼື <span className="font-mono text-slate-600 dark:text-slate-300">https://www.facebook.com/yourpagename</span>
                   </p>
+                  {tempSettings.facebookUrl && /facebook\.com\/share\//i.test(tempSettings.facebookUrl) && (
+                    <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400 leading-relaxed">
+                      ⚠️ ລິ້ງແຊຣ໌ (/share/) ອາດເປີດບໍ່ໄດ້ໃນ TikTok — ແນະນຳໃຫ້ປ່ຽນເປັນລິ້ງໜ້າເພຈໂດຍກົງ
+                    </p>
+                  )}
                 </div>
 
                 {/* 2. TikTok Channel */}

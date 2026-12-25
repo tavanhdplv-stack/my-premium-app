@@ -257,20 +257,29 @@ export function Toast({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: -20, scale: 0.95 }}
+      initial={{ opacity: 0, y: -14, scale: 0.92 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: -20, scale: 0.95 }}
-      className="fixed top-6 left-1/2 -translate-x-1/2 z-[200] pointer-events-none"
+      exit={{ opacity: 0, y: -12, scale: 0.94 }}
+      transition={{ type: 'spring', stiffness: 480, damping: 32 }}
+      className="fixed top-[max(14px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[200] pointer-events-none max-w-[calc(100vw-32px)]"
     >
-      <div className={`px-6 py-3.5 rounded-[24px] border shadow-[0_15px_40px_rgba(0,0,0,0.12)] backdrop-blur-xl text-sm font-bold flex items-center gap-3 ${
+      <div className={`px-3.5 py-1.5 rounded-full border shadow-[0_8px_24px_-4px_rgba(15,23,42,0.28)] backdrop-blur-xl text-[12px] font-bold tracking-[-0.01em] flex items-center gap-1.5 whitespace-nowrap ${
         type === 'success'
-          ? 'bg-emerald-50/95 dark:bg-emerald-900/90 border-emerald-200/60 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+          ? 'bg-slate-900/92 dark:bg-slate-800/95 border-white/15 text-white'
           : type === 'info'
-          ? 'bg-indigo-50/95 dark:bg-indigo-900/90 border-indigo-200/60 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300'
-          : 'bg-rose-50/95 dark:bg-rose-900/90 border-rose-200/60 dark:border-rose-700 text-rose-700 dark:text-rose-300'
+          ? 'bg-slate-900/92 dark:bg-slate-800/95 border-white/15 text-white'
+          : 'bg-rose-600/95 dark:bg-rose-700/95 border-rose-300/30 text-white'
       }`}>
-        {type === 'success' ? <CheckIcon className="w-5 h-5" /> : type === 'info' ? <ArrowPathIcon className="w-5 h-5 animate-spin" /> : <ExclamationTriangleIcon className="w-5 h-5" />}
-        {msg}
+        {type === 'success' ? (
+          <span className="w-4 h-4 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+            <CheckIcon className="w-2.5 h-2.5 stroke-[3]" />
+          </span>
+        ) : type === 'info' ? (
+          <ArrowPathIcon className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
+        ) : (
+          <ExclamationTriangleIcon className="w-3.5 h-3.5 text-white shrink-0" />
+        )}
+        <span className="truncate max-w-[240px] sm:max-w-[360px]">{msg}</span>
       </div>
     </motion.div>
   );

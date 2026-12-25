@@ -157,7 +157,14 @@ describe('Phase 4: Cloudflare D1 Stock Catalog, Storefront Products & Public Sho
     assert.equal(profile.shopSlug, 'sub_shop');
     assert.equal(profile.shopPhone, '2098765432', 'Must use shop_accounts.phone and never leak primary admin phone');
     assert.equal(profile.bcelAccountName, 'SUB CO');
-    assert.deepEqual(profile.transportPhones, { anousith: '20111', hal: '20222' });
+    assert.deepEqual(profile.transportPhones, {
+      anousith: '20111',
+      hal: '20222',
+      mixay: '',
+      jt: '',
+      unitel: '',
+      enabled: ['anousith', 'hal'],
+    });
   });
 
   it('routes public storefront/RPC requests to Cloudflare D1 without JWT and keeps public storefront_orders on Supabase', async () => {

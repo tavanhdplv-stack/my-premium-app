@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { formatPhoneWithZero } from './phoneUtils';
-import type { TransportPhones } from './transportPhones';
+import { sanitizeTransportPhones, type TransportPhones } from './transportPhones';
+import { resolveShopBankAccounts, type ShopBankAccount } from './bankAccounts';
 import { parseOrderDiscount, computeDiscountAmount } from './discountUtils';
 import { getStorefrontDisplayHost, getStorefrontShopUrl } from './siteUrls';
 import { encodeHexPrefixToShortCode } from './shortLinkUtils';
@@ -34,6 +35,44 @@ export const LOCKED_SHIPPING_STATUSES = new Set([
   'ໄດ້ຮັບເງິນແລ້ວ',
   'ປິດບິນແລ້ວ',
 ]);
+
+export const SHIPPING_LINK_COPY_LABEL =
+  '🔗 ລິ້ງຕື່ມ/ແກ້ໄຂທີ່ຢູ່ຈັດສົ່ງ & ຕິດຕາມສິນຄ້າ:';
+
+export function formatShippingLinkCopyMessage(
+  shippingLink?: string | null,
+  customLabel?: string | null,
+  extraNote?: string | null
+): string {
+  const clean = String(shippingLink || '').trim();
+  if (!clean) return '';
+  const label = String(customLabel || '').trim() || SHIPPING_LINK_COPY_LABEL;
+  const note = String(extraNote || '').trim();
+  return note ? `${label}\n${clean}\n${note}` : `${label}\n${clean}`;
+}
+
+export const SHIPPING_TRACKING_STEPS = [
+  { step: 1, key: 'preparing', label: 'ກຽມສົ່ງເຄື່ອງ' },
+  { step: 2, key: 'shipped', label: 'ສົ່ງເຄື່ອງແລ້ວ' },
+  { step: 3, key: 'billed', label: 'ສົ່ງບິນແລ້ວ' },
+] as const;
+
+/**
+ * Maps an order status to the 3-step customer tracking stage:
+ * -1 = cancelled (ຍົກເລີກອໍເດີ)
+ *  0 = pre-shipping (ຮັບອໍເດີແລ້ວ / ສັ່ງເຄື່ອງແລ້ວ / ເຄື່ອງມາຮອດແລ້ວ)
+ *  1 = preparing (ກຽມສົ່ງເຄື່ອງ)
+ *  2 = shipped (ສົ່ງເຄື່ອງແລ້ວ / ສົ່ງເຄື່ອງໃຫ້ລູກຄ້າແລ້ວ)
+ *  3 = bill sent / completed (ສົ່ງບິນແລ້ວ / ໄດ້ຮັບເງິນແລ້ວ / ປິດບິນແລ້ວ)
+ */
+export function getShippingTrackingStage(status?: string | null): -1 | 0 | 1 | 2 | 3 {
+  const s = String(status || '').trim();
+  if (s === 'ຍົກເລີກອໍເດີ') return -1;
+  if (s === 'ສົ່ງບິນແລ້ວ' || s === 'ໄດ້ຮັບເງິນແລ້ວ' || s === 'ປິດບິນແລ້ວ') return 3;
+  if (s === 'ສົ່ງເຄື່ອງແລ້ວ' || s === 'ສົ່ງເຄື່ອງໃຫ້ລູກຄ້າແລ້ວ') return 2;
+  if (s === 'ກຽມສົ່ງເຄື່ອງ') return 1;
+  return 0;
+}
 
 export function isShippingEditableByCustomer(status?: string | null): boolean {
   return !LOCKED_SHIPPING_STATUSES.has((status || '').trim());
@@ -104,6 +143,79 @@ export interface ShippingWhatsAppOrderInput {
   total_sales?: number | string | null;
   payment_method?: string | null;
   notes?: string | null;
+  /** Optional shop-customized link header label */
+  linkLabel?: string | null;
+  /** Optional shop-customized closing note appended at the bottom of the WhatsApp message */
+  footerText?: string | null;
+}
+
+const WA_SHIPPING_FOOTER_STORAGE_PREFIX = 'waShippingFooter_v1_';
+const SHIPPING_LINK_LABEL_STORAGE_PREFIX = 'shippingLinkLabel_v1_';
+
+function resolveWaFooterStorageKey(shopSlug?: string | null): string {
+  const raw = String(shopSlug || '').trim().toLowerCase();
+  const normalized =
+    !raw || raw === 'namfon' || raw === '2055796816' || raw === '02055796816' || raw === 'main_settings'
+      ? 'namfon'
+      : raw.replace(/[^a-z0-9_-]/g, '');
+  return `${WA_SHIPPING_FOOTER_STORAGE_PREFIX}${normalized || 'namfon'}`;
+}
+
+function resolveShippingLinkLabelStorageKey(shopSlug?: string | null): string {
+  const raw = String(shopSlug || '').trim().toLowerCase();
+  const normalized =
+    !raw || raw === 'namfon' || raw === '2055796816' || raw === '02055796816' || raw === 'main_settings'
+      ? 'namfon'
+      : raw.replace(/[^a-z0-9_-]/g, '');
+  return `${SHIPPING_LINK_LABEL_STORAGE_PREFIX}${normalized || 'namfon'}`;
+}
+
+export function getStoredShippingLinkLabel(shopSlug?: string | null): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return (localStorage.getItem(resolveShippingLinkLabelStorageKey(shopSlug)) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function saveStoredShippingLinkLabel(label: string, shopSlug?: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const clean = String(label || '').trim().slice(0, 200);
+    const key = resolveShippingLinkLabelStorageKey(shopSlug);
+    if (clean) {
+      localStorage.setItem(key, clean);
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function getStoredWaShippingFooter(shopSlug?: string | null): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return (localStorage.getItem(resolveWaFooterStorageKey(shopSlug)) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function saveStoredWaShippingFooter(footer: string, shopSlug?: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const clean = String(footer || '').trim().slice(0, 500);
+    const key = resolveWaFooterStorageKey(shopSlug);
+    if (clean) {
+      localStorage.setItem(key, clean);
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 /**
@@ -174,8 +286,13 @@ export function buildOrderShippingWhatsAppMessage(order: ShippingWhatsAppOrderIn
   if (shippingLink) {
     sections.push(
       '-----------------------------',
-      `🔗 ລິ້ງຕື່ມຂໍ້ມູນທີ່ຢູ່ຈັດສົ່ງ:\n${shippingLink}`
+      formatShippingLinkCopyMessage(shippingLink, order?.linkLabel)
     );
+  }
+
+  const cleanFooter = typeof order?.footerText === 'string' ? order.footerText.trim() : '';
+  if (cleanFooter) {
+    sections.push('-----------------------------', cleanFooter);
   }
 
   return sections.join('\n');
@@ -387,6 +504,7 @@ export interface ShopBrandingInfo {
   bcelQrImage?: string;
   bcelAccountName?: string;
   bcelAccountNumber?: string;
+  bankAccounts?: ShopBankAccount[];
 }
 
 /**
@@ -411,10 +529,11 @@ export async function fetchShopBrandingForOrder(data: any): Promise<ShopBranding
   let shopName = '';
   let shopPhone = '';
   let shopLogo = '';
-  let transportPhones: TransportPhones = { anousith: '', hal: '' };
+  let transportPhones: TransportPhones = sanitizeTransportPhones(null);
   let bcelQrImage = '';
   let bcelAccountName = '';
   let bcelAccountNumber = '';
+  let rawBankAccounts: unknown = undefined;
 
   const isPlaceholderQr = (url?: string | null) =>
     !url || url.includes('images.unsplash.com/photo-1595079672139');
@@ -442,11 +561,11 @@ export async function fetchShopBrandingForOrder(data: any): Promise<ShopBranding
       if (typeof p.bcelAccountNumber === 'string' && p.bcelAccountNumber.trim()) {
         bcelAccountNumber = p.bcelAccountNumber.trim();
       }
+      if (Array.isArray(p.bankAccounts) && p.bankAccounts.length > 0) {
+        rawBankAccounts = p.bankAccounts;
+      }
       if (p.transportPhones && typeof p.transportPhones === 'object') {
-        transportPhones = {
-          anousith: typeof p.transportPhones.anousith === 'string' ? p.transportPhones.anousith.trim() : '',
-          hal: typeof p.transportPhones.hal === 'string' ? p.transportPhones.hal.trim() : '',
-        };
+        transportPhones = sanitizeTransportPhones(p.transportPhones);
       }
     }
     if (isNamfon && !shopPhone) {
@@ -481,14 +600,22 @@ export async function fetchShopBrandingForOrder(data: any): Promise<ShopBranding
     }
   } catch {}
 
+  const bankAccounts = resolveShopBankAccounts({
+    bankAccounts: rawBankAccounts,
+    bcelQrImage,
+    bcelAccountName,
+    bcelAccountNumber,
+  });
+
   return {
     shopName: shopName || (isNamfon ? 'ຮ້ານ ນໍ້າຝົນ' : 'ຮ້ານຄ້າ'),
     shopPhone: shopPhone || (isNamfon ? '020 5579 6816' : ''),
     shopLogo,
     shopSlug: detectedSlug,
     transportPhones,
-    bcelQrImage: bcelQrImage || undefined,
-    bcelAccountName: bcelAccountName || undefined,
-    bcelAccountNumber: bcelAccountNumber || undefined,
+    bcelQrImage: bcelQrImage || bankAccounts[0]?.qrImage || undefined,
+    bcelAccountName: bcelAccountName || bankAccounts[0]?.accountName || undefined,
+    bcelAccountNumber: bcelAccountNumber || bankAccounts[0]?.accountNumber || undefined,
+    bankAccounts,
   };
 }

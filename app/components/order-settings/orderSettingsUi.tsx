@@ -119,6 +119,7 @@ export type CategoryTab =
   | 'hub'
   | 'profile'
   | 'shop'
+  | 'contact_link'
   | 'staff'
   | 'shops'
   | 'new_shop'
@@ -128,4 +129,5 @@ export type CategoryTab =
   | 'pin'
   | 'phone'
   | 'transport_phones'
+  | 'packages'
   | 'backup';

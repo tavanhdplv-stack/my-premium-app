@@ -4,6 +4,7 @@
 
 const DEFAULT_STOREFRONT_URL = 'https://lao-preoder-shop.pages.dev';
 const DEFAULT_ADMIN_URL = 'https://lao-preoder.pages.dev';
+const DEFAULT_CONTACT_URL = 'https://contact-la.pages.dev';
 
 export function normalizeBaseUrl(raw: string | undefined | null, fallback: string): string {
   const trimmed = String(raw || '').trim();
@@ -44,4 +45,16 @@ export function getAdminBaseUrl(): string {
 export function getStorefrontShopUrl(shopSlug?: string | null): string {
   const clean = String(shopSlug || 'namfon').trim() || 'namfon';
   return `${getStorefrontBaseUrl()}?shop=${encodeURIComponent(clean)}`;
+}
+
+export function getContactBaseUrl(): string {
+  return normalizeBaseUrl(process.env.NEXT_PUBLIC_CONTACT_URL, DEFAULT_CONTACT_URL);
+}
+
+export function getShopContactUrl(shopSlug?: string | null): string {
+  const clean = String(shopSlug || 'namfon')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '') || 'namfon';
+  return `${getContactBaseUrl()}/${encodeURIComponent(clean)}`;
 }

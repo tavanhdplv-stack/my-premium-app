@@ -3,7 +3,8 @@
 import React from 'react';
 import { StorefrontSettings } from '../types';
 import WhatsAppIcon from './WhatsAppIcon';
-import { getWhatsAppNumber, toSafeHttpUrl } from '../storeData';
+import { toSafeHttpUrl } from '../storeData';
+import { buildFacebookHref, buildWhatsAppHref, DEFAULT_WHATSAPP_GREETING } from '@/app/lib/contactLinks';
 import { Truck, CreditCard, Package, BookOpen, MessageCircle } from 'lucide-react';
 
 interface StoreFooterProps {
@@ -36,9 +37,9 @@ export default function StoreFooter({
   onOpenContact,
   onOpenHowToOrder,
 }: StoreFooterProps) {
-  const waNumber = getWhatsAppNumber(settings.shopPhone);
+  const waHref = buildWhatsAppHref(settings.shopPhone, DEFAULT_WHATSAPP_GREETING);
 
-  const fbUrl = toSafeHttpUrl(settings.facebookUrl);
+  const fbUrl = buildFacebookHref(settings.facebookUrl);
   const tiktokUrl = toSafeHttpUrl(settings.tiktokShopUrl || settings.tiktokMainUrl);
 
   return (
@@ -54,11 +55,9 @@ export default function StoreFooter({
 
           <div className="flex flex-wrap items-center gap-2">
             {/* WhatsApp */}
-            {waNumber && (
+            {waHref && (
             <a
-              href={`https://wa.me/${waNumber}`}
-              target="_blank"
-              rel="noopener noreferrer"
+              href={waHref}
               className="h-8.5 px-3 rounded-xl bg-[#25D366]/10 dark:bg-[#25D366]/15 hover:bg-[#25D366]/20 border border-[#25D366]/30 text-[#25D366] text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-2xs"
             >
               <div className="w-5 h-5 rounded-full bg-[#25D366] text-white flex items-center justify-center">
@@ -72,8 +71,6 @@ export default function StoreFooter({
             {fbUrl && (
               <a
                 href={fbUrl}
-                target="_blank"
-                rel="noopener noreferrer"
                 className="h-8.5 px-3 rounded-xl bg-[#1877F2]/10 dark:bg-[#1877F2]/15 hover:bg-[#1877F2]/20 border border-[#1877F2]/30 text-[#1877F2] text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-2xs"
               >
                 <div className="w-5 h-5 rounded-full bg-[#1877F2] text-white flex items-center justify-center">

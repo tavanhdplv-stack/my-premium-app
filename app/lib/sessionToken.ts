@@ -98,6 +98,10 @@ export function getAgentSessionJwt(): string | null {
 export function getActiveSessionJwt(): string | null {
   if (typeof window === 'undefined') return null;
   const pathname = window.location?.pathname || '/';
+  const hostname = (window.location?.hostname || '').toLowerCase();
+  if (hostname === 'contact-la.pages.dev' || hostname.endsWith('.contact-la.pages.dev')) {
+    return null;
+  }
   if (pathname.startsWith('/agent')) {
     return getAgentSessionJwt();
   }
@@ -107,7 +111,9 @@ export function getActiveSessionJwt(): string | null {
     pathname.startsWith('/order-items') ||
     pathname.startsWith('/s/') ||
     pathname.startsWith('/i/') ||
-    pathname.startsWith('/stock')
+    pathname.startsWith('/stock') ||
+    pathname.startsWith('/contact') ||
+    pathname.startsWith('/c/')
   ) {
     return null;
   }

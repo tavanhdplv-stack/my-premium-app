@@ -13,7 +13,8 @@ import {
 import { StorefrontSettings } from '../types';
 import WhatsAppIcon from './WhatsAppIcon';
 import { FacebookIcon, TikTokIcon } from './SocialIcons';
-import { formatLaoPhone, getCleanPhoneDial, getWhatsAppNumber, toSafeHttpUrl } from '../storeData';
+import { formatLaoPhone, getCleanPhoneDial, toSafeHttpUrl } from '../storeData';
+import { buildFacebookHref, buildWhatsAppHref, DEFAULT_WHATSAPP_GREETING } from '@/app/lib/contactLinks';
 
 interface StoreContactModalProps {
   isOpen: boolean;
@@ -30,7 +31,8 @@ export default function StoreContactModal({
 
   const displayPhone = formatLaoPhone(settings.shopPhone);
   const dialPhone = getCleanPhoneDial(settings.shopPhone);
-  const waNumber = getWhatsAppNumber(settings.shopPhone);
+  const waHref = buildWhatsAppHref(settings.shopPhone, DEFAULT_WHATSAPP_GREETING);
+  const fbHref = buildFacebookHref(settings.facebookUrl);
 
   // Strip emojis from notice text if needed
   const cleanNotice = (settings.shopNotice || '')
@@ -109,11 +111,9 @@ export default function StoreContactModal({
             )}
 
             {/* 2. WhatsApp Action Card */}
-            {waNumber && (
+            {waHref && (
             <a
-              href={`https://wa.me/${waNumber}`}
-              target="_blank"
-              rel="noopener noreferrer"
+              href={waHref}
               className="flex items-center justify-between p-4 sm:p-4.5 rounded-2xl bg-[#25D366]/10 dark:bg-[#25D366]/15 border-2 border-[#25D366]/40 hover:border-[#25D366] transition-all cursor-pointer group active:scale-[0.98] shadow-xs"
             >
               <div className="flex items-center gap-3.5 min-w-0">
@@ -138,11 +138,9 @@ export default function StoreContactModal({
             )}
 
             {/* 3. Facebook Page Action Card (if configured) */}
-            {toSafeHttpUrl(settings.facebookUrl) && (
+            {fbHref && (
               <a
-                href={toSafeHttpUrl(settings.facebookUrl)}
-                target="_blank"
-                rel="noopener noreferrer"
+                href={fbHref}
                 className="flex items-center justify-between p-4 sm:p-4.5 rounded-2xl bg-[#1877F2]/10 dark:bg-[#1877F2]/15 border-2 border-[#1877F2]/30 hover:border-[#1877F2] transition-all cursor-pointer group active:scale-[0.98] shadow-xs"
               >
                 <div className="flex items-center gap-3.5 min-w-0">

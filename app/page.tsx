@@ -547,8 +547,30 @@ export default function DashboardPage() {
   // Restore saved session BEFORE setting appReady so PhoneAuth never flashes on startup
   useEffect(() => {
     let cancelled = false;
+    const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const forceLoginParam = urlParams?.get('login') === '1';
+    const requestedShopSlug = (urlParams?.get('shop') || '').trim().toLowerCase();
+
+    if (typeof window !== 'undefined' && (forceLoginParam || requestedShopSlug)) {
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('login');
+        cleanUrl.searchParams.delete('shop');
+        window.history.replaceState({}, document.title, cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+      } catch {}
+    }
+
     const savedAccount = restoreSavedSessionFromStorage();
-    if (savedAccount) {
+    const isMismatchedShop = Boolean(
+      savedAccount &&
+        (forceLoginParam ||
+          (requestedShopSlug && savedAccount.shopSlug.toLowerCase() !== requestedShopSlug))
+    );
+
+    if (isMismatchedShop) {
+      // Never auto-enter Admin or another shop when opening an explicit login/shop link
+      logoutAdmin(false);
+    } else if (savedAccount) {
       setCurrentUser(savedAccount);
       setPinUnlocked(true);
       verifyExistingAdminSession()
@@ -1151,19 +1173,17 @@ export default function DashboardPage() {
     return () => window.removeEventListener('popstate', handleAppPopState);
   }, [activeTab, isInsideMobileChat]);
 
-    // Show skeleton until Firebase responds (avoids blank white screen)
+  const handleAuthUnlocked = React.useCallback((account: UserAccount) => {
+    setCurrentUser(account);
+    setPinUnlocked(true);
+  }, []);
+
+  // Show skeleton until Firebase responds (avoids blank white screen)
   if (!appReady) return <AppSkeleton />;
 
   // Show Phone Auth if not yet authenticated
   if (!pinUnlocked) {
-    return (
-      <PhoneAuth
-        onUnlocked={(account) => {
-          setCurrentUser(account);
-          setPinUnlocked(true);
-        }}
-      />
-    );
+    return <PhoneAuth onUnlocked={handleAuthUnlocked} />;
   }
 
 

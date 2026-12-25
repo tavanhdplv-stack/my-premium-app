@@ -21,6 +21,10 @@ const PROJECT_REF = process.env.SUPABASE_PROJECT_REF || 'njfswwlqawjugdzrbwcv';
 const D1_DB_NAME = process.env.CF_CORE_DB_NAME || 'preorder-core';
 const WRANGLER_CONFIG = path.resolve(process.cwd(), 'cloudflare/r2-upload-worker/wrangler.toml');
 const VERIFY_ONLY = process.argv.includes('--verify-only');
+const ONLY_ARG = process.argv.find((a) => a.startsWith('--only='));
+const ONLY_TABLES = ONLY_ARG
+  ? new Set(ONLY_ARG.slice('--only='.length).split(',').map((s) => s.trim()).filter(Boolean))
+  : null;
 const PAGE_SIZE = 250;
 const MAX_SQL_CHUNK_BYTES = 700 * 1024;
 const MAX_STATEMENTS_PER_CHUNK = 400;
@@ -318,6 +322,7 @@ async function main() {
 
     if (!VERIFY_ONLY) {
       for (const table of CORE_TABLES) {
+        if (ONLY_TABLES && !ONLY_TABLES.has(table.name)) continue;
         const expected = supaCounts.get(table.name) || 0;
         const tStart = Date.now();
         if (expected === 0) {

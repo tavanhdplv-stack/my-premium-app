@@ -23,7 +23,6 @@ import {
   LayoutDashboard,
 } from 'lucide-react';
 import { returnToPrimaryAdmin } from '@/app/components/PhoneAuth';
-import { DEMO_SHOP_CONFIG } from '@/app/lib/authUtils';
 import { getWhatsAppUrl, formatPhoneWithZero } from '@/app/lib/phoneUtils';
 import { catalogUrl } from '@/app/lib/stockShare';
 import { getShopStorefrontUrl } from '@/app/lib/orderLinkUtils';
@@ -100,7 +99,6 @@ export function ShopDetailView({
   const [copiedKey, setCopiedKey] = useState<'phone' | 'email' | 'credentials' | 'admin' | 'storefront' | 'stock' | null>(null);
 
   const isPrimary = acc.shopSlug === 'namfon' || acc.phone === '2055796816';
-  const isDemo = acc.shopSlug === DEMO_SHOP_CONFIG.shopSlug;
   const isCurrentActive = acc.shopSlug === shopSlug;
   const hasStorefront = isPrimary || acc.allowStorefront === true;
   const hasChat = isPrimary || acc.allowChatRoom === true;
@@ -112,6 +110,9 @@ export function ShopDetailView({
   const displayPhone = formatPhoneWithZero(acc.phone);
   const displayEmail = (acc.email || '').trim();
   const displayOwner = (acc.ownerName || '').trim();
+  const shopLoginUrl = isPrimary
+    ? adminAppUrl
+    : `${adminAppUrl}/?login=1&shop=${encodeURIComponent(acc.shopSlug)}`;
   const shopStorefrontUrl = getShopStorefrontUrl(acc.shopSlug);
   const shopStockUrl = catalogUrl(acc.shopSlug);
 
@@ -132,10 +133,9 @@ export function ShopDetailView({
   };
 
   const handleCopyCredentials = () => {
-    const pinLine = isDemo ? `\n🔑 PIN: ${DEMO_SHOP_CONFIG.pin}` : '';
-    const emailLine = displayEmail && !isDemo ? `\n📧 Gmail: ${displayEmail}` : '';
+    const emailLine = displayEmail ? `\n📧 Gmail: ${displayEmail}` : '';
     const sfLine = hasStorefront ? `\n🛍️ ໜ້າຮ້ານ: ${shopStorefrontUrl}` : '';
-    const info = `🏪 ${acc.shopName}\n🔗 ລະບົບຫຼັງບ້ານ: ${adminAppUrl}\n📱 ເບີໂທ: ${displayPhone}${pinLine}${emailLine}${sfLine}`;
+    const info = `🏪 ${acc.shopName}\n🔗 ລະບົບຫຼັງບ້ານ: ${shopLoginUrl}\n📱 ເບີໂທ: ${displayPhone}${emailLine}${sfLine}`;
     copyTextSafe(info, () => {
       flashCopied('credentials');
       showToast('success', `ຄັດລອກຂໍ້ມູນ "${acc.shopName}" ແລ້ວ`);
@@ -373,22 +373,17 @@ export function ShopDetailView({
                   </span>
                 </div>
               </div>
-              {isDemo && (
-                <span className="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 shrink-0">
-                  PIN: {DEMO_SHOP_CONFIG.pin}
-                </span>
-              )}
             </div>
             <div className="px-4 pb-3">
               <div className="px-2.5 py-2 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200/60 dark:border-indigo-500/25 flex items-center justify-between gap-2">
                 <span className="text-[11px] font-mono font-semibold text-indigo-800 dark:text-indigo-300 truncate">
-                  {adminAppUrl}
+                  {shopLoginUrl}
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() =>
-                      copyTextSafe(adminAppUrl, () => {
+                      copyTextSafe(shopLoginUrl, () => {
                         flashCopied('admin');
                         showToast('success', 'ຄັດລອກລິ້ງລະບົບຫຼັງບ້ານແລ້ວ');
                       })
@@ -399,7 +394,7 @@ export function ShopDetailView({
                     <span>{copiedKey === 'admin' ? 'ແລ້ວ' : 'ຄັດລອກ'}</span>
                   </button>
                   <a
-                    href={adminAppUrl}
+                    href={shopLoginUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="p-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white"

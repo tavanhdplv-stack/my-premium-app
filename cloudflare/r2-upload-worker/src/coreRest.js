@@ -9,7 +9,7 @@
 
 import { publishShopRealtimeEvent } from './shopRealtimeRoom.js';
 
-const GLOBAL_READONLY_NOTE_TITLES = new Set(['___BANNERS___', '___GLOBAL_HIDE_PROMO_BANNERS___']);
+const GLOBAL_READONLY_NOTE_TITLES = new Set(['___BANNERS___', '___GLOBAL_HIDE_PROMO_BANNERS___', '___SYSTEM_PACKAGES___']);
 const PRIMARY_ADMIN_DIGITS = new Set(['2055796816', '02055796816', '8562055796816']);
 
 export const CORE_REST_TABLES = {
@@ -537,12 +537,37 @@ export async function handleCoreTableMirror(tableName, request, env, corsHeaders
       const colList = schema.columns.join(', ');
       const placeholders = schema.columns.map(() => '?').join(', ');
 
+      const scope = buildShopScopeClause(tableName, schema, claims, false);
+      const metaOnlyKeys = new Set([schema.pk, ...(schema.shopCol ? [schema.shopCol] : []), 'updated_at']);
+
       for (const r of rows.slice(0, 100)) {
         const pkVal = String(r?.[schema.pk] || '').trim();
         if (!pkVal) continue;
         // Enforce tenant ownership for non-primary callers
         if (!isPrimary && tableName === 'storefront_settings') {
           if (normalizeShopSlug(pkVal) !== callerShop) continue;
+        }
+        // Guard against partial-select rows (e.g. `{ id, updated_at }` from legacy PWA `.select('id, updated_at')`):
+        // NEVER run `INSERT OR REPLACE` with only metadata columns, or every other column in D1 would be wiped to NULL!
+        const presentKeys = Object.keys(r || {}).filter((k) => colSet.has(k));
+        const hasBusinessCol = presentKeys.some((k) => !metaOnlyKeys.has(k));
+        if (!hasBusinessCol) {
+          const updClauses = [];
+          const updParams = [];
+          for (const col of presentKeys) {
+            if (col === schema.pk) continue;
+            if (col === schema.shopCol && !isPrimary) continue;
+            updClauses.push(`${col} = ?`);
+            updParams.push(serializeValueForSqlite(schema, col, r[col]));
+          }
+          if (updClauses.length > 0) {
+            stmts.push(
+              env.CORE_DB.prepare(
+                `UPDATE ${tableName} SET ${updClauses.join(', ')} WHERE ${schema.pk} = ? AND ${scope.sql}`
+              ).bind(...updParams, pkVal, ...scope.params)
+            );
+          }
+          continue;
         }
         const values = schema.columns.map((col) => {
           if (col === schema.shopCol) {
@@ -586,10 +611,8 @@ export async function handleCoreTableMirror(tableName, request, env, corsHeaders
         setClauses.push(`${col} = ?`);
         setParams.push(serializeValueForSqlite(schema, col, val));
       }
-      if (colSet.has('updated_at') && !Object.prototype.hasOwnProperty.call(patch, 'updated_at')) {
-        setClauses.push('updated_at = ?');
-        setParams.push(nowIso);
-      }
+      // Do NOT fabricate `updated_at = nowIso` here when the Supabase PATCH did not change `updated_at`:
+      // diverging D1's `updated_at` from Supabase breaks optimistic concurrency checks on OrderForm edits.
       if (setClauses.length === 0) return postgrestResponse({ ok: true, changes: 0 }, 200, corsHeaders);
 
       const res = await env.CORE_DB.prepare(`UPDATE ${tableName} SET ${setClauses.join(', ')} WHERE ${built.whereSql}`)
@@ -711,10 +734,10 @@ export async function handlePublicShopProfileRpc(request, env, corsHeaders) {
 
   try {
     const [acct, prof, notePrimary, noteNamfonAlt] = await Promise.all([
-      env.CORE_DB.prepare('SELECT shop_name, phone, allow_storefront FROM shop_accounts WHERE shop_slug = ? LIMIT 1')
+      env.CORE_DB.prepare('SELECT shop_name, phone, allow_storefront, allow_stock_catalog FROM shop_accounts WHERE shop_slug = ? LIMIT 1')
         .bind(slug)
         .first(),
-      env.CORE_DB.prepare('SELECT shop_name, shop_phone, shop_logo, allow_storefront, transport_phones FROM public_shop_profiles WHERE shop_id = ? LIMIT 1')
+      env.CORE_DB.prepare('SELECT shop_name, shop_phone, shop_logo, allow_storefront, allow_stock_catalog, transport_phones FROM public_shop_profiles WHERE shop_id = ? LIMIT 1')
         .bind(slug)
         .first(),
       env.CORE_DB.prepare('SELECT content FROM notes WHERE title = ? LIMIT 1')
@@ -732,14 +755,68 @@ export async function handlePublicShopProfileRpc(request, env, corsHeaders) {
     let bcelQr = '';
     let bcelName = '';
     let bcelNum = '';
-    let transportPhones = { anousith: '', hal: '' };
+    let bankAccounts = [];
+    const normalizeWorkerTransportPhones = (tp) => {
+      const validKeys = new Set(['anousith', 'hal', 'mixay', 'jt', 'unitel']);
+      const rawEnabled = Array.isArray(tp?.enabled)
+        ? Array.from(new Set(tp.enabled.map((k) => String(k || '').trim().toLowerCase()).filter((k) => validKeys.has(k))))
+        : [];
+      const cleanRules = {};
+      if (tp?.paymentRules && typeof tp.paymentRules === 'object' && !Array.isArray(tp.paymentRules)) {
+        for (const k of validKeys) {
+          const entry = tp.paymentRules[k];
+          if (!entry || typeof entry !== 'object') continue;
+          const mode = String(entry.mode || '').trim().toLowerCase();
+          if (mode === 'full') {
+            cleanRules[k] = { mode: 'full' };
+          } else if (mode === 'deposit') {
+            const amt = Math.round(Number(entry.depositAmount) || 0);
+            cleanRules[k] = { mode: 'deposit', depositAmount: amt > 0 ? Math.min(amt, 50000000) : 0 };
+          }
+        }
+      }
+      return {
+        anousith: String(tp?.anousith || '').trim(),
+        hal: String(tp?.hal || '').trim(),
+        mixay: String(tp?.mixay || '').trim(),
+        jt: String(tp?.jt || '').trim(),
+        unitel: String(tp?.unitel || '').trim(),
+        enabled: rawEnabled.length > 0 ? rawEnabled : ['anousith', 'hal'],
+        ...(Object.keys(cleanRules).length > 0 ? { paymentRules: cleanRules } : {}),
+      };
+    };
+    let transportPhones = normalizeWorkerTransportPhones(null);
     let allowSf = isNamfon;
+    let allowStockCatalog = isNamfon;
+    const DEFAULT_WA_GREETING = 'ສະບາຍດີ ຕ້ອງການສອບຖາມ / ສັ່ງຊື້ສິນຄ້າ 🛍️';
+    const DEFAULT_WA_RESP_TIME = 'ຕອບໄວ 5 ນາທີ';
+    const DEFAULT_FB_RESP_TIME = 'ຕອບໃນ 15-30 ນາທີ';
+    const ALLOWED_THEMES = new Set(['cream', 'rose', 'minimal', 'dark']);
+    let contactLinks = {
+      bio: '',
+      phone: '',
+      whatsapp: '',
+      whatsappMessage: DEFAULT_WA_GREETING,
+      whatsappResponseTime: DEFAULT_WA_RESP_TIME,
+      facebook: '',
+      facebookResponseTime: DEFAULT_FB_RESP_TIME,
+      instagram: '',
+      instagramResponseTime: '',
+      tiktok: '',
+      tiktokResponseTime: '',
+      location: '',
+      responseTime: '',
+      theme: 'cream',
+      showStorefront: true,
+      showStockCatalog: true,
+    };
 
     if (acct) {
       if (String(acct.shop_name || '').trim()) shopName = String(acct.shop_name).trim();
       acctPhone = String(acct.phone || '').trim();
       if (acctPhone) shopPhone = acctPhone;
       allowSf = acct.allow_storefront !== null && acct.allow_storefront !== undefined ? Boolean(acct.allow_storefront) : isNamfon;
+      allowStockCatalog = acct.allow_stock_catalog !== null && acct.allow_stock_catalog !== undefined ? Boolean(acct.allow_stock_catalog) : isNamfon;
     }
 
     if (prof) {
@@ -754,41 +831,91 @@ export async function handlePublicShopProfileRpc(request, env, corsHeaders) {
       if (prof.allow_storefront !== null && prof.allow_storefront !== undefined) {
         allowSf = Boolean(prof.allow_storefront);
       }
+      if (prof.allow_stock_catalog !== null && prof.allow_stock_catalog !== undefined) {
+        allowStockCatalog = Boolean(prof.allow_stock_catalog);
+      }
       if (prof.transport_phones) {
         try {
           const tp = typeof prof.transport_phones === 'string' ? JSON.parse(prof.transport_phones) : prof.transport_phones;
           if (tp && typeof tp === 'object') {
-            transportPhones = {
-              anousith: String(tp.anousith || '').trim(),
-              hal: String(tp.hal || '').trim(),
-            };
+            transportPhones = normalizeWorkerTransportPhones(tp);
           }
         } catch {}
       }
     }
 
-    const noteContent = String(notePrimary?.content || noteNamfonAlt?.content || '').trim();
-    if (noteContent.startsWith('{')) {
+    const parseNoteObj = (raw) => {
+      const str = String(raw?.content || '').trim();
+      if (!str.startsWith('{')) return null;
       try {
-        const s = JSON.parse(noteContent);
-        if (String(s?.shopName || '').trim()) shopName = String(s.shopName).trim();
-        if (!acctPhone && String(s?.shopPhone || '').trim()) {
-          const digits = String(s.shopPhone).replace(/\D/g, '');
-          if (isNamfon || !PRIMARY_ADMIN_DIGITS.has(digits)) {
-            shopPhone = String(s.shopPhone).trim();
-          }
+        const parsed = JSON.parse(str);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+      } catch {
+        return null;
+      }
+    };
+    const primaryObj = parseNoteObj(notePrimary);
+    const altObj = parseNoteObj(noteNamfonAlt);
+    let s = null;
+    if (primaryObj && altObj) {
+      const pTs = Date.parse(String(primaryObj.updatedAt || '')) || 0;
+      const aTs = Date.parse(String(altObj.updatedAt || '')) || 0;
+      s = aTs > pTs ? { ...primaryObj, ...altObj } : { ...altObj, ...primaryObj };
+      if (!s.contactLinks && altObj.contactLinks) s.contactLinks = altObj.contactLinks;
+    } else {
+      s = primaryObj || altObj;
+    }
+    if (s) {
+      if (String(s?.shopName || '').trim()) shopName = String(s.shopName).trim();
+      if (!acctPhone && String(s?.shopPhone || '').trim()) {
+        const digits = String(s.shopPhone).replace(/\D/g, '');
+        if (isNamfon || !PRIMARY_ADMIN_DIGITS.has(digits)) {
+          shopPhone = String(s.shopPhone).trim();
         }
-        if (String(s?.shopLogo || '').trim()) shopLogo = String(s.shopLogo).trim();
-        if (String(s?.bcelQrImage || '').trim()) bcelQr = String(s.bcelQrImage).trim();
-        if (String(s?.bcelAccountName || '').trim()) bcelName = String(s.bcelAccountName).trim();
-        if (String(s?.bcelAccountNumber || '').trim()) bcelNum = String(s.bcelAccountNumber).trim();
-        if (s?.transportPhones && typeof s.transportPhones === 'object') {
-          transportPhones = {
-            anousith: String(s.transportPhones.anousith || '').trim(),
-            hal: String(s.transportPhones.hal || '').trim(),
-          };
-        }
-      } catch {}
+      }
+      if (String(s?.shopLogo || '').trim()) shopLogo = String(s.shopLogo).trim();
+      if (String(s?.bcelQrImage || '').trim()) bcelQr = String(s.bcelQrImage).trim();
+      if (String(s?.bcelAccountName || '').trim()) bcelName = String(s.bcelAccountName).trim();
+      if (String(s?.bcelAccountNumber || '').trim()) bcelNum = String(s.bcelAccountNumber).trim();
+      if (Array.isArray(s?.bankAccounts)) {
+        bankAccounts = s.bankAccounts
+          .filter((b) => b && typeof b === 'object')
+          .slice(0, 5)
+          .map((b, idx) => ({
+            id: String(b.id || `bank-${idx + 1}`).trim().slice(0, 40),
+            bankName: String(b.bankName || (idx === 0 ? 'BCEL One' : `ທະນາຄານ ${idx + 1}`)).trim().slice(0, 50),
+            accountName: String(b.accountName || '').trim().slice(0, 100),
+            accountNumber: String(b.accountNumber || '').trim().slice(0, 60),
+            qrImage: String(b.qrImage || '').trim().slice(0, 500),
+          }))
+          .filter((b) => b.qrImage || b.accountNumber || b.accountName);
+      }
+      if (s?.transportPhones && typeof s.transportPhones === 'object') {
+        transportPhones = normalizeWorkerTransportPhones(s.transportPhones);
+      }
+      if (s?.contactLinks && typeof s.contactLinks === 'object') {
+        const cl = s.contactLinks;
+        const hasKey = (k) => Object.prototype.hasOwnProperty.call(cl, k) && cl[k] !== undefined && cl[k] !== null;
+        const rawTheme = String(cl.theme || '').trim().toLowerCase();
+        contactLinks = {
+          bio: String(cl.bio || '').trim().slice(0, 180),
+          phone: String(cl.phone || '').trim().slice(0, 40),
+          whatsapp: String(cl.whatsapp || '').trim().slice(0, 160),
+          whatsappMessage: hasKey('whatsappMessage') ? String(cl.whatsappMessage || '').trim().slice(0, 300) : DEFAULT_WA_GREETING,
+          whatsappResponseTime: hasKey('whatsappResponseTime') ? String(cl.whatsappResponseTime || '').trim().slice(0, 60) : DEFAULT_WA_RESP_TIME,
+          facebook: String(cl.facebook || '').trim().slice(0, 240),
+          facebookResponseTime: hasKey('facebookResponseTime') ? String(cl.facebookResponseTime || '').trim().slice(0, 60) : DEFAULT_FB_RESP_TIME,
+          instagram: String(cl.instagram || '').trim().slice(0, 160),
+          instagramResponseTime: String(cl.instagramResponseTime || '').trim().slice(0, 60),
+          tiktok: String(cl.tiktok || '').trim().slice(0, 160),
+          tiktokResponseTime: String(cl.tiktokResponseTime || '').trim().slice(0, 60),
+          location: String(cl.location || '').trim().slice(0, 140),
+          responseTime: hasKey('responseTime') ? String(cl.responseTime || '').trim().slice(0, 80) : '',
+          theme: ALLOWED_THEMES.has(rawTheme) ? rawTheme : 'cream',
+          showStorefront: cl.showStorefront !== false,
+          showStockCatalog: cl.showStockCatalog !== false,
+        };
+      }
     }
 
     if (!isNamfon) {
@@ -805,10 +932,13 @@ export async function handlePublicShopProfileRpc(request, env, corsHeaders) {
         shopPhone: shopPhone || '',
         shopLogo: shopLogo || '',
         allowStorefront: isNamfon ? true : allowSf,
+        allowStockCatalog: isNamfon ? true : allowStockCatalog,
         bcelQrImage: bcelQr || '',
         bcelAccountName: bcelName || '',
         bcelAccountNumber: bcelNum || '',
+        bankAccounts,
         transportPhones,
+        contactLinks,
       },
       200,
       corsHeaders
@@ -1040,8 +1170,12 @@ export async function handlePublicOrderMirror(request, env, corsHeaders) {
       return postgrestResponse({ ok: true, id: orderId, unchanged: true }, 200, corsHeaders);
     }
 
+    const nextUpdatedAt =
+      typeof patch.updated_at === 'string' && patch.updated_at.trim()
+        ? patch.updated_at.trim().slice(0, 64)
+        : nowIso;
     setClauses.push('updated_at = ?');
-    setParams.push(nowIso);
+    setParams.push(nextUpdatedAt);
 
     await env.CORE_DB.prepare(`UPDATE orders SET ${setClauses.join(', ')} WHERE id = ?`)
       .bind(...setParams, orderId)

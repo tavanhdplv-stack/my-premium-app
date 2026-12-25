@@ -22,6 +22,7 @@ import {
   CLOSED_ORDER_STATUSES,
   getCustomerOrderItemsLink,
   getCustomerShippingLink,
+  SHIPPING_LINK_COPY_LABEL,
   isItemArrivedStatus,
   isOrderCustomerItemsAllowed,
   isOrderEditableByCustomer,
@@ -29,7 +30,7 @@ import {
 import { parseOrderAgentMeta } from '@/app/lib/agentUtils';
 import { parseOrderDiscount, computeDiscountAmount, getDiscountLabel } from '@/app/lib/discountUtils';
 import { buildMergeOrderPlan, canMergeSourceOrder, canMergeTargetOrder } from '@/app/lib/mergeOrder';
-import { TransportPhones, saveLocalTransportPhones } from '@/app/lib/transportPhones';
+import { TransportPhones, normalizeTransportName, sanitizeTransportPhones, saveLocalTransportPhones } from '@/app/lib/transportPhones';
 import {
   EyeIcon,
   EyeSlashIcon,
@@ -255,10 +256,7 @@ export function BillModal({
         if (ex && ex.content) {
           const obj = JSON.parse(ex.content);
           if (obj.transportPhones && typeof obj.transportPhones === 'object') {
-            const loadedTp: TransportPhones = {
-              anousith: typeof obj.transportPhones.anousith === 'string' ? obj.transportPhones.anousith.trim() : '',
-              hal: typeof obj.transportPhones.hal === 'string' ? obj.transportPhones.hal.trim() : '',
-            };
+            const loadedTp: TransportPhones = sanitizeTransportPhones(obj.transportPhones);
             saveLocalTransportPhones(loadedTp, currentShop);
           }
           if (obj.billOrderHeaderMsg) {
@@ -414,7 +412,7 @@ export function BillModal({
     `⛔️ຄ້າງຈ່າຍ:${remaining.toLocaleString()}`,
     ...(shippingLink ? [
       divider,
-      `🔗 ລິ້ງຕື່ມຂໍ້ມູນທີ່ຢູ່ຈັດສົ່ງ:`,
+      SHIPPING_LINK_COPY_LABEL,
       shippingLink,
     ] : []),
     ...(arrivalFooterNote.trim() ? [
@@ -447,13 +445,7 @@ export function BillModal({
   const printSenderName = isShipAsAgent
     ? (orderAgentMeta?.senderName || orderAgentMeta?.agentName || displayShopName)
     : displayShopName;
-  const transportPrint = (() => {
-    if (!transportClean) return '';
-    const upper = transportClean.toUpperCase();
-    if (upper.includes('ANOUSITH') || transportClean.includes('ອານຸສິດ')) return 'ອານຸສິດ';
-    if (upper.includes('HAL') || transportClean.includes('ຮຸ່ງອາລຸນ')) return 'ຮຸ່ງອາລຸນ';
-    return transportClean;
-  })();
+  const transportPrint = normalizeTransportName(transportClean);
 
   const { galleryImages, itemIndexToGalleryIndex } = useMemo(() => {
     const items = order.items || [];
@@ -602,7 +594,7 @@ export function BillModal({
     // Instant local UI response (0ms latency)
     setCurrentStatus(newStatus);
 
-    showBillToast(`ປ່ຽນເປັນ "${newStatus}" ສຳເລັດ ✅`);
+    showBillToast(newStatus);
 
     // Background sync to database without blocking UI
     if (onUpdateStatus) {
@@ -631,9 +623,12 @@ export function BillModal({
     >
       {/* ── Sleek Floating Toast (Portaled above nested modals) ── */}
       {billToast && typeof document !== 'undefined' && createPortal(
-        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[999999] pointer-events-none">
-          <div className="px-5 py-2.5 rounded-full bg-slate-900/95 dark:bg-slate-900/95 text-white text-xs sm:text-sm font-bold shadow-2xl border border-white/20 backdrop-blur-xl flex items-center justify-center gap-2 whitespace-nowrap animate-subtle-fade">
-            <span>{billToast}</span>
+        <div className="fixed top-[max(14px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[999999] pointer-events-none max-w-[calc(100vw-32px)]">
+          <div className="px-3.5 py-1.5 rounded-full bg-slate-900/92 dark:bg-slate-800/95 text-white text-[12px] font-bold tracking-[-0.01em] shadow-[0_8px_24px_-4px_rgba(15,23,42,0.28)] border border-white/15 backdrop-blur-xl flex items-center justify-center gap-1.5 whitespace-nowrap animate-subtle-fade">
+            <span className="w-4 h-4 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+              <CheckIcon className="w-2.5 h-2.5 stroke-[3]" />
+            </span>
+            <span className="truncate max-w-[240px] sm:max-w-[360px]">{billToast}</span>
           </div>
         </div>,
         document.body
@@ -1730,7 +1725,7 @@ export function BillModal({
                 {settingsTab === 'arrival' && shippingLink && (
                   <>
                     <div className="opacity-80">-----------------------------</div>
-                    <div className="truncate text-sky-400">🔗 ລິ້ງຕື່ມຂໍ້ມູນທີ່ຢູ່ຈັດສົ່ງ: {shippingLink}</div>
+                    <div className="truncate text-sky-400">{SHIPPING_LINK_COPY_LABEL} {shippingLink}</div>
                   </>
                 )}
               </div>

@@ -5,6 +5,10 @@ import {
   computeMonthCycleProgress,
   computeOrderQuotaProgress,
   buildDailySeries,
+  DEFAULT_SHOP_PACKAGES,
+  SYSTEM_RENTAL_RULES,
+  sanitizeShopPackages,
+  computeAvgPricePerOrderLak,
 } from '../app/lib/monthlyPlanUtils.ts';
 
 describe('Monthly Order Plan & Daily Cycle Progress Utils', () => {
@@ -69,5 +73,45 @@ describe('Monthly Order Plan & Daily Cycle Progress Utils', () => {
     assert.equal(series[21].pctOfLimit, 10);
     assert.equal(series[22].day, 23);
     assert.equal(series[22].isFuture, true);
+  });
+
+  it('sanitizes custom shop packages cleanly and exposes the 3 core rental rules', () => {
+    assert.equal(DEFAULT_SHOP_PACKAGES.length, 5);
+    assert.equal(DEFAULT_SHOP_PACKAGES[0].orders, 50);
+    assert.equal(computeAvgPricePerOrderLak(50000, 50), 1000);
+    assert.equal(computeAvgPricePerOrderLak(120000, 200), 600);
+    assert.equal(computeAvgPricePerOrderLak(250000, 500), 500);
+    assert.equal(computeAvgPricePerOrderLak(0, 100), null);
+    assert.equal(computeAvgPricePerOrderLak(100000, 0), null);
+    assert.equal(SYSTEM_RENTAL_RULES.length, 3);
+    assert.deepEqual(
+      SYSTEM_RENTAL_RULES.map((r) => r.key),
+      ['quota', 'cycle', 'renewal']
+    );
+
+    // Invalid/empty inputs fall back to defaults
+    assert.equal(sanitizeShopPackages(null).length, 5);
+    assert.equal(sanitizeShopPackages([]).length, 5);
+
+    // Valid custom packages are normalized cleanly
+    const custom = sanitizeShopPackages([
+      {
+        id: 'vip',
+        emoji: '👑',
+        title: '  VIP 1000  ',
+        subtitle: 'ຮ້ານໃຫຍ່ພິເສດ',
+        orders: 1000,
+        priceLak: 390000,
+        badge: 'VIP',
+        popular: true,
+        features: ['  ບໍ່ຈຳກັດສິນຄ້າໃນບິນ  ', ''],
+      },
+      { title: '' },
+    ]);
+    assert.equal(custom.length, 1);
+    assert.equal(custom[0].title, 'VIP 1000');
+    assert.equal(custom[0].orders, 1000);
+    assert.equal(custom[0].priceLak, 390000);
+    assert.deepEqual(custom[0].features, ['ບໍ່ຈຳກັດສິນຄ້າໃນບິນ']);
   });
 });

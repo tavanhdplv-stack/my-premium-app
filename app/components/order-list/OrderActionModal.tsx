@@ -10,8 +10,13 @@ import {
 import { computeOrderNumbers } from '@/app/lib/companyFinance';
 import {
   buildOrderShippingWhatsAppMessage,
+  formatShippingLinkCopyMessage,
   getCustomerShippingLink,
+  getStoredShippingLinkLabel,
+  getStoredWaShippingFooter,
   isShippingEditableByCustomer,
+  saveStoredShippingLinkLabel,
+  SHIPPING_LINK_COPY_LABEL,
 } from '@/app/lib/orderLinkUtils';
 import { BaseModal } from '../BaseModal';
 import {
@@ -23,6 +28,7 @@ import {
   ScissorsIcon,
   LinkIcon,
   ClipboardDocumentIcon,
+  Cog6ToothIcon,
 } from '@heroicons/react/24/outline';
 import { Order } from './orderListTypes';
 
@@ -37,6 +43,9 @@ export function OrderActionModal({
   onSavePhones,
   onSaveDeposit,
   canEditPhones = true,
+  waFooterText,
+  shippingLinkLabel,
+  onSaveLinkMessages,
 }: {
   order: Order;
   isOpen: boolean;
@@ -48,6 +57,9 @@ export function OrderActionModal({
   onSavePhones: (orderId: string, phone: string, customerPhone: string) => Promise<void>;
   onSaveDeposit: (orderId: string, depositAmount: number) => Promise<void>;
   canEditPhones?: boolean;
+  waFooterText?: string;
+  shippingLinkLabel?: string;
+  onSaveLinkMessages?: (payload: { linkLabel?: string; footerText?: string }) => Promise<void> | void;
 }) {
   const [waPhone, setWaPhone] = useState(() => normalizeLaoPhone(order.phone));
   const [waPhoneError, setWaPhoneError] = useState<string | null>(null);
@@ -56,9 +68,26 @@ export function OrderActionModal({
   const [copiedLink, setCopiedLink] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const initialLabel =
+    shippingLinkLabel !== undefined ? shippingLinkLabel : getStoredShippingLinkLabel(order.shop_id);
+  const [showMsgSettings, setShowMsgSettings] = useState(false);
+  const [savedLabel, setSavedLabel] = useState(initialLabel);
+  const [labelDraft, setLabelDraft] = useState(initialLabel);
+  const [isSavingMsgSettings, setIsSavingMsgSettings] = useState(false);
+  const [msgSavedBadge, setMsgSavedBadge] = useState(false);
+  const msgBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (shippingLinkLabel !== undefined) {
+      setSavedLabel(shippingLinkLabel);
+      setLabelDraft(shippingLinkLabel);
+    }
+  }, [shippingLinkLabel]);
+
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (msgBadgeTimerRef.current) clearTimeout(msgBadgeTimerRef.current);
     };
   }, []);
 
@@ -87,14 +116,40 @@ export function OrderActionModal({
   );
   const shippingEditable = isShippingEditableByCustomer(order.status);
 
+  const persistLinkLabel = async (nextLabel: string, closePanel: boolean) => {
+    const cleanLabel = nextLabel.trim().slice(0, 200);
+    setIsSavingMsgSettings(true);
+    try {
+      saveStoredShippingLinkLabel(cleanLabel, order.shop_id);
+      setSavedLabel(cleanLabel);
+      setLabelDraft(cleanLabel);
+      if (onSaveLinkMessages) {
+        await onSaveLinkMessages({ linkLabel: cleanLabel });
+      }
+      setMsgSavedBadge(true);
+      if (msgBadgeTimerRef.current) clearTimeout(msgBadgeTimerRef.current);
+      msgBadgeTimerRef.current = setTimeout(() => setMsgSavedBadge(false), 1800);
+      if (closePanel) setShowMsgSettings(false);
+    } finally {
+      setIsSavingMsgSettings(false);
+    }
+  };
+
+  const activeLabel = (showMsgSettings ? labelDraft : savedLabel).trim();
+  const hasCustomMessage = Boolean(savedLabel.trim());
+
   const handleCopyShippingLink = async () => {
-    if (!shippingLink) return;
+    if (showMsgSettings && activeLabel !== savedLabel.trim()) {
+      void persistLinkLabel(activeLabel, false);
+    }
+    const textToCopy = formatShippingLinkCopyMessage(shippingLink, activeLabel);
+    if (!textToCopy) return;
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shippingLink);
+        await navigator.clipboard.writeText(textToCopy);
       } else if (typeof document !== 'undefined') {
         const ta = document.createElement('textarea');
-        ta.value = shippingLink;
+        ta.value = textToCopy;
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
         document.body.appendChild(ta);
@@ -125,6 +180,11 @@ export function OrderActionModal({
       return;
     }
     setWaPhoneError(null);
+    if (showMsgSettings && activeLabel !== savedLabel.trim()) {
+      void persistLinkLabel(activeLabel, false);
+    }
+    const effectiveFooter =
+      waFooterText !== undefined ? waFooterText : getStoredWaShippingFooter(order.shop_id);
     const message = buildOrderShippingWhatsAppMessage({
       id: order.id,
       public_token: order.public_token,
@@ -134,6 +194,8 @@ export function OrderActionModal({
       total_sales: totalSales,
       payment_method: order.payment_method,
       notes: order.notes,
+      linkLabel: activeLabel,
+      footerText: effectiveFooter,
     });
     const url = getWhatsAppUrl(effectiveWaPhone, message);
     if (url && url !== '#') {
@@ -179,24 +241,105 @@ export function OrderActionModal({
       {/* Customer Shipping Link Copy + WhatsApp Quick Send Card */}
       <div className="bg-gradient-to-b from-sky-50/85 to-emerald-50/45 dark:from-sky-950/35 dark:to-emerald-950/20 p-3.5 rounded-2xl border border-sky-200/80 dark:border-sky-800/50 flex flex-col gap-2.5 shadow-sm">
         <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 text-xs font-bold text-sky-800 dark:text-sky-300">
+          <span className="flex items-center gap-1.5 text-xs font-bold text-sky-800 dark:text-sky-300 min-w-0">
             <LinkIcon className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-            <span>ລິ້ງຕື່ມຂໍ້ມູນທີ່ຢູ່</span>
+            <span className="truncate">ລິ້ງທີ່ຢູ່ &amp; ຕິດຕາມສິນຄ້າ</span>
           </span>
-          {hasFullShippingAddress ? (
-            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-500/20 px-2 py-0.5 rounded-full border border-emerald-300/60 dark:border-emerald-500/30 whitespace-nowrap">
-              ມີທີ່ຢູ່ແລ້ວ ✓
-            </span>
-          ) : !shippingEditable ? (
-            <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full border border-slate-200 dark:border-slate-700 whitespace-nowrap">
-              ປິດແກ້ໄຂແລ້ວ
-            </span>
-          ) : (
-            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15 px-2 py-0.5 rounded-full border border-amber-200/70 dark:border-amber-500/30 whitespace-nowrap">
-              ລໍຖ້າທີ່ຢູ່
-            </span>
-          )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowMsgSettings((v) => !v)}
+              title="ຕັ້ງຄ່າຂໍ້ຄວາມລິ້ງສົ່ງລູກຄ້າ"
+              aria-label="ຕັ້ງຄ່າຂໍ້ຄວາມລິ້ງສົ່ງລູກຄ້າ"
+              className={`relative p-1.5 rounded-lg border transition-all cursor-pointer active:scale-95 ${
+                showMsgSettings
+                  ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                  : 'bg-white/90 dark:bg-slate-900/80 text-slate-600 dark:text-slate-300 border-sky-200/90 dark:border-sky-800/70 hover:text-sky-700 hover:border-sky-400'
+              }`}
+            >
+              <Cog6ToothIcon className="w-3.5 h-3.5 stroke-[2.2]" />
+              {hasCustomMessage && !showMsgSettings && (
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900" />
+              )}
+            </button>
+            {hasFullShippingAddress ? (
+              <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-500/20 px-2 py-0.5 rounded-full border border-emerald-300/60 dark:border-emerald-500/30 whitespace-nowrap">
+                ມີທີ່ຢູ່ແລ້ວ ✓
+              </span>
+            ) : !shippingEditable ? (
+              <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                ປິດແກ້ໄຂແລ້ວ
+              </span>
+            ) : (
+              <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15 px-2 py-0.5 rounded-full border border-amber-200/70 dark:border-amber-500/30 whitespace-nowrap">
+                ລໍຖ້າທີ່ຢູ່
+              </span>
+            )}
+          </div>
         </div>
+
+        {/* Inline Custom Shipping Header Label Settings */}
+        {showMsgSettings && (
+          <div className="p-3 rounded-xl bg-white/95 dark:bg-slate-900/90 border border-sky-200 dark:border-sky-800/70 space-y-2.5 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-extrabold text-sky-900 dark:text-sky-200 flex items-center gap-1">
+                <Cog6ToothIcon className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                <span>ຕັ້ງຄ່າຂໍ້ຄວາມຫົວຂໍ້ &quot;ຕື່ມທີ່ຢູ່&quot;</span>
+              </span>
+              {msgSavedBadge && (
+                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                  ບັນທຶກແລ້ວ ✓
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-300">
+                  ຂໍ້ຄວາມຫົວຂໍ້ຕື່ມທີ່ຢູ່
+                </label>
+                <span className="text-[9.5px] text-slate-400 tabular-nums">
+                  {labelDraft.length}/200
+                </span>
+              </div>
+              <textarea
+                rows={2}
+                maxLength={200}
+                value={labelDraft}
+                onChange={(e) => setLabelDraft(e.target.value)}
+                placeholder={SHIPPING_LINK_COPY_LABEL}
+                className="w-full px-2.5 py-1.5 text-[11.5px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 text-slate-800 dark:text-slate-100 resize-none leading-relaxed"
+              />
+            </div>
+
+            {/* Live Compact Preview */}
+            <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 text-[10.5px] text-slate-600 dark:text-slate-300 whitespace-pre-line break-all leading-relaxed">
+              <span className="block text-[9.5px] font-bold uppercase tracking-wider text-slate-400 mb-0.5">
+                ຕົວຢ່າງຕອນຄັດລອກ
+              </span>
+              {formatShippingLinkCopyMessage(shippingLink || 'lao-preoder-shop.pages.dev/s/...', labelDraft)}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={isSavingMsgSettings || (!labelDraft && !savedLabel)}
+                onClick={() => void persistLinkLabel('', false)}
+                className="px-2.5 py-1.5 text-[11px] font-bold text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 disabled:opacity-40 cursor-pointer"
+              >
+                ຄ່າເລີ່ມຕົ້ນ
+              </button>
+              <button
+                type="button"
+                disabled={isSavingMsgSettings}
+                onClick={() => void persistLinkLabel(labelDraft, true)}
+                className="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 active:scale-95 text-white text-[11px] font-extrabold shadow-xs disabled:opacity-50 cursor-pointer"
+              >
+                {isSavingMsgSettings ? 'ກຳລັງບັນທຶກ...' : '✓ ບັນທຶກ'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Copyable Shipping Link Row */}
         <div className="flex items-center gap-2">

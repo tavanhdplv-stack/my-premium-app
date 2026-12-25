@@ -3,7 +3,7 @@
 // Reuses the primary client when Storefront shares the same Supabase project to avoid duplicate GoTrueClient instances.
 
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { supabase as primarySupabase } from '@/app/lib/supabase';
+import { supabase as primarySupabase, jwtAwareFetch } from '@/app/lib/supabase';
 
 const primaryUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
 const primaryKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
@@ -28,5 +28,9 @@ const usesSameProject =
 export const supabaseStorefront: SupabaseClient | null = isStorefrontSupabaseConfigured
   ? usesSameProject
     ? primarySupabase
-    : createClient(storefrontUrl, storefrontKey)
+    : createClient(storefrontUrl, storefrontKey, {
+        global: {
+          fetch: jwtAwareFetch,
+        },
+      })
   : null;

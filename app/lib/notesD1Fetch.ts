@@ -303,6 +303,9 @@ export async function handleCoreFetchWithCloudflareD1(
             if (resJson && typeof resJson.notes === 'string') patch.notes = resJson.notes;
             if (resJson && typeof resJson.status === 'string' && resJson.status) patch.status = resJson.status;
             if (resJson && Array.isArray(resJson.items)) patch.items = resJson.items;
+            if (resJson && typeof resJson.updated_at === 'string' && resJson.updated_at) {
+              patch.updated_at = resJson.updated_at;
+            }
 
             await baseFetch(`${cfCoreBase}/public/mirror-order`, {
               method: 'POST',
@@ -611,19 +614,54 @@ export async function handleCoreFetchWithCloudflareD1(
 
       const supaRes = await passThrough();
       if (supaRes.ok) {
+        const selectParam = (restUrl.searchParams.get('select') || '').trim();
+        const hasPartialSelect = Boolean(selectParam && selectParam !== '*');
         let mirrored = false;
+        let zeroRowsReturned = false;
+
         if (supaRes.status !== 204) {
           try {
             const cloned = supaRes.clone();
             const bodyJson = await cloned.json().catch(() => null);
-            const rows = Array.isArray(bodyJson) ? bodyJson : bodyJson && typeof bodyJson === 'object' ? [bodyJson] : [];
-            if (rows.length > 0) {
+            const rows = Array.isArray(bodyJson)
+              ? bodyJson
+              : bodyJson && typeof bodyJson === 'object'
+                ? [bodyJson]
+                : [];
+            if (rows.length === 0) {
+              // Supabase matched 0 rows (e.g. optimistic lock miss) — never mirror a rejected/no-op update to D1!
+              zeroRowsReturned = true;
+            } else if (!hasPartialSelect) {
               await mirrorTableToD1(mirrorUrl, jwt, { op: 'upsert', rows }, baseFetch);
+              mirrored = true;
+            } else if (parsedPatch) {
+              // Partial select (e.g. `select=id,updated_at`) returns incomplete rows — NEVER `op: 'upsert'`
+              // (which runs `INSERT OR REPLACE` and would NULL out unselected columns in D1).
+              const firstRow = rows[0] as Record<string, unknown>;
+              const mergedPatch: Record<string, unknown> = { ...parsedPatch };
+              if (firstRow && typeof firstRow.updated_at === 'string' && firstRow.updated_at) {
+                mergedPatch.updated_at = firstRow.updated_at;
+              }
+              const ids = rows
+                .map((r) => (r && typeof r === 'object' ? String((r as Record<string, unknown>).id || '').trim() : ''))
+                .filter(Boolean);
+              const mirrorQuery =
+                ids.length === 1
+                  ? `?id=eq.${encodeURIComponent(ids[0])}`
+                  : ids.length > 1
+                    ? `?id=in.(${ids.map((id) => encodeURIComponent(id)).join(',')})`
+                    : restUrl.search;
+              await mirrorTableToD1(
+                mirrorUrl,
+                jwt,
+                { op: 'update', query: mirrorQuery, patch: mergedPatch },
+                baseFetch
+              );
               mirrored = true;
             }
           } catch {}
         }
-        if (!mirrored && parsedPatch) {
+        if (!mirrored && !zeroRowsReturned && parsedPatch) {
           await mirrorTableToD1(
             mirrorUrl,
             jwt,

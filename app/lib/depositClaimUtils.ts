@@ -236,34 +236,61 @@ export function computeApprovedDepositPatch(params: {
 
 export type DepositValidationResult = {
   valid: boolean;
-  reason: 'ok' | 'missing_both' | 'missing_slip' | 'missing_amount';
+  reason: 'ok' | 'missing_both' | 'missing_slip' | 'missing_amount' | 'below_minimum';
   errorMessage?: string;
 };
 
 /**
- * Enforce strict pairing and mandatory COD transfer rules:
- * - When mandatory (unpaid COD order with no confirmed deposit yet): customer MUST enter amount > 0 AND attach a slip.
- * - When optional (e.g. deposit already confirmed on order): if either amount or slip is provided, BOTH must be provided.
+ * Enforce strict pairing, optional minimum deposit floor, and mandatory carrier transfer rules:
+ * - When mandatory (carrier requires deposit or full transfer): customer MUST enter amount >= minAmount AND attach a slip.
+ * - When optional: if either amount or slip is provided, BOTH must be provided.
  */
 export function validateCustomerDepositInput(params: {
   mandatory: boolean;
   amount: number;
   slipUrl?: string | null;
+  minAmount?: number;
+  paymentMode?: 'cod' | 'deposit' | 'full';
 }): DepositValidationResult {
-  const hasAmount = Number.isFinite(params.amount) && Math.round(params.amount) > 0;
+  const roundedAmount = Number.isFinite(params.amount) ? Math.round(params.amount) : 0;
+  const hasAmount = roundedAmount > 0;
   const hasSlip = Boolean(String(params.slipUrl || '').trim());
+  const minAmount = Math.max(0, Math.round(Number(params.minAmount) || 0));
 
   if (hasAmount && hasSlip) {
+    if (params.mandatory && minAmount > 0 && roundedAmount < minAmount) {
+      return {
+        valid: false,
+        reason: 'below_minimum',
+        errorMessage:
+          params.paymentMode === 'full'
+            ? `ຂົນສົ່ງນີ້ບໍ່ມີປາຍທາງ ກະລຸນາໂອນເຕັມຍອດ ${minAmount.toLocaleString()} ₭`
+            : `ຂົນສົ່ງນີ້ຕ້ອງມັດຈຳຢ່າງໜ້ອຍ ${minAmount.toLocaleString()} ₭`,
+      };
+    }
     return { valid: true, reason: 'ok' };
   }
   if (!hasAmount && !hasSlip) {
-    return params.mandatory
-      ? {
-          valid: false,
-          reason: 'missing_both',
-          errorMessage: 'ກະລຸນາໂອນມັດຈຳ, ໃສ່ຈຳນວນເງິນ ແລະ ແນບສະລິບໂອນເງິນກ່ອນສົ່ງຂໍ້ມູນ',
-        }
-      : { valid: true, reason: 'ok' };
+    if (!params.mandatory) return { valid: true, reason: 'ok' };
+    if (params.paymentMode === 'full' && minAmount > 0) {
+      return {
+        valid: false,
+        reason: 'missing_both',
+        errorMessage: `ຂົນສົ່ງນີ້ບໍ່ມີປາຍທາງ ກະລຸນາໂອນເຕັມ ${minAmount.toLocaleString()} ₭ ແລະ ແນບສະລິບ`,
+      };
+    }
+    if (params.paymentMode === 'deposit' && minAmount > 0) {
+      return {
+        valid: false,
+        reason: 'missing_both',
+        errorMessage: `ຂົນສົ່ງນີ້ຕ້ອງມັດຈຳ ${minAmount.toLocaleString()} ₭ ແລະ ແນບສະລິບ`,
+      };
+    }
+    return {
+      valid: false,
+      reason: 'missing_both',
+      errorMessage: 'ກະລຸນາໂອນມັດຈຳ, ໃສ່ຈຳນວນເງິນ ແລະ ແນບສະລິບໂອນເງິນກ່ອນສົ່ງຂໍ້ມູນ',
+    };
   }
   if (hasAmount && !hasSlip) {
     return {

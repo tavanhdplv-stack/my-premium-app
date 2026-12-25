@@ -210,6 +210,10 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
   const dateInfo = { month: dateMonth, year: dateYear, fullDate: dateFull };
 
   const loginPhoneRef = useRef<HTMLInputElement>(null);
+  const onUnlockedRef = useRef(onUnlocked);
+  useEffect(() => {
+    onUnlockedRef.current = onUnlocked;
+  }, [onUnlocked]);
 
   useEffect(() => {
     if (resetOtpCooldown <= 0) return;
@@ -219,13 +223,13 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
     return () => clearInterval(timer);
   }, [resetOtpCooldown]);
 
-  // Restore saved session on mount & verify in background (fallback if parent did not pre-restore)
+  // Restore saved session on mount & verify in background (runs ONCE on mount — never steals focus on re-renders)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let cancelled = false;
     const optimisticAcc = restoreSavedSessionFromStorage();
     if (optimisticAcc) {
-      onUnlocked(optimisticAcc);
+      onUnlockedRef.current(optimisticAcc);
       verifyExistingAdminSession()
         .then((res) => {
           if (cancelled) return;
@@ -235,7 +239,7 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
           }
           if (res.account) {
             applySessionToStorage(res.account);
-            onUnlocked(res.account);
+            onUnlockedRef.current(res.account);
           }
         })
         .catch(() => {});
@@ -244,12 +248,22 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
       };
     }
 
-    const focusTimer = setTimeout(() => loginPhoneRef.current?.focus(), 150);
+    // Only auto-focus phone field on desktop when the user hasn't already focused another element
+    const isCoarsePointer =
+      typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    const focusTimer = isCoarsePointer
+      ? null
+      : setTimeout(() => {
+          const active = document.activeElement;
+          if (!active || active === document.body) {
+            loginPhoneRef.current?.focus();
+          }
+        }, 150);
     return () => {
       cancelled = true;
-      clearTimeout(focusTimer);
+      if (focusTimer) clearTimeout(focusTimer);
     };
-  }, [onUnlocked]);
+  }, []);
 
   const triggerShake = () => {
     setShake(true);
@@ -393,7 +407,7 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
 
   return (
     <div
-      className="fixed inset-0 z-[9999] overflow-y-auto overflow-x-hidden flex items-center justify-center p-4 sm:p-6 select-none"
+      className="fixed inset-0 z-[9999] overflow-y-auto overflow-x-hidden flex items-center justify-center p-4 sm:p-6"
       style={{
         background:
           'linear-gradient(168deg, #f7fbf9 0%, #eaf5f0 32%, #d7eee4 64%, #c2e3d6 100%)',
@@ -578,7 +592,7 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
               <form onSubmit={handleLogin} className="relative space-y-3.5">
                 {/* Phone or Gmail Input */}
                 <div className="space-y-1.5">
-                  <label className="block text-[11px] font-bold text-slate-500 pl-1">
+                  <label htmlFor="login-identifier" className="block text-[11px] font-bold text-slate-500 pl-1">
                     ເບີໂທລະສັບ ຫຼື Gmail
                   </label>
                   <div className="relative flex items-center rounded-2xl bg-white/95 border border-slate-200/90 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(15,23,42,0.03)] focus-within:border-teal-500 focus-within:ring-4 focus-within:ring-teal-500/12 transition-all">
@@ -586,6 +600,8 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
                       {isEmailIdentifier(loginPhone) ? <Mail className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
                     </div>
                     <input
+                      id="login-identifier"
+                      name="username"
                       ref={loginPhoneRef}
                       type="text"
                       value={loginPhone}
@@ -596,7 +612,7 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
                       placeholder="020 xxxx xxxx ຫຼື Gmail"
                       aria-label="ເບີໂທລະສັບ ຫຼື Gmail"
                       autoComplete="username"
-                      className="w-full bg-transparent px-3 py-1.5 text-[15px] text-slate-900 font-semibold placeholder-slate-400 outline-none"
+                      className="w-full select-text bg-transparent px-3 py-1.5 text-[15px] text-slate-900 font-semibold placeholder-slate-400 outline-none"
                     />
                   </div>
                 </div>
@@ -604,7 +620,7 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
                 {/* Password or PIN Input */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between px-1">
-                    <label className="block text-[11px] font-bold text-slate-500">
+                    <label htmlFor="login-secret" className="block text-[11px] font-bold text-slate-500">
                       ລະຫັດຜ່ານ ຫຼື PIN
                     </label>
                     <button
@@ -627,6 +643,8 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
                       <KeyRound className="w-4 h-4" />
                     </div>
                     <input
+                      id="login-secret"
+                      name="password"
                       type={showPin ? 'text' : 'password'}
                       maxLength={64}
                       value={loginPin}
@@ -637,7 +655,7 @@ export default function PhoneAuth({ onUnlocked }: PhoneAuthProps) {
                       placeholder="ລະຫັດຜ່ານ ຫຼື PIN"
                       aria-label="ລະຫັດຜ່ານ ຫຼື PIN"
                       autoComplete="current-password"
-                      className="w-full bg-transparent px-3 py-1.5 text-[15px] text-slate-900 font-bold placeholder:font-medium placeholder:text-sm placeholder-slate-400 outline-none"
+                      className="w-full select-text bg-transparent px-3 py-1.5 text-[15px] text-slate-900 font-bold placeholder:font-medium placeholder:text-sm placeholder-slate-400 outline-none"
                     />
                     <button
                       type="button"

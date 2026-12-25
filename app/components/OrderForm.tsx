@@ -55,7 +55,11 @@ import {
 } from '@/app/lib/laoBranchesStore';
 
 
-// --- Constants ---
+import {
+  getEnabledTransportCarriers,
+  getLocalTransportPhones,
+  normalizeTransportName,
+} from '@/app/lib/transportPhones';
 const PROVINCES = [
   'ນະຄອນຫຼວງວຽງຈັນ', 'ຜົ້ງສາລີ', 'ຫຼວງນ້ຳທາ', 'ອຸດົມໄຊ', 'ບໍ່ແກ້ວ', 'ຫຼວງພະບາງ', 'ຫົວພັນ', 'ໄຊຍະບູລີ',
   'ຊຽງຂວາງ', 'ວຽງຈັນ', 'ບໍລິຄຳໄຊ', 'ຄຳມ່ວນ', 'ສະຫວັນນະເຂດ', 'ສາລະວັນ', 'ເຊກອງ', 'ຈຳປາສັກ', 'ອັດຕະປື', 'ໄຊສົມບູນ'
@@ -65,20 +69,7 @@ const PROVINCE_OPTIONS = [
   ...PROVINCES.map(p => ({ value: p, label: p }))
 ];
 
-const TRANSPORTS = ['ອານຸສິດ', 'ຮຸ່ງອາລຸນ'];
-const TRANSPORT_OPTIONS = [
-  { value: '', label: '— ບໍ່ທັນລະບຸຂົນສົ່ງ —' },
-  ...TRANSPORTS.map(t => ({ value: t, label: t }))
-];
-
-const cleanTransportName = (val?: string) => {
-  if (!val) return '';
-  const trimmed = val.trim();
-  const upper = trimmed.toUpperCase();
-  if (upper.includes('ANOUSITH') || trimmed.includes('ອານຸສິດ')) return 'ອານຸສິດ';
-  if (upper.includes('HAL') || trimmed.includes('ຮຸ່ງອາລຸນ')) return 'ຮຸ່ງອາລຸນ';
-  return trimmed;
-};
+const cleanTransportName = (val?: string) => normalizeTransportName(val);
 const STATUSES = [
   'ຮັບອໍເດີແລ້ວ',
   'ສັ່ງເຄື່ອງແລ້ວ',
@@ -215,6 +206,9 @@ export default function OrderForm({ currentUser, editId, preSelectedAgentId, onS
   const submittingRef = useRef(false);
   const idempotencyKeyRef = useRef<string>('');
   const loadedUpdatedAtRef = useRef<string | null>(null);
+  const remoteModifiedWhileOpenRef = useRef<boolean>(false);
+  const selfUpdatingOrderRef = useRef<boolean>(false);
+  const [reloadEditNonce, setReloadEditNonce] = useState(0);
   const [orderPublicToken, setOrderPublicToken] = useState<string>('');
   const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
   
@@ -259,6 +253,7 @@ export default function OrderForm({ currentUser, editId, preSelectedAgentId, onS
         setOrderNotes('');
         setOrderPublicToken('');
         loadedUpdatedAtRef.current = null;
+        remoteModifiedWhileOpenRef.current = false;
         idempotencyKeyRef.current =
           typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID()
@@ -332,6 +327,7 @@ export default function OrderForm({ currentUser, editId, preSelectedAgentId, onS
           setOrderNotes(d.notes || '');
           setOrderPublicToken(d.public_token || '');
           loadedUpdatedAtRef.current = d.updated_at || null;
+          remoteModifiedWhileOpenRef.current = false;
           const parsedDisc = parseOrderDiscount(d.notes);
           if (parsedDisc) {
             setDiscountType(parsedDisc.type);
@@ -368,7 +364,25 @@ export default function OrderForm({ currentUser, editId, preSelectedAgentId, onS
       cancelled = true;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editId, resetTrigger]);
+  }, [editId, resetTrigger, reloadEditNonce]);
+
+  // Track genuine concurrent updates from another device/customer while editing this order
+  useEffect(() => {
+    if (!editId || !isActive) return;
+    const ch = supabase
+      .channel(`order_form_watch_${editId}`)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders' }, (payload) => {
+        if (selfUpdatingOrderRef.current) return;
+        const rowId = String((payload.new as { id?: string } | null)?.id || '').trim();
+        if (rowId && rowId === editId) {
+          remoteModifiedWhileOpenRef.current = true;
+        }
+      })
+      .subscribe();
+    return () => {
+      supabase.removeChannel(ch);
+    };
+  }, [editId, isActive]);
 
   // Stock & Agent data
   const [stocks, setStocks] = useState<StockItem[]>([]);
@@ -680,14 +694,18 @@ export default function OrderForm({ currentUser, editId, preSelectedAgentId, onS
   };
 
   const handleManualResetForm = () => {
-    // Clean up unsaved draft images from R2/Storage when user manually clears a new order form
-    if (!editId) {
-      const draftUrls: (string | undefined)[] = [imageUrl];
-      for (const it of items) {
-        if (!it.stockId && it.imageUrl) draftUrls.push(it.imageUrl);
-      }
-      void deleteImagesByUrls(draftUrls);
+    if (editId) {
+      // In edit mode, reload latest order data from DB instead of clearing all fields to blank
+      setMessage({ type: '', text: '' });
+      setReloadEditNonce((n) => n + 1);
+      return;
     }
+    // Clean up unsaved draft images from R2/Storage when user manually clears a new order form
+    const draftUrls: (string | undefined)[] = [imageUrl];
+    for (const it of items) {
+      if (!it.stockId && it.imageUrl) draftUrls.push(it.imageUrl);
+    }
+    void deleteImagesByUrls(draftUrls);
     resetForm();
   };
 
@@ -1096,38 +1114,61 @@ export default function OrderForm({ currentUser, editId, preSelectedAgentId, onS
       const finalOrderData = attachShopMarker(orderData);
 
       if (editId) {
-        // Update existing order with optimistic concurrency guard when updated_at is present
-        let updateQuery = supabase.from('orders').update({
-          ...finalOrderData,
-          updated_at: new Date().toISOString()
-        }).eq('id', editId);
-        if (loadedUpdatedAtRef.current) {
-          updateQuery = updateQuery.eq('updated_at', loadedUpdatedAtRef.current);
-        }
-        let { data: updatedRows, error: updateError } = await updateQuery.select('id, updated_at');
-
-        if (updateError && updateError.message?.includes('shop_id')) {
-          delete finalOrderData.shop_id;
-          let retryQuery = supabase.from('orders').update({
-            ...finalOrderData,
-            updated_at: new Date().toISOString()
-          }).eq('id', editId);
-          if (loadedUpdatedAtRef.current) {
-            retryQuery = retryQuery.eq('updated_at', loadedUpdatedAtRef.current);
+        const nextUpdatedAt = new Date().toISOString();
+        const runOrderUpdate = async (withUpdatedAtGuard: boolean) => {
+          const payload = { ...finalOrderData, updated_at: nextUpdatedAt };
+          let q = supabase.from('orders').update(payload).eq('id', editId);
+          if (withUpdatedAtGuard && loadedUpdatedAtRef.current) {
+            q = q.eq('updated_at', loadedUpdatedAtRef.current);
           }
-          const retry = await retryQuery.select('id, updated_at');
-          updatedRows = retry.data;
-          updateError = retry.error;
+          let res = await q.select('*');
+          if (res.error && res.error.message?.includes('shop_id')) {
+            delete finalOrderData.shop_id;
+            const retryPayload = { ...finalOrderData, updated_at: nextUpdatedAt };
+            let rq = supabase.from('orders').update(retryPayload).eq('id', editId);
+            if (withUpdatedAtGuard && loadedUpdatedAtRef.current) {
+              rq = rq.eq('updated_at', loadedUpdatedAtRef.current);
+            }
+            res = await rq.select('*');
+          }
+          return res;
+        };
+
+        selfUpdatingOrderRef.current = true;
+        let updatedRows: any[] | null = null;
+        let updateError: any = null;
+        try {
+          // 1. Try optimistic concurrency update first (with full `.select('*')` so D1 mirror receives the complete row)
+          const first = await runOrderUpdate(Boolean(loadedUpdatedAtRef.current));
+          updatedRows = first.data;
+          updateError = first.error;
+
+          // 2. If 0 rows matched on Supabase, check whether a genuine concurrent edit occurred while open.
+          //    If NOT, the mismatch is due to prior D1 vs Supabase `updated_at` drift (e.g. customer link submit or status toggle),
+          //    so retry by `id` and heal both Supabase & D1 cleanly.
+          if (!updateError && loadedUpdatedAtRef.current && (!updatedRows || updatedRows.length === 0)) {
+            if (remoteModifiedWhileOpenRef.current) {
+              setMessage({ type: 'error', text: 'ອໍເດີນີ້ຖືກແກ້ໄຂຈາກອຸປະກອນອື່ນກ່ອນໜ້ານີ້ ກະລຸນາໂຫຼດຂໍ້ມູນໃໝ່ກ່ອນບັນທຶກ' });
+              return;
+            }
+            const fallback = await runOrderUpdate(false);
+            updatedRows = fallback.data;
+            updateError = fallback.error;
+          }
+        } finally {
+          selfUpdatingOrderRef.current = false;
         }
 
         if (updateError) {
           setMessage({ type: 'error', text: `ເກີດຂໍ້ຜິດພາດໃນການແກ້ໄຂ: ${updateError.message}` });
           return;
         }
-        if (loadedUpdatedAtRef.current && (!updatedRows || updatedRows.length === 0)) {
-          setMessage({ type: 'error', text: 'ອໍເດີນີ້ຖືກແກ້ໄຂຈາກອຸປະກອນອື່ນກ່ອນໜ້ານີ້ ກະລຸນາໂຫຼດຂໍ້ມູນໃໝ່ກ່ອນບັນທຶກ' });
+        if (!updatedRows || updatedRows.length === 0) {
+          setMessage({ type: 'error', text: 'ບໍ່ພົບອໍເດີນີ້ ຫຼື ບໍ່ມີສິດແກ້ໄຂ ກະລຸນາໂຫຼດຂໍ້ມູນໃໝ່' });
           return;
         }
+        loadedUpdatedAtRef.current = updatedRows[0]?.updated_at || nextUpdatedAt;
+        remoteModifiedWhileOpenRef.current = false;
         setMessage({ type: 'success', text: 'ແກ້ໄຂອໍເດີສຳເລັດແລ້ວ! ກຳລັງເປີດໃບບິນ...' });
       } else {
         // Direct order creation compatible with live Supabase schema
@@ -1522,7 +1563,19 @@ export default function OrderForm({ currentUser, editId, preSelectedAgentId, onS
                 <SelectField
                   value={transport}
                   onChange={setTransport}
-                  options={TRANSPORT_OPTIONS}
+                  options={(() => {
+                    const enabled = getEnabledTransportCarriers(
+                      typeof window !== 'undefined' ? getLocalTransportPhones() : null
+                    );
+                    const opts = [
+                      { value: '', label: '— ບໍ່ທັນລະບຸຂົນສົ່ງ —' },
+                      ...enabled.map((c) => ({ value: c.id, label: c.name })),
+                    ];
+                    if (transport && !opts.some((o) => o.value === transport)) {
+                      opts.push({ value: transport, label: transport });
+                    }
+                    return opts;
+                  })()}
                   placeholder="— ເລືອກຂົນສົ່ງ —"
                   className={transport ? "text-violet-600 dark:text-violet-400 font-bold bg-violet-50/60 dark:bg-violet-500/10" : ""}
                 />
@@ -1844,10 +1897,17 @@ export default function OrderForm({ currentUser, editId, preSelectedAgentId, onS
                   if (!isOrderCustomerItemsAllowed(orderNotes)) {
                     const updatedNotes = setOrderCustomerItemsAllowedInNotes(orderNotes, true);
                     setOrderNotes(updatedNotes);
-                    const { error } = await supabase
-                      .from('orders')
-                      .update({ notes: updatedNotes })
-                      .eq('id', editId);
+                    selfUpdatingOrderRef.current = true;
+                    let error: any = null;
+                    try {
+                      const res = await supabase
+                        .from('orders')
+                        .update({ notes: updatedNotes })
+                        .eq('id', editId);
+                      error = res.error;
+                    } finally {
+                      selfUpdatingOrderRef.current = false;
+                    }
                     if (error) {
                       Swal.fire({
                         toast: true,

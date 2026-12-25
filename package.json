@@ -11,6 +11,7 @@
     "deploy:all": "npm run build && node prepare_storefront.js && firebase deploy --only hosting",
     "deploy:pages:admin": "npm run build:pages && npx wrangler pages deploy out-admin --project-name=lao-preoder",
     "deploy:pages:storefront": "npm run build:pages && npx wrangler pages deploy out-storefront --project-name=lao-preoder-shop",
+    "deploy:pages:contact": "npm run build:pages && npx wrangler pages deploy out-contact --project-name=contact-la",
     "typecheck": "tsc --noEmit",
     "lint": "eslint",
     "test": "node --import ./tests/ts-loader.mjs --test tests/*.test.ts",
