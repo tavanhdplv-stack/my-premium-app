@@ -41,6 +41,165 @@ const MAX_BYTES = 10 * 1024 * 1024; // 10 MB (authenticated upload)
 const MAX_PUBLIC_BYTES = 5 * 1024 * 1024; // 5 MB (public slip upload)
 const MAX_ARCHIVE_BATCH = 100;
 const D1_FREE_TIER_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB free tier
+const BACKUP_R2_PREFIX = '_backups/d1-core/';
+const BACKUP_MAX_SNAPSHOTS = 4;
+const BACKUP_CORE_TABLES = [
+  'shop_accounts',
+  'staff_accounts',
+  'public_shop_profiles',
+  'storefront_settings',
+  'storefront_products',
+  'storefront_orders',
+  'orders',
+  'stocks',
+  'notes',
+  'wallets',
+  'transactions',
+  'lao_transport_branches',
+];
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function encryptBackupPayload(plaintextJson, secret) {
+  const secretBytes = new TextEncoder().encode(`d1-backup-v1:${secret}`);
+  const keyHash = await crypto.subtle.digest('SHA-256', secretBytes);
+  const cryptoKey = await crypto.subtle.importKey('raw', keyHash, { name: 'AES-GCM' }, false, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plainBytes = new TextEncoder().encode(plaintextJson);
+  const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, plainBytes);
+  return {
+    iv: bytesToBase64(iv),
+    ciphertext: bytesToBase64(new Uint8Array(cipherBuf)),
+  };
+}
+
+/**
+ * Exports core D1 tables into an AES-256-GCM encrypted JSON snapshot stored in R2
+ * under `_backups/d1-core/backup-YYYY-MM-DD-<rand>.enc.json` and retains the newest 4 snapshots.
+ */
+export async function runWeeklyD1BackupToR2(env, { trigger = 'cron' } = {}) {
+  if (!env?.CORE_DB || !env?.IMAGES_BUCKET) {
+    return { ok: false, error: 'Missing CORE_DB or IMAGES_BUCKET binding' };
+  }
+  const secret = String(env.AUTH_JWT_SECRET || env.SUPABASE_JWT_SECRET || '').trim();
+  if (!secret) {
+    return { ok: false, error: 'Missing encryption secret for backup' };
+  }
+
+  const startedAt = Date.now();
+  const createdAt = new Date().toISOString();
+  const datePart = createdAt.slice(0, 10);
+  const randHex = Array.from(crypto.getRandomValues(new Uint8Array(6)))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+  const tablesData = {};
+  const rowCounts = {};
+  let totalRows = 0;
+
+  for (const table of BACKUP_CORE_TABLES) {
+    try {
+      const res = await env.CORE_DB.prepare(`SELECT * FROM ${table}`).all();
+      const rows = Array.isArray(res?.results) ? res.results : [];
+      tablesData[table] = rows;
+      rowCounts[table] = rows.length;
+      totalRows += rows.length;
+    } catch (err) {
+      tablesData[table] = [];
+      rowCounts[table] = 0;
+      console.warn(JSON.stringify({ event: 'd1_backup_table_skip', table, msg: String(err?.message || err) }));
+    }
+  }
+
+  const rawPayload = JSON.stringify({
+    version: 1,
+    database: 'preorder-core',
+    createdAt,
+    trigger,
+    totalRows,
+    rowCounts,
+    tables: tablesData,
+  });
+
+  const encrypted = await encryptBackupPayload(rawPayload, secret);
+  const envelope = JSON.stringify({
+    v: 1,
+    alg: 'AES-256-GCM',
+    createdAt,
+    trigger,
+    tablesCount: BACKUP_CORE_TABLES.length,
+    totalRows,
+    rowCounts,
+    iv: encrypted.iv,
+    ciphertext: encrypted.ciphertext,
+  });
+
+  const key = `${BACKUP_R2_PREFIX}backup-${datePart}-${randHex}.enc.json`;
+  await env.IMAGES_BUCKET.put(key, envelope, {
+    httpMetadata: {
+      contentType: 'application/octet-stream',
+      cacheControl: 'no-store',
+    },
+    customMetadata: {
+      createdAt,
+      trigger,
+      totalRows: String(totalRows),
+      encrypted: 'aes-256-gcm',
+    },
+  });
+
+  // Retain only the newest BACKUP_MAX_SNAPSHOTS backups
+  let pruned = 0;
+  try {
+    const listed = await env.IMAGES_BUCKET.list({ prefix: BACKUP_R2_PREFIX, limit: 100 });
+    const objects = Array.isArray(listed?.objects) ? listed.objects : [];
+    const sorted = [...objects].sort((a, b) => {
+      const ta = a.uploaded ? new Date(a.uploaded).getTime() : 0;
+      const tb = b.uploaded ? new Date(b.uploaded).getTime() : 0;
+      return tb - ta || String(b.key || '').localeCompare(String(a.key || ''));
+    });
+    const staleKeys = sorted.slice(BACKUP_MAX_SNAPSHOTS).map((o) => o.key).filter(Boolean);
+    if (staleKeys.length > 0) {
+      await env.IMAGES_BUCKET.delete(staleKeys);
+      pruned = staleKeys.length;
+    }
+  } catch (err) {
+    console.warn(JSON.stringify({ event: 'd1_backup_prune_warn', msg: String(err?.message || err) }));
+  }
+
+  const durationMs = Date.now() - startedAt;
+  console.log(
+    JSON.stringify({
+      event: 'd1_backup_success',
+      trigger,
+      key,
+      totalRows,
+      bytes: envelope.length,
+      pruned,
+      durationMs,
+    })
+  );
+
+  return {
+    ok: true,
+    key,
+    createdAt,
+    trigger,
+    tablesCount: BACKUP_CORE_TABLES.length,
+    totalRows,
+    rowCounts,
+    bytes: envelope.length,
+    pruned,
+    durationMs,
+  };
+}
 
 const rateLimitStore = new Map();
 
@@ -1539,6 +1698,78 @@ export default {
       }
     }
 
+    // ── Automated Weekly D1 -> R2 Encrypted Backup Status & Manual Trigger (strict primary_admin) ──
+    if ((request.method === 'GET' || request.method === 'POST') && url.pathname === '/core/backup') {
+      const originErr = checkAllowedOrigin(request, env, corsHeaders);
+      if (originErr) return originErr;
+
+      const auth = await verifySessionJwt(request, env);
+      if (!auth.ok) {
+        return jsonResponse({ ok: false, error: auth.error }, auth.status, corsHeaders);
+      }
+      if (auth.claims.app_role !== 'primary_admin') {
+        return jsonResponse({ ok: false, error: 'Insufficient permissions: primary admin required' }, 403, corsHeaders);
+      }
+      if (!env.CORE_DB || !env.IMAGES_BUCKET) {
+        return jsonResponse({ ok: false, error: 'Backup bindings not configured' }, 503, corsHeaders);
+      }
+
+      const rl = checkRateLimit(request, `core_backup:${auth.claims.shop_id}`, 10, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { ok: false, error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s` },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      if (request.method === 'POST') {
+        const result = await runWeeklyD1BackupToR2(env, { trigger: 'manual_admin' });
+        return jsonResponse(result, result.ok ? 200 : 500, corsHeaders);
+      }
+
+      try {
+        const listed = await env.IMAGES_BUCKET.list({ prefix: BACKUP_R2_PREFIX, limit: 20 });
+        const objects = Array.isArray(listed?.objects) ? listed.objects : [];
+        const snapshots = [...objects]
+          .sort((a, b) => {
+            const ta = a.uploaded ? new Date(a.uploaded).getTime() : 0;
+            const tb = b.uploaded ? new Date(b.uploaded).getTime() : 0;
+            return tb - ta;
+          })
+          .map((o) => ({
+            key: o.key,
+            size: Number(o.size || 0),
+            uploaded: o.uploaded ? new Date(o.uploaded).toISOString() : null,
+            encrypted: o.customMetadata?.encrypted || 'aes-256-gcm',
+            totalRows: Number(o.customMetadata?.totalRows || 0) || null,
+            trigger: o.customMetadata?.trigger || null,
+          }));
+        return jsonResponse(
+          {
+            ok: true,
+            schedule: '0 20 * * SUN (Sun 20:00 UTC / Mon 03:00 UTC+7)',
+            retentionCount: BACKUP_MAX_SNAPSHOTS,
+            snapshots,
+          },
+          200,
+          corsHeaders
+        );
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'core_backup_list_error', msg: String(err?.message || err) }));
+        return jsonResponse({ ok: false, error: 'Backup list failed' }, 500, corsHeaders);
+      }
+    }
+
     return jsonResponse({ ok: false, error: 'Not found' }, 404, corsHeaders);
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(
+      runWeeklyD1BackupToR2(env, { trigger: `cron:${event?.cron || '0 20 * * SUN'}` }).catch((err) => {
+        console.error(JSON.stringify({ event: 'd1_backup_cron_error', msg: String(err?.message || err) }));
+      })
+    );
   },
 };

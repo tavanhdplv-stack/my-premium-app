@@ -35,6 +35,10 @@ class_name = "ShopRealtimeRoom"
 tag = "v1_shop_realtime_room"
 new_sqlite_classes = ["ShopRealtimeRoom"]
 
+# Automated weekly Cloudflare D1 -> R2 encrypted backup (Sunday 20:00 UTC = Monday 03:00 UTC+7)
+[triggers]
+crons = ["0 20 * * SUN"]
+
 [vars]
 PUBLIC_URL = "https://pub-1888cf4e11cb486781c3f90e3a3f38a3.r2.dev"
 ALLOWED_ORIGINS = "https://myshop-preorder.web.app,https://myshop-preorder.firebaseapp.com,https://namfon-shop.web.app,https://namfon-shop.firebaseapp.com,https://*.lao-preoder.pages.dev,https://*.lao-preoder-shop.pages.dev,https://contact-la.pages.dev,https://*.contact-la.pages.dev"

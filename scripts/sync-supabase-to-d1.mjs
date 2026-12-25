@@ -62,7 +62,7 @@ const CORE_TABLES = [
       'phone', 'shop_slug', 'shop_name', 'pin_hash', 'app_role',
       'allow_storefront', 'allow_chat_room', 'db_limit_mb', 'img_limit_mb', 'excess_fee_lak',
       'created_at', 'updated_at', 'email', 'owner_name', 'allow_stock_catalog',
-      'monthly_order_limit', 'monthly_price_lak',
+      'monthly_order_limit', 'monthly_price_lak', 'plan_expires_at',
     ],
   },
   {

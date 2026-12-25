@@ -37,7 +37,7 @@ import {
   Calendar,
   X,
   QrCode,
-  Sun, Moon, Settings, Bell, Store, UserRound, BadgeCheck,
+  Sun, Moon, Settings, Bell, Store, UserRound, BadgeCheck, CreditCard,
 } from 'lucide-react';
 import { ServiceCard, ServiceGrid } from './ServiceCard';
 import { HomeLandscape } from './HomeLandscape';
@@ -54,6 +54,7 @@ const OrderQrScannerModal = dynamic(
 import type { StaffPermissions, UserAccount } from '@/app/lib/authUtils';
 import { OWNER_FULL_PERMISSIONS } from '@/app/lib/staffUtils';
 import { CLOSED_ORDER_STATUSES } from '@/app/lib/orderLinkUtils';
+import { parseDepositClaim } from '@/app/lib/depositClaimUtils';
 import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
 
 interface HomeProps {
@@ -326,6 +327,8 @@ export default function OrderHome({ currentUser, onNavigate, orderCount = 0, pen
       ? cachedStats.readyToShipTotal
       : 0
   );
+  const [pendingSlipCount, setPendingSlipCount] = useState<number>(0);
+  const [pendingSlipTotal, setPendingSlipTotal] = useState<number>(0);
   const [hasLoadedOrders, setHasLoadedOrders] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -675,6 +678,19 @@ export default function OrderHome({ currentUser, onNavigate, orderCount = 0, pen
           );
         }).length;
         setReadyToShipTotal(nextReadyToShipCount);
+
+        let slipOrders = 0;
+        let slipAmountSum = 0;
+        for (const o of allOrders) {
+          if (!o || o.status === 'ຍົກເລີກອໍເດີ') continue;
+          const claim = parseDepositClaim(o.notes);
+          if (claim) {
+            slipOrders += 1;
+            slipAmountSum += Number(claim.amount) || 0;
+          }
+        }
+        setPendingSlipCount(slipOrders);
+        setPendingSlipTotal(slipAmountSum);
         setHasLoadedOrders(true);
 
         // Finance summary lives exclusively in Dashboard (financeOnly) — skip heavy KPI math on Home tab
@@ -1211,6 +1227,61 @@ export default function OrderHome({ currentUser, onNavigate, orderCount = 0, pen
                 {/* Action Pill CTA */}
                 <div className="shrink-0 inline-flex items-center gap-0.5 sm:gap-1 px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-white text-[#a43524] font-bold text-[11px] sm:text-xs shadow-sm group-hover:bg-rose-50 transition-colors">
                   <span>ເບິ່ງເລີຍ</span>
+                  <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 transition-transform group-hover:translate-x-0.5" />
+                </div>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ── Pending Transfer Slip Verification Alert Banner ── */}
+      <AnimatePresence>
+        {!financeOnly && pendingSlipCount > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: -6, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.985 }}
+            transition={{ duration: 0.22 }}
+            className="mx-auto max-w-[98%]"
+          >
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => onNavigate('list', undefined, 'pending_slip')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onNavigate('list', undefined, 'pending_slip');
+                }
+              }}
+              className="group relative overflow-hidden rounded-[20px] bg-gradient-to-r from-amber-500 to-orange-500 p-3 sm:p-4 text-white cursor-pointer shadow-sm active:scale-[.99]"
+            >
+              <div className="relative flex items-center justify-between gap-2.5 sm:gap-3">
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                  <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-white/20">
+                    <CreditCard className="size-5" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/20 backdrop-blur-xs border border-white/25 text-[10px] sm:text-[11px] font-black tracking-wide">
+                        <span className="w-1.5 h-1.5 rounded-full bg-yellow-100 animate-pulse" />
+                        ສະລິບໂອນເງິນລໍຖ້າກວດ
+                      </span>
+                      <span className="inline-flex items-center justify-center min-w-[24px] h-5 px-2 rounded-full bg-white text-amber-700 text-[11px] sm:text-xs font-black tabular-nums shadow-xs">
+                        {pendingSlipCount} ລາຍການ
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[13px] sm:text-[15px] font-bold text-white leading-snug">
+                      {pendingSlipTotal > 0
+                        ? `ລູກຄ້າແຈ້ງໂອນລວມ ${pendingSlipTotal.toLocaleString()} ₭ — ກົດເພື່ອຢືນຢັນ`
+                        : 'ລູກຄ້າແນບສະລິບໂອນເງິນແລ້ວ — ກົດເພື່ອກວດສອບ'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="shrink-0 inline-flex items-center gap-0.5 sm:gap-1 px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-white text-amber-700 font-bold text-[11px] sm:text-xs shadow-sm group-hover:bg-amber-50 transition-colors">
+                  <span>ກວດສະລິບ</span>
                   <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 transition-transform group-hover:translate-x-0.5" />
                 </div>
               </div>

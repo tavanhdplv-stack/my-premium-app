@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { returnToPrimaryAdmin } from '@/app/components/PhoneAuth';
 import { formatPhoneWithZero } from '@/app/lib/phoneUtils';
+import { computePlanExpiryStatus } from '@/app/lib/monthlyPlanUtils';
 import { ShopDetailView } from './ShopDetailView';
 import type { OrderSettingsCtx } from './useOrderSettingsState';
 
@@ -34,17 +35,42 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
   } = ctx;
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterExpiringOnly, setFilterExpiringOnly] = useState(false);
+
+  const saasStats = useMemo(() => {
+    const subShops = allShops.filter((acc) => !(acc.shopSlug === 'namfon' || acc.phone === '2055796816'));
+    let monthlyRevenueLak = 0;
+    let expiringOrExpiredCount = 0;
+    for (const acc of subShops) {
+      monthlyRevenueLak += Math.max(0, Number(acc.monthlyPriceLak || 0));
+      const exp = computePlanExpiryStatus(acc.planExpiresAt);
+      if (exp.isExpired || exp.isExpiringSoon) {
+        expiringOrExpiredCount += 1;
+      }
+    }
+    return {
+      subShopCount: subShops.length,
+      monthlyRevenueLak,
+      expiringOrExpiredCount,
+    };
+  }, [allShops]);
 
   const filteredShops = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return allShops;
     return allShops.filter((acc) => {
+      if (filterExpiringOnly) {
+        const isPrimaryAcc = acc.shopSlug === 'namfon' || acc.phone === '2055796816';
+        if (isPrimaryAcc) return false;
+        const exp = computePlanExpiryStatus(acc.planExpiresAt);
+        if (!exp.isExpired && !exp.isExpiringSoon) return false;
+      }
+      if (!q) return true;
       const name = (acc.shopName || '').toLowerCase();
       const slug = (acc.shopSlug || '').toLowerCase();
       const phone = formatPhoneWithZero(acc.phone || '').toLowerCase();
       return name.includes(q) || slug.includes(q) || phone.includes(q) || (acc.phone || '').includes(q);
     });
-  }, [allShops, searchQuery]);
+  }, [allShops, searchQuery, filterExpiringOnly]);
 
   if (!isPrimaryAdmin || activeTab !== 'shops') {
     return null;
@@ -120,6 +146,58 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
           </button>
         </div>
       </div>
+
+      {/* Admin SaaS Rental Revenue & Expiry Overview */}
+      {saasStats.subShopCount > 0 && (
+        <div className="grid grid-cols-3 gap-2">
+          <div className="p-3 rounded-2xl bg-gradient-to-br from-emerald-50 to-teal-50/70 dark:from-emerald-950/35 dark:to-teal-950/20 border border-emerald-200/70 dark:border-emerald-500/25">
+            <div className="text-[10px] font-bold text-emerald-700/80 dark:text-emerald-300/80">ຄ່າເຊົ່າລວມ/ເດືອນ</div>
+            <div className="text-sm sm:text-base font-black text-emerald-700 dark:text-emerald-300 tabular-nums mt-0.5 truncate">
+              {saasStats.monthlyRevenueLak.toLocaleString()} ₭
+            </div>
+          </div>
+          <div className="p-3 rounded-2xl bg-white dark:bg-[#152038] border border-slate-200/80 dark:border-white/10">
+            <div className="text-[10px] font-bold text-slate-400">ຮ້ານເຊົ່າທັງໝົດ</div>
+            <div className="text-sm sm:text-base font-black text-slate-900 dark:text-white tabular-nums mt-0.5">
+              {saasStats.subShopCount} ຮ້ານ
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFilterExpiringOnly((v) => !v)}
+            className={`p-3 rounded-2xl border text-left transition-all cursor-pointer active:scale-[0.98] ${
+              filterExpiringOnly
+                ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                : saasStats.expiringOrExpiredCount > 0
+                  ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300/80 dark:border-amber-500/35'
+                  : 'bg-white dark:bg-[#152038] border-slate-200/80 dark:border-white/10'
+            }`}
+          >
+            <div
+              className={`text-[10px] font-bold ${
+                filterExpiringOnly
+                  ? 'text-rose-100'
+                  : saasStats.expiringOrExpiredCount > 0
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-slate-400'
+              }`}
+            >
+              ໃກ້ໝົດ / ໝົດອາຍຸ
+            </div>
+            <div
+              className={`text-sm sm:text-base font-black tabular-nums mt-0.5 ${
+                filterExpiringOnly
+                  ? 'text-white'
+                  : saasStats.expiringOrExpiredCount > 0
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {saasStats.expiringOrExpiredCount} ຮ້ານ
+            </div>
+          </button>
+        </div>
+      )}
 
       {/* Quick Search Bar */}
       {allShops.length > 1 && (
@@ -241,8 +319,27 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
                     )}
                   </div>
 
-                  {!isPrimary && (
+                  {!isPrimary && (() => {
+                    const exp = computePlanExpiryStatus(acc.planExpiresAt);
+                    return (
                     <div className="flex items-center gap-1.5 pt-0.5 flex-wrap">
+                      {exp.hasExpiry && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            exp.isExpired
+                              ? 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300'
+                              : exp.isExpiringSoon
+                                ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                                : 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                          }`}
+                        >
+                          {exp.isExpired
+                            ? '🔴 ໝົດອາຍຸ'
+                            : exp.isExpiringSoon
+                              ? `⚠️ ເຫຼືອ ${exp.daysRemaining} ມື້`
+                              : `📅 ໝົດ ${exp.expiresLabel}`}
+                        </span>
+                      )}
                       <span
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
                           hasStorefront
@@ -271,7 +368,8 @@ export function SettingsShopsListTab({ ctx }: { ctx: OrderSettingsCtx }) {
                         {hasChat ? '💬 ແຊັດເປີດ' : '🔒 ແຊັດລັອກ'}
                       </span>
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
 
                 {/* Right Chevron */}

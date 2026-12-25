@@ -1406,6 +1406,8 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
             matchStatus = true;
           }
         }
+      } else if (statusFilter === 'pending_slip') {
+        matchStatus = Boolean(parseDepositClaim(o.notes));
       } else if (statusFilter === 'starred') {
         matchStatus = (o.notes || '').includes('#STARRED#');
       } else if (statusFilter === 'ສົ່ງເຄື່ອງແລ້ວ' || statusFilter === 'ສົ່ງເຄື່ອງໃຫ້ລູກຄ້າແລ້ວ') {
@@ -1653,6 +1655,9 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
         const maxRounds = Math.max(1, Math.min(5, parseInt(maxRoundsStr || '3', 10) || 3));
         const notifyCount = getOrderNotifyCount(o.notes, o.status);
         return (o.status === 'ສົ່ງບິນແລ້ວ' || o.status === 'ແຈ້ງລູກຄ້າແລ້ວ') && notifyCount < maxRounds;
+      }
+      if (statusFilter === 'pending_slip') {
+        return Boolean(parseDepositClaim(o.notes));
       }
       if (statusFilter === 'starred') {
         return (o.notes || '').includes('#STARRED#');
@@ -4320,7 +4325,7 @@ export default function OrderList({ onEdit, onAdd, initialFilter, initialSearch,
           >
             <span className={`w-2 h-2 rounded-full shrink-0 ${statusFilter === 'all' ? 'bg-slate-400' : statusFilter === 'pending_notify' ? 'bg-sky-500' : STATUS_META.find(s => s.value === statusFilter)?.dot || 'bg-teal-500'}`} />
             <span className="truncate">
-              {statusFilter === 'all' ? 'ທຸກສະຖານະ' : statusFilter === 'pending_notify' ? 'ລໍຖ້າແຈ້ງ' : statusFilter === 'starred' ? '⭐ ຕິດດາວ' : statusFilter}
+              {statusFilter === 'all' ? 'ທຸກສະຖານະ' : statusFilter === 'pending_notify' ? 'ລໍຖ້າແຈ້ງ' : statusFilter === 'pending_slip' ? '💳 ສະລິບລໍຖ້າກວດ' : statusFilter === 'starred' ? '⭐ ຕິດດາວ' : statusFilter}
             </span>
             <ChevronDownIcon className="w-3 h-3 text-slate-400 ml-0.5 shrink-0" />
           </button>

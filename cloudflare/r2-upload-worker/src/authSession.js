@@ -234,6 +234,7 @@ function sanitizeOwnerResponse(row) {
     excessFeeLak: Number(row.excess_fee_lak || 0),
     monthlyOrderLimit: row.shop_slug === 'namfon' ? 0 : Math.max(0, Number(row.monthly_order_limit || 0)),
     monthlyPriceLak: row.shop_slug === 'namfon' ? 0 : Math.max(0, Number(row.monthly_price_lak || 0)),
+    planExpiresAt: row.shop_slug === 'namfon' ? null : (row.plan_expires_at || null),
     ...(row.app_role === 'primary_admin' ? { superAdminOriginPhone: PRIMARY_ADMIN_PHONE } : {}),
   };
 }
@@ -619,23 +620,51 @@ async function mirrorMutationToD1(db, action, body, resData, claims, env) {
     }
     if (action === 'admin_update_quota' && (body?.targetPhone || body?.phone)) {
       const phone = cleanPhone(body.targetPhone || body.phone);
-      await db
-        .prepare(
-          `UPDATE shop_accounts
-           SET db_limit_mb = ?, img_limit_mb = ?, excess_fee_lak = ?,
-               monthly_order_limit = ?, monthly_price_lak = ?, updated_at = ?
-           WHERE phone = ?`
-        )
-        .bind(
-          Math.max(1, Number(body.dbLimitMb) || 50),
-          Math.max(1, Number(body.imgLimitMb) || 100),
-          Math.max(0, Number(body.excessFeeLak) || 0),
-          Math.max(0, Math.round(Number(body.monthlyOrderLimit) || 0)),
-          Math.max(0, Number(body.monthlyPriceLak) || 0),
-          nowIso,
-          phone
-        )
-        .run();
+      const hasPlanExp = body?.planExpiresAt !== undefined;
+      const cleanPlanExp =
+        hasPlanExp && body.planExpiresAt
+          ? !Number.isNaN(Date.parse(String(body.planExpiresAt)))
+            ? new Date(String(body.planExpiresAt)).toISOString()
+            : null
+          : null;
+      if (hasPlanExp) {
+        await db
+          .prepare(
+            `UPDATE shop_accounts
+             SET db_limit_mb = ?, img_limit_mb = ?, excess_fee_lak = ?,
+                 monthly_order_limit = ?, monthly_price_lak = ?, plan_expires_at = ?, updated_at = ?
+             WHERE phone = ?`
+          )
+          .bind(
+            Math.max(1, Number(body.dbLimitMb) || 50),
+            Math.max(1, Number(body.imgLimitMb) || 100),
+            Math.max(0, Number(body.excessFeeLak) || 0),
+            Math.max(0, Math.round(Number(body.monthlyOrderLimit) || 0)),
+            Math.max(0, Number(body.monthlyPriceLak) || 0),
+            cleanPlanExp,
+            nowIso,
+            phone
+          )
+          .run();
+      } else {
+        await db
+          .prepare(
+            `UPDATE shop_accounts
+             SET db_limit_mb = ?, img_limit_mb = ?, excess_fee_lak = ?,
+                 monthly_order_limit = ?, monthly_price_lak = ?, updated_at = ?
+             WHERE phone = ?`
+          )
+          .bind(
+            Math.max(1, Number(body.dbLimitMb) || 50),
+            Math.max(1, Number(body.imgLimitMb) || 100),
+            Math.max(0, Number(body.excessFeeLak) || 0),
+            Math.max(0, Math.round(Number(body.monthlyOrderLimit) || 0)),
+            Math.max(0, Number(body.monthlyPriceLak) || 0),
+            nowIso,
+            phone
+          )
+          .run();
+      }
       return;
     }
     if (action === 'delete_shop' && (body?.targetPhone || body?.phone)) {
@@ -1061,6 +1090,7 @@ export async function handleAuthSessionRequest(request, env, corsHeaders) {
                   : 50000,
             monthlyOrderLimit: isPrimary ? 0 : Math.max(0, Number(owner?.monthly_order_limit || 0)),
             monthlyPriceLak: isPrimary ? 0 : Math.max(0, Number(owner?.monthly_price_lak || 0)),
+            planExpiresAt: isPrimary ? null : (owner?.plan_expires_at || null),
             isPrimary,
           },
         },

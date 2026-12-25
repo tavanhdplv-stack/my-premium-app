@@ -9,6 +9,9 @@ import {
   SYSTEM_RENTAL_RULES,
   sanitizeShopPackages,
   computeAvgPricePerOrderLak,
+  computePlanExpiryStatus,
+  computeRenewedExpiryIso,
+  dateInputToVientianeExpiryIso,
 } from '../app/lib/monthlyPlanUtils.ts';
 
 describe('Monthly Order Plan & Daily Cycle Progress Utils', () => {
@@ -113,5 +116,44 @@ describe('Monthly Order Plan & Daily Cycle Progress Utils', () => {
     assert.equal(custom[0].orders, 1000);
     assert.equal(custom[0].priceLak, 390000);
     assert.deepEqual(custom[0].features, ['ບໍ່ຈຳກັດສິນຄ້າໃນບິນ']);
+  });
+
+  it('evaluates plan expiry status, 3-day warning window, and +30d Vientiane renewals accurately', () => {
+    const now = new Date('2026-12-25T10:00:00Z'); // 17:00 UTC+7
+
+    const none = computePlanExpiryStatus(null, now);
+    assert.equal(none.hasExpiry, false);
+    assert.equal(none.isExpired, false);
+
+    const active = computePlanExpiryStatus('2027-01-20T16:59:59Z', now);
+    assert.equal(active.hasExpiry, true);
+    assert.equal(active.isExpired, false);
+    assert.equal(active.isExpiringSoon, false);
+    assert.equal(active.expiresDateInput, '2027-01-20');
+    assert.equal(active.expiresLabel, '20/01/2027');
+
+    const soon = computePlanExpiryStatus('2026-12-27T16:59:59Z', now);
+    assert.equal(soon.hasExpiry, true);
+    assert.equal(soon.isExpired, false);
+    assert.equal(soon.isExpiringSoon, true);
+    assert.ok(soon.daysRemaining >= 1 && soon.daysRemaining <= 3);
+
+    const expired = computePlanExpiryStatus('2026-12-24T16:59:59Z', now);
+    assert.equal(expired.hasExpiry, true);
+    assert.equal(expired.isExpired, true);
+    assert.equal(expired.isExpiringSoon, false);
+    assert.equal(expired.daysRemaining, 0);
+
+    // Renewing an expired plan adds 30 days from `now`
+    const renewedFromExpired = computeRenewedExpiryIso('2026-12-10T16:59:59Z', 30, now);
+    assert.equal(computePlanExpiryStatus(renewedFromExpired, now).expiresDateInput, '2027-01-24');
+
+    // Renewing an active plan extends from existing expiry date (+30d)
+    const renewedFromActive = computeRenewedExpiryIso('2026-12-31T16:59:59Z', 30, now);
+    assert.equal(computePlanExpiryStatus(renewedFromActive, now).expiresDateInput, '2027-01-30');
+
+    // Date input converts to 23:59:59+07:00
+    assert.equal(dateInputToVientianeExpiryIso('2027-02-01'), new Date('2027-02-01T23:59:59+07:00').toISOString());
+    assert.equal(dateInputToVientianeExpiryIso('bad-date'), null);
   });
 });

@@ -152,6 +152,7 @@ export interface UserAccount {
   excessFeeLak?: number;
   monthlyOrderLimit?: number;
   monthlyPriceLak?: number;
+  planExpiresAt?: string | null;
   superAdminOriginPhone?: string;
   isStaff?: boolean;
   staffId?: string;
@@ -209,6 +210,7 @@ function normalizeOwnerAccount(acc: any, noteTitle?: string): UserAccount {
     excessFeeLak: acc?.excessFeeLak !== undefined ? Number(acc.excessFeeLak) : (shopSlug === 'namfon' ? 0 : 50000),
     monthlyOrderLimit: shopSlug === 'namfon' ? 0 : Math.max(0, Number(acc?.monthlyOrderLimit || 0)),
     monthlyPriceLak: shopSlug === 'namfon' ? 0 : Math.max(0, Number(acc?.monthlyPriceLak || 0)),
+    planExpiresAt: shopSlug === 'namfon' ? null : (typeof acc?.planExpiresAt === 'string' && acc.planExpiresAt.trim() ? acc.planExpiresAt.trim() : null),
   };
 }
 
@@ -1070,11 +1072,12 @@ export async function adminUpdateShopQuota(params: {
   excessFeeLak: number;
   monthlyOrderLimit?: number;
   monthlyPriceLak?: number;
+  planExpiresAt?: string | null;
 }): Promise<{ success: boolean; message: string; account?: UserAccount }> {
   const cleanPhone = cleanPhoneNumber(params.targetPhoneRaw);
   const existingJwt = getAdminSessionJwt();
   if (existingJwt) {
-    const edgeRes = await callAuthSessionEdge<{ ok: true }>(
+    const edgeRes = await callAuthSessionEdge<{ ok: true; account?: UserAccount }>(
       'admin_update_quota',
       {
         targetPhone: cleanPhone,
@@ -1087,6 +1090,7 @@ export async function adminUpdateShopQuota(params: {
         ...(params.monthlyPriceLak !== undefined
           ? { monthlyPriceLak: Math.max(0, params.monthlyPriceLak) }
           : {}),
+        ...(params.planExpiresAt !== undefined ? { planExpiresAt: params.planExpiresAt } : {}),
       },
       { token: existingJwt }
     );
@@ -1134,6 +1138,7 @@ export async function getShopQuotaConfig(shopSlugRaw: string): Promise<{
   excessFeeLak: number;
   monthlyOrderLimit: number;
   monthlyPriceLak: number;
+  planExpiresAt: string | null;
   isPrimary: boolean;
 }> {
   const cleanSlug = (shopSlugRaw || 'namfon').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
@@ -1150,6 +1155,7 @@ export async function getShopQuotaConfig(shopSlugRaw: string): Promise<{
     excessFeeLak: isPrimary ? 0 : 50000,
     monthlyOrderLimit: 0,
     monthlyPriceLak: 0,
+    planExpiresAt: null as string | null,
     isPrimary,
   };
 
@@ -1164,6 +1170,7 @@ export async function getShopQuotaConfig(shopSlugRaw: string): Promise<{
           excessFeeLak: number;
           monthlyOrderLimit?: number;
           monthlyPriceLak?: number;
+          planExpiresAt?: string | null;
           isPrimary: boolean;
         };
       }>('get_shop_quota', {}, { token: existingJwt });
@@ -1173,6 +1180,7 @@ export async function getShopQuotaConfig(shopSlugRaw: string): Promise<{
           ...edgeRes.data.quota,
           monthlyOrderLimit: Math.max(0, Number(edgeRes.data.quota.monthlyOrderLimit || 0)),
           monthlyPriceLak: Math.max(0, Number(edgeRes.data.quota.monthlyPriceLak || 0)),
+          planExpiresAt: isPrimary ? null : (edgeRes.data.quota.planExpiresAt || null),
         };
       }
     }
@@ -1187,6 +1195,7 @@ export async function getShopQuotaConfig(shopSlugRaw: string): Promise<{
         excessFeeLak: matched.excessFeeLak !== undefined ? Number(matched.excessFeeLak) : defaultCfg.excessFeeLak,
         monthlyOrderLimit: isPrimary ? 0 : Math.max(0, Number(matched.monthlyOrderLimit || 0)),
         monthlyPriceLak: isPrimary ? 0 : Math.max(0, Number(matched.monthlyPriceLak || 0)),
+        planExpiresAt: isPrimary ? null : (matched.planExpiresAt || null),
         isPrimary,
       };
     }

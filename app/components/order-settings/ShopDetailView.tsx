@@ -23,10 +23,17 @@ import {
   LayoutDashboard,
 } from 'lucide-react';
 import { returnToPrimaryAdmin } from '@/app/components/PhoneAuth';
+import { adminUpdateShopQuota } from '@/app/lib/authUtils';
 import { getWhatsAppUrl, formatPhoneWithZero } from '@/app/lib/phoneUtils';
 import { catalogUrl } from '@/app/lib/stockShare';
 import { getShopStorefrontUrl } from '@/app/lib/orderLinkUtils';
-import { ORDER_PLAN_PRESETS, estimateStorageFromOrderLimit } from '@/app/lib/monthlyPlanUtils';
+import {
+  ORDER_PLAN_PRESETS,
+  estimateStorageFromOrderLimit,
+  computePlanExpiryStatus,
+  computeRenewedExpiryIso,
+  dateInputToVientianeExpiryIso,
+} from '@/app/lib/monthlyPlanUtils';
 import { ShopMonthlyUsageCard } from './ShopMonthlyUsageCard';
 import WhatsAppIcon from '@/app/storefront/components/WhatsAppIcon';
 import { inputCls } from './orderSettingsUi';
@@ -93,10 +100,42 @@ export function ShopDetailView({
     handleToggleShopStockCatalog,
     handleToggleShopStorefront,
     handleSwitchIntoShop,
+    fetchAllShops,
     adminAppUrl,
   } = ctx;
 
   const [copiedKey, setCopiedKey] = useState<'phone' | 'email' | 'credentials' | 'admin' | 'storefront' | 'stock' | null>(null);
+  const [renewingPlan, setRenewingPlan] = useState(false);
+  const expiryInfo = computePlanExpiryStatus(acc.planExpiresAt);
+  const [customExpiryDate, setCustomExpiryDate] = useState<string>(expiryInfo.expiresDateInput);
+
+  const handleUpdatePlanExpiry = async (nextIso: string | null, successMsg: string) => {
+    setRenewingPlan(true);
+    try {
+      const orderLimit = Math.max(0, Math.round(Number(editMonthlyOrderLimit || acc.monthlyOrderLimit) || 0));
+      const monthlyPrice = Math.max(0, Number(editMonthlyPriceLak || acc.monthlyPriceLak) || 0);
+      const storage = estimateStorageFromOrderLimit(orderLimit);
+      const res = await adminUpdateShopQuota({
+        targetPhoneRaw: acc.phone,
+        dbLimitMb: storage.dbLimitMb,
+        imgLimitMb: storage.imgLimitMb,
+        excessFeeLak: monthlyPrice,
+        monthlyOrderLimit: orderLimit,
+        monthlyPriceLak: monthlyPrice,
+        planExpiresAt: nextIso,
+      });
+      if (res.success) {
+        const nextInfo = computePlanExpiryStatus(nextIso);
+        setCustomExpiryDate(nextInfo.expiresDateInput);
+        showToast('success', successMsg);
+        await fetchAllShops();
+      } else {
+        showToast('error', res.message || 'ອັບເດດວັນໝົດອາຍຸບໍ່ສຳເລັດ');
+      }
+    } finally {
+      setRenewingPlan(false);
+    }
+  };
 
   const isPrimary = acc.shopSlug === 'namfon' || acc.phone === '2055796816';
   const isCurrentActive = acc.shopSlug === shopSlug;
@@ -657,13 +696,14 @@ export function ShopDetailView({
           shopSlug={acc.shopSlug}
           monthlyOrderLimit={currentOrderLimit}
           monthlyPriceLak={currentMonthlyPrice}
+          planExpiresAt={acc.planExpiresAt}
           isPrimary={isPrimary}
         />
       </div>
 
-      {/* ── 5. Monthly Order Plan & Price Editor ── */}
+      {/* ── 5. Monthly Order Plan, Expiry & 1-Click Renewal ── */}
       <div>
-        <p className={sectionTitleCls}>ແພັກເກັດອໍເດີ & ລາຄາ</p>
+        <p className={sectionTitleCls}>ແພັກເກັດອໍເດີ & ວັນໝົດອາຍຸ</p>
         {isPrimary ? (
           <div className={`${groupCardCls} px-4 py-3.5 flex items-center justify-between gap-3`}>
             <div className="flex items-center gap-2.5">
@@ -762,6 +802,81 @@ export function ShopDetailView({
               {savingQuota ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
               <span>{savingQuota ? 'ກຳລັງບັນທຶກ...' : hasPlanChanges ? 'ບັນທຶກແພັກເກັດ' : 'ບັນທຶກແລ້ວ'}</span>
             </button>
+
+            {/* Billing Cycle Expiry & 1-Click +30 Days Renewal */}
+            <div className="pt-3 border-t border-slate-100 dark:border-white/[0.08] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
+                  <Calendar className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                  <span>ຮອບບິນ & ວັນໝົດອາຍຸ</span>
+                </span>
+                {expiryInfo.hasExpiry ? (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-extrabold ${
+                      expiryInfo.isExpired
+                        ? 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300'
+                        : expiryInfo.isExpiringSoon
+                          ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                          : 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {expiryInfo.isExpired
+                      ? `ໝົດອາຍຸ (${expiryInfo.expiresLabel})`
+                      : `ໝົດ ${expiryInfo.expiresLabel} · ເຫຼືອ ${expiryInfo.daysRemaining} ມື້`}
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-[10.5px] font-bold">
+                    ບໍ່ກຳນົດວັນໝົດອາຍຸ
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={renewingPlan}
+                onClick={() => {
+                  const nextIso = computeRenewedExpiryIso(acc.planExpiresAt, 30);
+                  const nextInfo = computePlanExpiryStatus(nextIso);
+                  void handleUpdatePlanExpiry(nextIso, `ຕໍ່ອາຍຸ +30 ມື້ ສຳເລັດ! (ໝົດອາຍຸ ${nextInfo.expiresLabel})`);
+                }}
+                className="w-full h-10 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-600/20 active:scale-[0.99] transition-all disabled:opacity-50 cursor-pointer"
+              >
+                {renewingPlan ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Calendar className="w-3.5 h-3.5" />}
+                <span>{renewingPlan ? 'ກຳລັງຕໍ່ອາຍຸ...' : '+ ຕໍ່ອາຍຸ 30 ມື້ (1 ຄລິກ)'}</span>
+              </button>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  value={customExpiryDate}
+                  onChange={(e) => setCustomExpiryDate(e.target.value)}
+                  className={`${inputCls} flex-1 h-9 px-2.5 text-xs font-mono`}
+                />
+                <button
+                  type="button"
+                  disabled={renewingPlan || !customExpiryDate}
+                  onClick={() => {
+                    const iso = dateInputToVientianeExpiryIso(customExpiryDate);
+                    if (!iso) return;
+                    const info = computePlanExpiryStatus(iso);
+                    void handleUpdatePlanExpiry(iso, `ຕັ້ງວັນໝົດອາຍຸເປັນ ${info.expiresLabel} ແລ້ວ`);
+                  }}
+                  className="h-9 px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-extrabold disabled:opacity-40 cursor-pointer shrink-0"
+                >
+                  ຕັ້ງວັນທີ
+                </button>
+                {expiryInfo.hasExpiry && (
+                  <button
+                    type="button"
+                    disabled={renewingPlan}
+                    onClick={() => void handleUpdatePlanExpiry(null, 'ລ້າງວັນໝົດອາຍຸແລ້ວ (ໃຊ້ໄດ້ບໍ່ກຳນົດວັນ)')}
+                    className="h-9 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-rose-600 text-[11px] font-bold disabled:opacity-40 cursor-pointer shrink-0"
+                  >
+                    ລ້າງ
+                  </button>
+                )}
+              </div>
+            </div>
           </form>
         )}
       </div>

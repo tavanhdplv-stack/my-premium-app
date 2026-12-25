@@ -7,6 +7,7 @@ import {
   buildDailySeries,
   computeMonthCycleProgress,
   computeOrderQuotaProgress,
+  computePlanExpiryStatus,
 } from '@/app/lib/monthlyPlanUtils';
 import { getWhatsAppUrl } from '@/app/lib/phoneUtils';
 import WhatsAppIcon from '@/app/storefront/components/WhatsAppIcon';
@@ -24,6 +25,7 @@ interface ShopMonthlyUsageCardProps {
   shopName?: string;
   monthlyOrderLimit?: number;
   monthlyPriceLak?: number;
+  planExpiresAt?: string | null;
   isPrimary?: boolean;
   compact?: boolean;
   showUpgradeCard?: boolean;
@@ -35,6 +37,7 @@ export function ShopMonthlyUsageCard({
   shopName,
   monthlyOrderLimit,
   monthlyPriceLak,
+  planExpiresAt,
   isPrimary = false,
   showUpgradeCard = false,
   onOpenPackagesPage,
@@ -45,6 +48,7 @@ export function ShopMonthlyUsageCard({
   const [dailyCounts, setDailyCounts] = useState<Record<number, number>>({});
   const [loadedLimit, setLoadedLimit] = useState<number>(0);
   const [loadedPrice, setLoadedPrice] = useState<number>(0);
+  const [loadedExpiresAt, setLoadedExpiresAt] = useState<string | null>(null);
   const [cycle, setCycle] = useState(() => computeMonthCycleProgress());
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   const [selectedTier, setSelectedTier] = useState<string>('200');
@@ -53,7 +57,8 @@ export function ShopMonthlyUsageCard({
 
   useEffect(() => {
     let active = true;
-    const needPlanFetch = monthlyOrderLimit === undefined || monthlyPriceLak === undefined;
+    const needPlanFetch =
+      monthlyOrderLimit === undefined || monthlyPriceLak === undefined || planExpiresAt === undefined;
     Promise.all([
       fetchShopMonthlyOrderStats(shopSlug),
       needPlanFetch ? getShopQuotaConfig(shopSlug) : Promise.resolve(null),
@@ -64,6 +69,7 @@ export function ShopMonthlyUsageCard({
         if (cfg) {
           setLoadedLimit(Math.max(0, Number(cfg.monthlyOrderLimit || 0)));
           setLoadedPrice(Math.max(0, Number(cfg.monthlyPriceLak || 0)));
+          setLoadedExpiresAt(cfg.planExpiresAt || null);
         }
         if (res && res.ok) {
           const baseCycle = computeMonthCycleProgress();
@@ -96,10 +102,12 @@ export function ShopMonthlyUsageCard({
     return () => {
       active = false;
     };
-  }, [shopSlug, monthlyOrderLimit, monthlyPriceLak]);
+  }, [shopSlug, monthlyOrderLimit, monthlyPriceLak, planExpiresAt]);
 
   const effectiveLimit = isPrimary ? 0 : Math.max(0, Number(monthlyOrderLimit ?? loadedLimit) || 0);
   const effectivePrice = isPrimary ? 0 : Math.max(0, Number(monthlyPriceLak ?? loadedPrice) || 0);
+  const effectiveExpiresAt = isPrimary ? null : (planExpiresAt !== undefined ? planExpiresAt : loadedExpiresAt);
+  const planExpiry = useMemo(() => computePlanExpiryStatus(effectiveExpiresAt), [effectiveExpiresAt]);
 
   const quota = useMemo(
     () => computeOrderQuotaProgress(monthOrders, effectiveLimit),
@@ -170,6 +178,48 @@ export function ShopMonthlyUsageCard({
           </span>
         )}
       </div>
+
+      {/* Subscription Expiry Banner (3-day warning or expired alert) */}
+      {!isPrimary && planExpiry.hasExpiry && (
+        <div
+          className={`px-3 py-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+            planExpiry.isExpired
+              ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300'
+              : planExpiry.isExpiringSoon
+                ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-500/40 text-amber-800 dark:text-amber-300'
+                : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200/80 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          <div className="min-w-0">
+            <p className="font-extrabold truncate">
+              {planExpiry.isExpired
+                ? `🔴 ແພັກເກດໝົດອາຍຸແລ້ວ (${planExpiry.expiresLabel})`
+                : planExpiry.isExpiringSoon
+                  ? `⚠️ ແພັກເກດຈະໝົດອາຍຸໃນ ${planExpiry.daysRemaining} ມື້`
+                  : `📅 ຮອບບິນໝົດອາຍຸ ${planExpiry.expiresLabel}`}
+            </p>
+            {(planExpiry.isExpired || planExpiry.isExpiringSoon) && (
+              <p className="text-[10.5px] opacity-85 mt-0.5">
+                ກະລຸນາຕິດຕໍ່ແອັດມິນເພື່ອຕໍ່ອາຍຸຮອບບິນໃໝ່
+              </p>
+            )}
+          </div>
+          {(planExpiry.isExpired || planExpiry.isExpiringSoon) ? (
+            <a
+              href={upgradeWhatsAppUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold shrink-0"
+            >
+              ຕໍ່ອາຍຸ
+            </a>
+          ) : (
+            <span className="text-[11px] font-extrabold text-teal-600 dark:text-teal-400 shrink-0 tabular-nums">
+              ເຫຼືອ {planExpiry.daysRemaining} ມື້
+            </span>
+          )}
+        </div>
+      )}
 
       {/* 3 Clean Counters */}
       <div className="grid grid-cols-3 gap-2">

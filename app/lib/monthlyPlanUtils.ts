@@ -309,6 +309,90 @@ export function computeOrderQuotaProgress(
   };
 }
 
+export interface PlanExpiryStatus {
+  hasExpiry: boolean;
+  expiresAtIso: string | null;
+  expiresDateInput: string; // YYYY-MM-DD (Vientiane)
+  expiresLabel: string; // DD/MM/YYYY
+  daysRemaining: number;
+  isExpiringSoon: boolean; // 0..3 days left
+  isExpired: boolean;
+}
+
+/**
+ * Evaluates a shop's subscription expiry timestamp (`planExpiresAt`) in Asia/Vientiane (UTC+7).
+ */
+export function computePlanExpiryStatus(
+  planExpiresAt?: string | null,
+  now: Date = new Date()
+): PlanExpiryStatus {
+  const raw = String(planExpiresAt || '').trim();
+  if (!raw) {
+    return {
+      hasExpiry: false,
+      expiresAtIso: null,
+      expiresDateInput: '',
+      expiresLabel: '',
+      daysRemaining: 0,
+      isExpiringSoon: false,
+      isExpired: false,
+    };
+  }
+  const expMs = Date.parse(raw);
+  if (!Number.isFinite(expMs)) {
+    return {
+      hasExpiry: false,
+      expiresAtIso: null,
+      expiresDateInput: '',
+      expiresLabel: '',
+      daysRemaining: 0,
+      isExpiringSoon: false,
+      isExpired: false,
+    };
+  }
+  const expLaos = new Date(expMs + 7 * 60 * 60_000);
+  const yr = expLaos.getUTCFullYear();
+  const mo = String(expLaos.getUTCMonth() + 1).padStart(2, '0');
+  const dy = String(expLaos.getUTCDate()).padStart(2, '0');
+  const diffMs = expMs - now.getTime();
+  const isExpired = diffMs <= 0;
+  const daysRemaining = isExpired ? 0 : Math.ceil(diffMs / (24 * 60 * 60_000));
+  return {
+    hasExpiry: true,
+    expiresAtIso: new Date(expMs).toISOString(),
+    expiresDateInput: `${yr}-${mo}-${dy}`,
+    expiresLabel: `${dy}/${mo}/${yr}`,
+    daysRemaining,
+    isExpiringSoon: !isExpired && daysRemaining <= 3,
+    isExpired,
+  };
+}
+
+/**
+ * Computes a renewed expiry ISO timestamp by adding `addDays` (default 30)
+ * from `max(now, currentExpiresAt)` and snapping to 23:59:59+07:00 Vientiane time.
+ */
+export function computeRenewedExpiryIso(
+  currentExpiresAt?: string | null,
+  addDays = 30,
+  now: Date = new Date()
+): string {
+  const parsedCur = currentExpiresAt ? Date.parse(currentExpiresAt) : NaN;
+  const baseMs = Number.isFinite(parsedCur) && parsedCur > now.getTime() ? parsedCur : now.getTime();
+  const targetLaos = new Date(baseMs + Math.max(1, Math.round(addDays)) * 24 * 60 * 60_000 + 7 * 60 * 60_000);
+  const yr = targetLaos.getUTCFullYear();
+  const mo = String(targetLaos.getUTCMonth() + 1).padStart(2, '0');
+  const dy = String(targetLaos.getUTCDate()).padStart(2, '0');
+  return new Date(`${yr}-${mo}-${dy}T23:59:59+07:00`).toISOString();
+}
+
+export function dateInputToVientianeExpiryIso(dateStr?: string | null): string | null {
+  const clean = String(dateStr || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
+  const ms = Date.parse(`${clean}T23:59:59+07:00`);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
 export function buildDailySeries(
   cycle: MonthlyCycleProgress,
   dailyCounts: Record<number, number>,

@@ -11,6 +11,7 @@ import {
   flushPendingD1Mirrors,
   getPendingD1MirrorCount,
 } from '../app/lib/notesD1Fetch.ts';
+import { runWeeklyD1BackupToR2 } from '../cloudflare/r2-upload-worker/src/index.js';
 
 describe('5-Risk Hardening: Session Revocation, Pending D1 Mirror Queue, Quota Trigger & Persistent Rate Limit', () => {
   it('immediately rejects deleted shops, inactive staff, and JWTs issued before token_revoked_after', async () => {
@@ -104,11 +105,80 @@ describe('5-Risk Hardening: Session Revocation, Pending D1 Mirror Queue, Quota T
     }
   });
 
-  it('ships database-level PostgreSQL BEFORE INSERT monthly quota trigger migration', () => {
+  it('ships database-level PostgreSQL BEFORE INSERT monthly quota & plan expiry trigger migrations', () => {
     const sqlPath = path.resolve(process.cwd(), 'supabase/migrations/202612250006_enforce_monthly_order_quota.sql');
     const sql = fs.readFileSync(sqlPath, 'utf8');
     assert.ok(sql.includes('enforce_shop_monthly_order_quota'));
     assert.ok(sql.includes('BEFORE INSERT ON public.orders'));
     assert.ok(sql.includes('ORDER_QUOTA_EXCEEDED'));
+
+    const expSqlPath = path.resolve(process.cwd(), 'supabase/migrations/202612250007_shop_plan_expiry.sql');
+    const expSql = fs.readFileSync(expSqlPath, 'utf8');
+    assert.ok(expSql.includes('plan_expires_at'));
+    assert.ok(expSql.includes('PLAN_EXPIRED'));
+  });
+
+  it('encrypts weekly D1 backups with AES-256-GCM before writing to R2 and prunes snapshots beyond 4', async () => {
+    const stored = new Map<string, { body: string; uploaded: Date }>();
+    // Pre-populate 4 old backups to verify pruning keeps newest 4
+    for (let i = 1; i <= 4; i++) {
+      stored.set(`_backups/d1-core/backup-2026-11-0${i}-old${i}.enc.json`, {
+        body: '{}',
+        uploaded: new Date(`2026-11-0${i}T20:00:00Z`),
+      });
+    }
+
+    const mockEnv = {
+      AUTH_JWT_SECRET: 'test-backup-secret-key-32bytes-minimum',
+      CORE_DB: {
+        prepare(sql: string) {
+          return {
+            async all() {
+              if (sql.includes('FROM shop_accounts')) {
+                return { results: [{ shop_slug: 'namfon', shop_name: 'Namfon' }] };
+              }
+              return { results: [] };
+            },
+          };
+        },
+      },
+      IMAGES_BUCKET: {
+        async put(key: string, value: string) {
+          stored.set(key, { body: value, uploaded: new Date() });
+        },
+        async list() {
+          return {
+            objects: Array.from(stored.entries()).map(([key, v]) => ({
+              key,
+              size: v.body.length,
+              uploaded: v.uploaded,
+            })),
+          };
+        },
+        async delete(keys: string[]) {
+          for (const k of keys) stored.delete(k);
+        },
+      },
+    };
+
+    // Refuses plaintext backup when secret is missing
+    const noSecretRes = await runWeeklyD1BackupToR2({ ...mockEnv, AUTH_JWT_SECRET: '' });
+    assert.equal(noSecretRes.ok, false);
+
+    // Succeeds with encryption and prunes oldest snapshot (5 -> 4)
+    const res = await runWeeklyD1BackupToR2(mockEnv, { trigger: 'test' });
+    assert.equal(res.ok, true);
+    assert.equal(res.totalRows, 1);
+    assert.equal(res.pruned, 1);
+    assert.equal(stored.size, 4);
+
+    const written = stored.get(res.key);
+    assert.ok(written);
+    const envelope = JSON.parse(written.body);
+    assert.equal(envelope.alg, 'AES-256-GCM');
+    assert.ok(typeof envelope.iv === 'string' && envelope.iv.length > 0);
+    assert.ok(typeof envelope.ciphertext === 'string' && envelope.ciphertext.length > 0);
+    // Ensure raw row content is NOT exposed in plaintext
+    assert.equal(written.body.includes('Namfon'), false);
   });
 });

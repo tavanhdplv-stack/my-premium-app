@@ -452,6 +452,7 @@ function sanitizeOwnerResponse(row: any) {
     excessFeeLak: Number(row.excess_fee_lak || 0),
     monthlyOrderLimit: row.shop_slug === "namfon" ? 0 : Math.max(0, Number(row.monthly_order_limit || 0)),
     monthlyPriceLak: row.shop_slug === "namfon" ? 0 : Math.max(0, Number(row.monthly_price_lak || 0)),
+    planExpiresAt: row.shop_slug === "namfon" ? null : (row.plan_expires_at || null),
     ...(row.app_role === "primary_admin" ? { superAdminOriginPhone: PRIMARY_ADMIN_PHONE } : {}),
   };
 }
@@ -763,6 +764,7 @@ serve(async (req: Request) => {
           excessFeeLak: owner?.excess_fee_lak !== undefined ? Number(owner.excess_fee_lak) : (isPrimary ? 0 : 50000),
           monthlyOrderLimit: isPrimary ? 0 : Math.max(0, Number(owner?.monthly_order_limit || 0)),
           monthlyPriceLak: isPrimary ? 0 : Math.max(0, Number(owner?.monthly_price_lak || 0)),
+          planExpiresAt: isPrimary ? null : (owner?.plan_expires_at || null),
           isPrimary,
         },
       }, 200, req);
@@ -1163,9 +1165,18 @@ serve(async (req: Request) => {
         if (body?.monthlyPriceLak !== undefined) {
           patch.monthly_price_lak = Math.max(0, Number(body.monthlyPriceLak) || 0);
         }
-        const { error } = await supabase.from("shop_accounts").update(patch).eq("phone", targetPhone);
+        if (body?.planExpiresAt !== undefined) {
+          const rawExp = body.planExpiresAt === null || body.planExpiresAt === "" ? null : String(body.planExpiresAt).trim();
+          patch.plan_expires_at = rawExp && !Number.isNaN(Date.parse(rawExp)) ? new Date(rawExp).toISOString() : null;
+        }
+        const { data: updatedRow, error } = await supabase
+          .from("shop_accounts")
+          .update(patch)
+          .eq("phone", targetPhone)
+          .select("*")
+          .maybeSingle();
         if (error) return json({ ok: false, error: "Update quota failed" }, 400, req);
-        return json({ ok: true }, 200, req);
+        return json({ ok: true, ...(updatedRow ? { account: sanitizeOwnerResponse(updatedRow) } : {}) }, 200, req);
       }
       if (action === "delete_shop") {
         const targetPhone = cleanPhone(String(body?.targetPhone || ""));
