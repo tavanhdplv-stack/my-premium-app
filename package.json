@@ -21,7 +21,7 @@
     "@heroicons/react": "^2.2.0",
     "@supabase/supabase-js": "^2.110.8",
     "chart.js": "^4.5.1",
-    "framer-motion": "^12.42.2",
+    "framer-motion": "^15.0.3",
     "html-to-image": "^1.11.13",
     "jsqr": "^1.4.0",
     "lucide-react": "^1.25.0",
